@@ -1,0 +1,25 @@
+name: 栖家设备监控
+description: 家庭设备状态、设备控制、小佩影像归档与安卓告警
+version: "1.4.1"
+slug: nesthub_monitor
+arch:
+  - amd64
+startup: application
+boot: auto
+init: false
+homeassistant_api: true
+map:
+  - type: media
+    read_only: true
+ports:
+  8787/tcp: 8787
+ports_description:
+  8787/tcp: 栖家网页与安卓客户端
+options:
+  username: admin
+  initial_password: ""
+  ha_ui_url: "http://homeassistant.local:8123"
+schema:
+  username: str
+  initial_password: password?
+  ha_ui_url: str?

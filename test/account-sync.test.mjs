@@ -1,0 +1,701 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createHash,randomBytes} from 'node:crypto';
+import {setImmediate,setTimeout as delay} from 'node:timers/promises';
+import {fileURLToPath} from 'node:url';
+import {DatabaseSync} from 'node:sqlite';
+import {createContext,runInContext} from 'node:vm';
+import {controlRequest,listControls} from '../controls.mjs';
+import {discover} from '../discovery.mjs';
+import {localDay} from '../petkit.mjs';
+
+function websocket(server,token,getResponse){
+  server.on('upgrade',(req,socket)=>{
+    assert.equal(req.url,'/api/websocket');
+    const key=req.headers['sec-websocket-key'];
+    const accept=createHash('sha1').update(key+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: '+accept+'\r\n\r\n');
+    const send=message=>{
+      const bytes=Buffer.from(JSON.stringify(message));
+      const head=bytes.length<126?Buffer.from([0x81,bytes.length]):Buffer.from([0x81,126,bytes.length>>8,bytes.length&255]);
+      socket.write(Buffer.concat([head,bytes]));
+    };
+    let pending=Buffer.alloc(0),authenticated=false;
+    socket.on('data',payload=>{
+      pending=Buffer.concat([pending,payload]);
+      while(pending.length>=6){
+        const op=pending[0]&15,short=pending[1]&127;
+        if(op===8){socket.end(Buffer.from([0x88,0]));return;}
+        const offset=short===126?4:2, length=short===126?pending.readUInt16BE(2):short;
+        if(pending.length<offset+4+length)return;
+        const mask=pending.subarray(offset,offset+4),text=pending.subarray(offset+4,offset+4+length);
+        for(let n=0;n<text.length;n++)text[n]^=mask[n%4];
+        const msg=JSON.parse(text);pending=pending.subarray(offset+4+length);
+        if(msg.type==='auth'){
+          authenticated=msg.access_token===token;send({type:authenticated?'auth_ok':'auth_invalid'});continue;
+        }
+        if(authenticated){
+          const result=getResponse(msg.type);
+          send({id:msg.id,type:'result',success:result!==undefined,result,error:result===undefined?{code:'unknown_command'}:undefined});
+        }
+      }
+    });
+    send({type:'auth_required'});
+  });
+}
+
+test('authorized brands are discovered automatically and alerts survive cross-phone logins and server restarts',async t=>{
+ const folder=mkdtempSync(join(tmpdir(),'nesthub-test-')),password=randomBytes(18).toString('hex'),secret=randomBytes(24).toString('hex');
+ let food='off',bin='off',haOnline=true,cloudAvailable=true,feederName='双子星',removed=false;
+ let feederId='binary_sensor.dual_food_1', plugState='off', brightness=128, publishImmediately=true, allowControl=true, commandGate,manual=0;
+ let litterActivity='idle',litterLock='off',television=false;
+ const commands=[];
+ const configEntries=[{entry_id:'p',domain:'petkit',state:'loaded'},{entry_id:'n',domain:'neakasa',state:'loaded'},{entry_id:'x',domain:'xiaomi_home',state:'loaded'}];
+ const states=()=>[
+   {entity_id:feederId,state:food,attributes:{friendly_name:'英文自定义名称'},last_updated:'2026-11-22T00:00:00Z'},
+   {entity_id:'text.feed1',state:'0',attributes:{}},
+   {entity_id:'sensor.manual1',state:String(manual),attributes:{}},
+   {entity_id:'switch.feeding_schedule',state:'on',attributes:{device_id:123456,schedule:[]}},
+   {entity_id:'binary_sensor.litter',state:bin,attributes:{friendly_name:'Bin state'}},
+   {entity_id:'sensor.litter_status',state:litterActivity,attributes:{}},
+   {entity_id:'button.litter_clean',state:'unknown',attributes:{}},
+   {entity_id:'switch.litter_child_lock',state:litterLock,attributes:{}},
+   {entity_id:'button.test_channel_up_a_2_2',state:'unknown',attributes:{}},
+   {entity_id:'switch.xiaomi_plug',state:plugState,attributes:{friendly_name:'智能插座'}},
+   {entity_id:'light.xiaomi_indicator',state:'on',attributes:{friendly_name:'指示灯',supported_color_modes:['brightness'],brightness}},
+   {entity_id:'switch.xiaomi_diagnostics',state:'off',attributes:{friendly_name:'诊断开关'}}
+ ];
+ const ha=createServer(async(req,res)=>{
+   function send(status, body){
+     res.writeHead(status,{'Content-Type':'application/json'});
+     res.end(JSON.stringify(body));
+   }
+   if(req.headers.authorization!=='Bearer '+secret)return send(401,{});
+   if(!haOnline)return send(503,{});
+   if(req.method==='GET'&&req.url==='/api/states')return send(200,states());
+   if(req.method==='GET'&&req.url.startsWith('/api/states/')){
+     const item=states().find(row=>row.entity_id===req.url.slice('/api/states/'.length));
+     return send(item?200:404,item||{});
+   }
+   if(req.method==='POST'&&req.url.startsWith('/api/services/')){
+     const chunks=[];
+     for await(const chunk of req)chunks.push(chunk);
+     const body=JSON.parse(Buffer.concat(chunks));
+     commands.push([req.url,body]);
+     if(!allowControl)return send(403,{});
+     await commandGate;
+     if(publishImmediately){
+       if(req.url==='/api/services/switch/turn_on'){
+         if(body.entity_id==='switch.litter_child_lock')litterLock='on';
+         else plugState='on';
+       }
+       if(req.url==='/api/services/switch/turn_off')plugState='off';
+       if(req.url==='/api/services/button/press'&&body.entity_id==='button.litter_clean')litterActivity='cleaning';
+       if(req.url==='/api/services/light/turn_on')brightness=Math.round(body.brightness_pct*255/100);
+       if(req.url==='/api/services/text/set_value')manual+=Number(body.value);
+     }
+     return send(200,[]);
+   }
+   send(404,{});
+ });
+ const dev=(id,entry,domain,did,name,model='')=>({id,name,model,area_id:'room',config_entries:[entry],identifiers:[[domain,did]]});
+ const entity=(id,device_id,platform,entity_id,translation_key)=>({id,device_id,platform,entity_id,translation_key});
+ websocket(ha,secret,type=>({
+   'config_entries/get':configEntries,
+   'config/area_registry/list':[{area_id:'room',name:'客厅'}],
+   'config/device_registry/list':[
+     ...(!removed?[{...dev('feeder','p','petkit','p123',feederName),model_id:'D4SH'}]:[]),
+     dev('litter','n','neakasa','l123','猫砂盆'),
+     dev('plug','x','xiaomi_home','cn_123','智能插座','chuangmi.plug.v3'),
+     ...(television?[dev('tv','x','xiaomi_home','tv-example','测试电视','miir.tv.ir01')]:[]),
+     dev('service','x','xiaomi_home','service','内部集成服务')
+   ].map(d=>d.id==='service'?{...d,entry_type:'service'}:d),
+   'config/entity_registry/list':[
+     entity('food-signal','feeder','petkit',feederId,'food_level_1'),
+     entity('feed1','feeder','petkit','text.feed1','manual_feed_dual_h1'),
+     entity('manual1','feeder','petkit','sensor.manual1','manual_dispensed_hopper_1'),
+     entity('plan','feeder','petkit','switch.feeding_schedule','feeding_schedule'),
+     entity('bin-signal','litter','neakasa','binary_sensor.litter','bin_full'),
+     entity('litter-state','litter','neakasa','sensor.litter_status','device_status'),
+     entity('litter-clean','litter','neakasa','button.litter_clean','clean'),
+     entity('litter-lock','litter','neakasa','switch.litter_child_lock','child_lock'),
+     ...(television?[entity('tv-key','tv','xiaomi_home','button.test_channel_up_a_2_2',null)]:[]),
+     {...entity('power','plug','xiaomi_home','switch.xiaomi_plug',null),config_entry_id:'x'},
+     entity('led','plug','xiaomi_home','light.xiaomi_indicator',null),
+     {...entity('diagnostics','plug','xiaomi_home','switch.xiaomi_diagnostics',null),entity_category:'config'}
+   ],
+   'nesthub/xiaomi/inventory':cloudAvailable?{state:'ok',devices:[
+     {id:'cn_123',name:'插座云端名称',online:true,home:'我的家',room:'卧室'},
+     {id:'cn_456',name:'米家门铃',online:true,home:'我的家',room:'玄关'}
+   ]}:{state:'error',devices:[]}
+ })[type]);
+ ha.listen(0,'127.0.0.1');await once(ha,'listening');t.after(()=>{ha.closeAllConnections();ha.close();});
+ let child,base;
+ async function start(name='owner'){
+   child=spawn(process.execPath,[fileURLToPath(new URL('../server.mjs',import.meta.url))],{env:{...process.env,PORT:'0',HUB_HOST:'127.0.0.1',NEST_USER:name,NEST_PASSWORD:password,DATA_DIR:folder,POLL_MS:'1000',DISCOVERY_MS:'1000'},stdio:['ignore','pipe','pipe']});
+   child.stderr.on('data',()=>{});
+   const [line]=await once(child.stdout,'data');base='http://127.0.0.1:'+line.toString().trim().split(' ').pop();
+ }
+ async function stop(){if(child&&child.exitCode===null&&!child.killed){const ended=once(child,'exit');child.kill();await ended;}}
+ t.after(stop);
+ async function call(path,token='',payload){const res=await fetch(base+'/api/'+path,{method:payload===undefined?'GET':'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:payload===undefined?undefined:JSON.stringify(payload)});return {status:res.status,data:await res.json()};}
+ const enter=async(name='owner')=>(await call('login','',{name,password})).data.token;
+ const get=async token=>(await call('home',token)).data;
+ async function until(fn){for(let i=0;i<65;i++){const value=await fn();if(value)return value;await delay(120);}throw Error('condition not reached');}
+
+ await start();assert.equal((await call('home')).status,401);assert.equal((await call('login','',{name:'owner',password:'bad'})).status,401);
+ const first=await enter();assert.ok(first);
+ let home=await get(first);assert.equal(home.devices.length,0);
+ assert.equal((await call('bridge',first,{url:'http://127.0.0.1:'+ha.address().port,token:secret})).status,200);
+ home=await until(async()=>{const h=await get(first);return h.devices.length===4?h:null;});
+ assert.deepEqual(home.rules.map(r=>r.label).sort(),['1 号粮仓缺粮','集便仓已满'].sort());
+ assert.equal(home.devices.filter(d=>d.source==='xiaomi_home').length,2);
+ assert.equal(home.devices.find(d=>d.name==='米家门铃').status,'inventory');
+ assert.equal(home.devices.find(d=>d.name==='智能插座').area,'客厅');
+ assert.equal(home.sources.find(s=>s.id==='xiaomi_home').inventory,'complete');
+ assert.ok(!JSON.stringify(home).includes(secret));
+ const devId=home.devices.find(d=>d.name===feederName).id;
+ const second=await enter();assert.notEqual(first,second);assert.equal((await get(second)).devices.length,4);
+ const visibility={device:devId,hidden:true};
+ assert.equal(home.devices.find(d=>d.id===devId).hidden,false);
+ assert.equal((await call('device-visibility','',visibility)).status,401);
+ assert.equal((await call('device-visibility',first,{...visibility,hidden:'true'})).status,400);
+ assert.equal((await call('device-visibility',first,visibility)).data.devices.find(d=>d.id===devId).hidden,true);
+ assert.equal((await get(second)).devices.find(d=>d.id===devId).hidden,true);
+ const plug=home.devices.find(d=>d.name==='智能插座');
+ const plugCommand={device:plug.id,entity:'switch.xiaomi_plug',control:'power',value:true};
+ assert.deepEqual(plug.controls.map(c=>c.entity),['switch.xiaomi_plug','light.xiaomi_indicator']);
+ assert.equal(home.devices.find(d=>d.name==='米家门铃').controls?.length||0,0);
+ assert.equal((await call('control','',plugCommand)).status,401);
+ assert.equal((await call('control',first,{...plugCommand,device:devId})).status,404);
+ assert.equal((await call('control',first,{...plugCommand,entity:'switch.xiaomi_diagnostics'})).status,404);
+ assert.equal((await call('control',first,{...plugCommand,value:'on'})).status,400);
+ const dim={device:plug.id,entity:'light.xiaomi_indicator',control:'brightness',value:65};
+ assert.equal((await call('control',first,{...dim,value:110})).status,400);
+ assert.equal(commands.length,0);
+ let releaseCommand;
+ commandGate=new Promise(resolve=>{releaseCommand=resolve;});
+ const inFlight=call('control',first,plugCommand);
+ try{
+   await until(()=>commands.length===1);
+   assert.equal((await call('control',second,{...plugCommand,value:false})).status,409);
+ }finally{releaseCommand();commandGate=undefined;}
+ const powerResult=await inFlight;
+ assert.equal(powerResult.status,200);
+ assert.equal(powerResult.data.confirmed,true);
+ assert.deepEqual(commands[0],['/api/services/switch/turn_on',{entity_id:'switch.xiaomi_plug'}]);
+ assert.equal((await get(second)).devices.find(d=>d.id===plug.id).controls[0].operations[0].value,true);
+ const dimResult=await call('control',first,dim);
+ assert.equal(dimResult.data.confirmed,true);
+ assert.deepEqual(commands[1],['/api/services/light/turn_on',{entity_id:'light.xiaomi_indicator',brightness_pct:65}]);
+ publishImmediately=false;
+ assert.equal((await call('control',first,{...plugCommand,value:false})).data.confirmed,false);
+ assert.equal((await get(second)).devices.find(d=>d.id===plug.id).controls[0].operations[0].value,true);
+ plugState='off';publishImmediately=true;
+ await until(async()=>!(await get(second)).devices.find(d=>d.id===plug.id).controls[0].operations[0].value);
+ allowControl=false;
+ assert.equal((await call('control',first,plugCommand)).status,502);
+ allowControl=true;
+ plugState='unavailable';
+ assert.equal((await call('control',first,plugCommand)).status,409);
+ assert.equal(commands.length,4);
+ plugState='off';
+ const feed={device:devId,action:'feed',hopper:1,amount:2,nonce:'4a7da646-45fc-4ab6-9742-c544e81045f5'};
+ assert.equal((await call('petkit-action',first,{...feed,amount:11})).status,400);
+ assert.equal((await call('petkit-action',first,{...feed,hopper:2})).status,404);
+ const fed=await call('petkit-action',first,feed);
+ assert.equal(fed.status,200);
+ assert.equal(fed.data.recorded,true);
+ assert.deepEqual(commands[4],['/api/services/text/set_value',{entity_id:'text.feed1',value:'2'}]);
+ assert.equal((await call('petkit-action',second,feed)).status,409);
+ assert.equal(commands.length,5);
+ const litter=home.devices.find(d=>d.source==='neakasa');
+ const clean={device:litter.id,entity:'button.litter_clean',control:'clean'};
+ assert.equal(litter.neakasa.activity,'idle');
+ assert.equal(litter.controls.find(c=>c.entity===clean.entity).operations[0].enabled,true);
+ litterActivity='cat_present';
+ assert.equal((await call('control',first,clean)).status,409);
+ assert.equal(commands.length,5);
+ litterActivity='idle';
+ assert.equal((await call('control',first,clean)).data.confirmed,true);
+ assert.deepEqual(commands[5],['/api/services/button/press',{entity_id:'button.litter_clean'}]);
+ assert.equal((await call('control',first,{device:litter.id,entity:'switch.litter_child_lock',control:'power',value:true})).data.confirmed,true);
+ assert.deepEqual(commands[6],['/api/services/switch/turn_on',{entity_id:'switch.litter_child_lock'}]);
+ television=true;
+ const remoteHome=(await call('sync',first,{})).data;
+ const tv=remoteHome.devices.find(d=>d.xiaomi?.kind==='tv');
+ assert.ok(tv.controls[0].remote);
+ assert.equal(tv.status,'unknown');
+ const tvResult=await call('control',first,{device:tv.id,entity:'button.test_channel_up_a_2_2',control:'press'});
+ assert.equal(tvResult.data.acceptedOnly,true);
+ assert.equal(tvResult.data.confirmed,false);
+ assert.deepEqual(commands[7],['/api/services/button/press',{entity_id:'button.test_channel_up_a_2_2'}]);
+ television=false;
+ assert.equal((await call('sync',first,{})).data.devices.some(d=>d.id===tv.id),false);
+ assert.equal((await call('petkit-album',first,{device:devId})).status,200);
+ const today=localDay(),folderForVideo=join(folder,'petkit-album','1',String(devId),today);
+ mkdirSync(folderForVideo,{recursive:true});
+ writeFileSync(join(folderForVideo,'original.mp4'),'0000ftyp nesthub media test');
+ const reader=new DatabaseSync(join(folder,'nesthub.sqlite'));
+ reader.prepare('INSERT INTO petkit_media(device,day,name,stamp,version) VALUES(?,?,?,?,?)').run(devId,today,'original',0,'test');
+ reader.close();
+ const {data:{ticket}}=await call('petkit-ticket',first,{device:devId,day:today,name:'original'});
+ assert(ticket);
+ const media=`${base}/api/petkit-media/${devId}/${today}/original`;
+ assert.equal((await fetch(media)).status,401);
+ const range=await fetch(`${media}?ticket=${encodeURIComponent(ticket)}`,{headers:{Range:'bytes=4-7'}});
+ assert.equal(range.status,206);assert.equal(await range.text(),'ftyp');
+ assert.equal((await fetch(`${media.replace('/original','/review')}?ticket=${encodeURIComponent(ticket)}`)).status,401);
+ assert.match((await fetch(`${media}/download?ticket=${encodeURIComponent(ticket)}`,{method:'HEAD'})).headers.get('content-disposition'),/petkit-vlog/);
+ food='on';bin='on';await until(async()=>(await get(first)).events.filter(e=>e.kind==='alarm').length===2);
+ const delivery=(await call('updates?after=0',second)).data.events;
+ assert.equal(delivery.length,2);assert.equal(delivery[0].kind,'alarm');
+ feederName='重命名双子星';feederId='binary_sensor.renamed_hopper';cloudAvailable=false;
+ home=await until(async()=>{const h=await get(first);return h.devices.some(d=>d.id===devId&&d.name===feederName)&&h.rules.some(r=>r.entity===feederId)?h:null;});
+ assert.equal(home.events.length,2);assert.equal(home.devices.filter(d=>d.source==='xiaomi_home').length,2);
+ assert.equal(home.sources.find(s=>s.id==='xiaomi_home').inventory,'stale');
+ food='unavailable';await until(async()=>(await get(first)).rules.find(r=>r.entity===feederId).available===0);
+ assert.equal((await get(first)).rules.find(r=>r.entity===feederId).active,1);
+ haOnline=false;await until(async()=>(await get(first)).bridge.error);
+ haOnline=true;food='off';bin='off';cloudAvailable=true;
+ await until(async()=>(await get(second)).events.filter(e=>e.kind==='recovery').length>=3);
+ await stop();await start();home=await get(second);assert.equal(home.rules.length,2);assert.ok(home.devices.some(d=>d.id===devId));
+ assert.equal(home.devices.find(d=>d.id===devId).hidden,true);
+ assert.equal((await call('device-visibility',second,{...visibility,hidden:false})).data.devices.find(d=>d.id===devId).hidden,false);
+ assert.equal((await get(first)).devices.find(d=>d.id===devId).hidden,false);
+ removed=true;await until(async()=>!(await get(second)).devices.some(d=>d.id===devId));
+ await call('logout',first,{});assert.equal((await call('home',first)).status,401);assert.equal((await call('home',second)).status,200);
+ await stop();await start('another');const other=await enter('another');assert.equal((await get(other)).devices.length,0);
+ assert.equal((await call('control',other,plugCommand)).status,404);
+ assert.equal((await call('device-visibility',other,{...visibility,device:plug.id})).status,404);
+ assert.equal((await get(other)).events.length,0);
+ await stop();
+ const db=new DatabaseSync(join(folder,'nesthub.sqlite'));assert.notEqual(db.prepare('SELECT secret FROM bridge').get().secret,secret);
+ assert.notEqual(db.prepare('SELECT hash FROM users').get().hash,password);
+ assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check,'ok');db.close();
+});
+
+test('PETKIT routes validate both hoppers, the feeding schedule, camera and fountain care',async t=>{
+ const folder=mkdtempSync(join(tmpdir(),'nesthub-petkit-api-'));
+ const token=randomBytes(24).toString('hex'),password=randomBytes(18).toString('hex');
+ const entities=[],states=new Map(),commands=[];
+ const add=(device_id,entity_id,translation_key,state,attributes={})=>{
+   entities.push({device_id,entity_id,translation_key,platform:'petkit'});
+   const item={entity_id,state,attributes};states.set(entity_id,item);return item;
+ };
+ const plan=add('feeder','switch.plan','feeding_schedule','on',{device_id:123456,schedule:[]});
+ const camera=add('feeder','switch.camera','camera','on');
+ add('feeder','camera.preview','camera','idle');
+ const sensitivity=add('feeder','select.eat_sensitivity','eat_detection_sensitivity','Low',{options:['Low','Mid','High']});
+ add('feeder','button.replenished','food_replenished','unknown');
+ add('feeder','button.sound','play_sound','unknown');
+ const feederLight=add('feeder','switch.feeder_light','indicator_light','on');
+ const desiccant=add('feeder','sensor.desiccant','desiccant_left_days','4');
+ add('feeder','button.desiccant','reset_desiccant','unknown');
+ const hoppers=[1,2].map(hopper=>{
+   add('feeder',`text.feed_${hopper}`,`manual_feed_dual_h${hopper}`,'0');
+   return add('feeder',`sensor.feed_${hopper}`,`manual_dispensed_hopper_${hopper}`,'0');
+ });
+ add('fountain','sensor.drinks','drink_times','3');
+ const filter=add('fountain','sensor.filter','filter_percent','42');
+ const resetFilter=add('fountain','button.filter','reset_filter','unknown');
+ const pause=add('fountain','button.pause','pause','unknown');
+ const resume=add('fountain','button.resume','resume','unavailable');
+ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRZsAAAAASUVORK5CYII=','base64');
+ const ha=createServer(async(req,res)=>{
+   const send=(status,value)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(value));};
+   if(req.headers.authorization!=='Bearer '+token)return send(401,{});
+   if(req.url==='/api/states')return send(200,[...states.values()]);
+   if(req.url.startsWith('/api/states/')){
+     const item=states.get(req.url.slice('/api/states/'.length));return send(item?200:404,item||{});
+   }
+   if(req.url==='/api/camera_proxy/camera.preview'){res.writeHead(200,{'Content-Type':'image/png'});return res.end(png);}
+   if(!req.url.startsWith('/api/services/'))return send(404,{});
+   const chunks=[];for await(const chunk of req)chunks.push(chunk);
+   const args=JSON.parse(Buffer.concat(chunks));commands.push([req.url,args]);
+   switch(req.url.split('/').at(-1)){
+     case 'set_value':hoppers[Number(args.entity_id.at(-1))-1].state=args.value;break;
+     case 'turn_on':case 'turn_off':states.get(args.entity_id).state=req.url.endsWith('turn_on')?'on':'off';break;
+     case 'select_option':states.get(args.entity_id).state=args.option;break;
+     case 'press':
+       if(args.entity_id==='button.filter')filter.state='100';
+       if(args.entity_id==='button.desiccant')desiccant.state='30';
+       if(args.entity_id==='button.pause'){pause.state='unavailable';resume.state='unknown';}
+       if(args.entity_id==='button.resume'){pause.state='unknown';resume.state='unavailable';}
+       break;
+     case 'add_feeding_schedule_entry':plan.attributes.schedule=[{...args,key:'breakfast',enabled:true}];break;
+     case 'edit_feeding_schedule_entry':plan.attributes.schedule=[{...args,enabled:true}];break;
+     case 'remove_feeding_schedule_entry':plan.attributes.schedule=[];break;
+   }
+   return send(200,[]);
+ });
+ websocket(ha,token,type=>({
+   'config_entries/get':[{entry_id:'p',domain:'petkit',state:'loaded'}],
+   'config/area_registry/list':[],
+   'config/device_registry/list':[['feeder','D4SH'],['fountain','CTW3']].map(([id,model_id])=>({
+     id,name:id,model_id,config_entries:['p'],identifiers:[['petkit',id]],
+   })),
+   'config/entity_registry/list':entities,
+ })[type]);
+ ha.listen(0,'127.0.0.1');await once(ha,'listening');
+ const child=spawn(process.execPath,[fileURLToPath(new URL('../server.mjs',import.meta.url))],{env:{...process.env,
+   PORT:'0',HUB_HOST:'127.0.0.1',NEST_USER:'pet-test',NEST_PASSWORD:password,DATA_DIR:folder},stdio:['ignore','pipe','pipe']});
+ t.after(async()=>{
+   if(child.exitCode===null){const ended=once(child,'exit');child.kill();await ended;}
+   ha.closeAllConnections();ha.close();rmSync(folder,{recursive:true,force:true});
+ });
+ const [line]=await once(child.stdout,'data'),base='http://127.0.0.1:'+line.toString().trim().split(' ').pop();
+ let session='';
+ const call=async(path,body)=>{
+   const response=await fetch(`${base}/api/${path}`,{method:'POST',headers:{Authorization:`Bearer ${session}`,
+     'Content-Type':'application/json'},body:JSON.stringify(body)});
+   return {status:response.status,data:await response.json()};
+ };
+ session=(await call('login',{name:'pet-test',password})).data.token;
+ assert.equal((await call('bridge',{url:`http://127.0.0.1:${ha.address().port}`,token})).status,200);
+ let {data:home}=await call('sync',{});
+ const feeder=home.devices.find(d=>d.petkit.kind==='feeder');
+ const fountain=home.devices.find(d=>d.petkit.kind==='fountain');
+ const action=(device,options)=>call('petkit-action',{device:device.id,...options});
+ const feed={action:'feed',hopper:2,amount:3,nonce:'4a7da646-45fc-4ab6-9742-c544e81045f5'};
+ assert.equal((await action(fountain,feed)).status,404);
+ assert.equal((await action(feeder,feed)).data.recorded,true);
+ assert.equal(hoppers[0].state,'0');assert.equal(hoppers[1].state,'3');
+ const meal={action:'meal',revision:feeder.petkit.plan.revision,hour:7,minute:0,weekdays:[1,3],values:[1,2],label:'验证餐次'};
+ const added=await action(feeder,{...meal,kind:'add'});
+ assert.equal(added.data.confirmed,true);
+ assert.equal((await action(feeder,{...meal,kind:'remove',key:'breakfast'})).status,409);
+ const revision=result=>result.data.home.devices.find(d=>d.id===feeder.id).petkit.plan.revision;
+ const changed=await action(feeder,{...meal,kind:'edit',revision:revision(added),key:'breakfast',values:[3,1]});
+ assert.equal(changed.data.confirmed,true);
+ assert.equal((await action(feeder,{...meal,kind:'remove',revision:revision(changed),key:'breakfast'})).data.confirmed,true);
+ const image=await call('petkit-camera',{device:feeder.id});
+ assert.equal(image.data.src,'data:image/png;base64,'+png.toString('base64'));
+ assert.equal((await action(feeder,{action:'switch',key:'camera',value:false})).data.confirmed,true);
+ assert.equal(camera.state,'off');assert.equal((await call('petkit-camera',{device:feeder.id})).status,409);
+ assert.equal((await action(feeder,{action:'switch',key:'indicatorLight',value:false})).data.confirmed,true);
+ assert.equal(feederLight.state,'off');
+ const setting={action:'setting',key:'eatSensitivity',value:'High'};
+ assert.equal((await action(feeder,{...setting,value:'Unlisted'})).status,400);
+ assert.equal((await action(fountain,setting)).status,404);
+ assert.equal((await action(feeder,setting)).data.confirmed,true);
+ assert.equal(sensitivity.state,'High');
+ assert.equal((await action(feeder,{action:'food-replenished'})).status,200);
+ assert.equal((await action(feeder,{action:'play-sound'})).status,200);
+ assert.equal((await action(feeder,{action:'desiccant'})).data.confirmed,true);
+ assert.equal((await action(fountain,{action:'filter'})).data.confirmed,true);
+ resetFilter.state='unavailable';
+ assert.equal((await action(fountain,{action:'filter'})).status,409);
+ for(const value of [false,true]){
+   const result=await action(fountain,{action:'switch',key:'power',value});
+   assert.equal(result.data.confirmed,true);
+   const selected=result.data.home.devices.find(d=>d.id===fountain.id).petkit;
+   assert.equal(selected.running,value);
+ }
+ for(const kind of ['water','clean']){
+   ({data:home}=await call('petkit-care',{device:fountain.id,kind}));
+   assert.ok(home.devices.find(d=>d.id===fountain.id).petkit.care[kind]>0);
+ }
+ assert.deepEqual(commands.filter(([url])=>url.endsWith('/button/press')).map(([,args])=>args.entity_id),
+   ['button.replenished','button.sound','button.desiccant','button.filter','button.pause','button.resume']);
+});
+
+test('device controls obey capability flags, advertised values and entity types',()=>{
+ const climate={entity_id:'climate.bedroom',state:'cool',attributes:{
+   supported_features:1,hvac_modes:['off','cool'],temperature:24,min_temp:18,max_temp:30,target_temp_step:0.5,
+ }};
+ const request=controlRequest(climate,'temperature',24.5);
+ assert.equal(request.service,'set_temperature');
+ assert.deepEqual(request.data,{entity_id:'climate.bedroom',temperature:24.5});
+ assert.equal(request.confirmed(climate),false);
+ assert.equal(request.confirmed({...climate,attributes:{...climate.attributes,temperature:24.5}}),true);
+ assert.equal(controlRequest(climate,'temperature',24.25),null);
+ assert.equal(controlRequest(climate,'mode','heat'),null);
+ const fan={entity_id:'fan.study',state:'on',attributes:{supported_features:1|16,percentage:33}};
+ assert.equal(controlRequest(fan,'speed',66).service,'set_percentage');
+ assert.equal(controlRequest(fan,'power',true),null);
+ assert.equal(controlRequest(fan,'power',false).service,'turn_off');
+ const cover={entity_id:'cover.balcony',state:'closed',attributes:{device_class:'curtain',supported_features:1|2|4}};
+ assert.equal(controlRequest(cover,'open').service,'open_cover');
+ assert.equal(controlRequest(cover,'stop'),null);
+ assert.deepEqual(listControls({...cover,attributes:{...cover.attributes,device_class:'garage'}}),[]);
+ assert.deepEqual(listControls({entity_id:'lock.front_door',state:'locked'}),[]);
+ const climateView=discover({
+   configEntries:[{entry_id:'x',domain:'xiaomi_home',state:'loaded'}],
+   devices:[{id:'air',name:'卧室空调',config_entries:['x']}],areas:[],
+   entities:[{device_id:'air',entity_id:climate.entity_id,platform:'xiaomi_home',config_entry_id:'x'}],
+   temperatureUnit:'°C',
+ },new Map([[climate.entity_id,{...climate,attributes:{...climate.attributes,current_temperature:26,current_humidity:55}}]]));
+ assert.deepEqual(climateView.devices[0].readings.slice(1).map(r=>[r.name,r.value]),[
+   ['当前温度','26 °C'],['当前湿度','55 %'],
+ ]);
+});
+
+test('Roborock only associates unlinked docks with one matching vacuum in the same loaded integration',()=>{
+ const source={entry_id:'rr',domain:'roborock',state:'loaded'};
+ const other={...source,entry_id:'other'};
+ const xiaomi={entry_id:'xm',domain:'xiaomi_home',state:'loaded'};
+ function device(id,identifier,entry=source){
+   return {id,name:id,config_entries:[entry.entry_id],identifiers:[[entry.domain,identifier]]};
+ }
+ const vacuum=device('vacuum','synthetic_robot');
+ const dock=device('dock','synthetic_robot_dock');
+ const vacuumEntity={device_id:vacuum.id,entity_id:'vacuum.sample',platform:'roborock',config_entry_id:'rr'};
+ const dockEntity={device_id:dock.id,entity_id:'switch.sample_mop',platform:'roborock',config_entry_id:'rr',translation_key:'mop_washing'};
+ const states=new Map([['vacuum.sample',{entity_id:vacuumEntity.entity_id,state:'docked',attributes:{supported_features:8192}}],
+   ['switch.sample_mop',{entity_id:dockEntity.entity_id,state:'off',attributes:{}}]]);
+ const profile=(devices,entities=[vacuumEntity,dockEntity],configEntries=[source,other,xiaomi])=>
+   discover({devices,entities,configEntries,areas:[]},states).devices;
+ const linked=profile([vacuum,dock]);
+ const robot=linked.find(row=>row.name==='vacuum'),station=linked.find(row=>row.name==='dock');
+ assert.deepEqual(robot.roborock.dockKeys,['roborock:synthetic_robot_dock']);
+ assert.equal(station.roborock.kind,'dock');
+ assert.deepEqual(station.controls[0].roborockControl,{kind:'dock',key:'mop_washing',activity:'vacuum.sample'});
+ const invalidCases=[
+   profile([vacuum,device('dock','synthetic_robot_dock',other)]),
+   profile([vacuum,device('dock','synthetic_robot_dock',xiaomi)]),
+   profile([device('vacuum','synthetic_robot',xiaomi),dock]),
+   profile([vacuum,device('dock','synthetic_robot_dock_extra')]),
+   profile([vacuum,dock],undefined,[{...source,state:'not_loaded'}]),
+   profile([vacuum,dock],[vacuumEntity,{...dockEntity,translation_key:'child_lock'}]),
+   profile([vacuum,dock],[vacuumEntity,{...dockEntity,config_entry_id:'other'}]),
+   profile([vacuum,dock,device('duplicate','synthetic_robot')]),
+   profile([vacuum,dock,device('duplicate_dock','synthetic_robot_dock')]),
+   profile([vacuum,dock],[vacuumEntity,{...vacuumEntity,entity_id:'vacuum.second'},dockEntity]),
+ ];
+ for(const rows of invalidCases){
+   assert.ok(rows.every(row=>!row.roborock?.dockKeys?.length&&row.roborock?.kind!=='dock'));
+   assert.ok(rows.every(row=>!row.controls.some(group=>group.entity===dockEntity.entity_id)));
+ }
+ const explicit=profile([vacuum,{...device('dock','other_valid_id'),via_device_id:vacuum.id}]);
+ assert.deepEqual(explicit.find(row=>row.name==='vacuum').roborock.dockKeys,['roborock:other_valid_id']);
+});
+
+test('Roborock maps and controls are bound to the discovered vacuum, dock and washer',async t=>{
+ const folder=mkdtempSync(join(tmpdir(),'nesthub-roborock-'));
+ const password=randomBytes(18).toString('hex'),secret=randomBytes(24).toString('hex');
+ const source={entry_id:'rr',domain:'roborock',state:'loaded'};
+ const devices=[
+   {id:'p20',name:'P20 Pro',model:'P20 Pro',identifiers:[['roborock','robot']]},
+   {id:'dock',name:'基座',identifiers:[['roborock','robot_dock']]},
+   {id:'z1',name:'Z1',model:'roborock.wm.example',identifiers:[['roborock','washer']]},
+ ].map(device=>({...device,config_entries:[source.entry_id]}));
+ const entities=[],states=new Map(),commands=[];
+ function add(device_id,entity_id,translation_key,state,attributes={},original_name='',entity_category){
+   entities.push({device_id,entity_id,translation_key,original_name,entity_category,platform:'roborock',config_entry_id:source.entry_id});
+   states.set(entity_id,{entity_id,state,attributes});
+ }
+ add('p20','vacuum.p20','roborock','docked',{supported_features:8192|4|8|16|32|512|1024,fan_speed:'quiet',fan_speed_list:['quiet','turbo']});
+ add('p20','sensor.p20_charge',null,'78',{device_class:'battery',unit_of_measurement:'%'});
+ add('p20','sensor.p20_area','cleaning_area','32',{unit_of_measurement:'m²'});
+ add('p20','image.upper',null,'2026-11-22T09:05:00Z',{entity_picture:'/api/image_proxy/image.upper?token=private'},'楼上');
+ add('p20','image.lower',null,'2026-11-22T09:00:00Z',{},'一楼');
+ add('p20','select.selected_map','selected_map','一楼',{options:['一楼','楼上']},'地图','config');
+ add('p20','time.p20_dnd','dnd_start_time','22:00:00',{},'勿扰开始','config');
+ add('dock','binary_sensor.tank','clean_box_empty','on');
+ add('dock','switch.mop_drying','mop_drying','off');
+ add('z1','sensor.z1_state','zeo_state','rinsing');
+ add('z1','sensor.z1_minutes','washing_left','38',{unit_of_measurement:'min'});
+ add('z1','select.z1_mode','mode','wash_and_dry');
+ add('z1','select.z1_program','program','mixing',{options:['mixing','quick']},'程序','config');
+ add('z1','binary_sensor.z1_detergent','detergent_empty','on');
+ add('z1','button.z1_start','start','unknown');
+ add('z1','button.z1_pause','pause','unknown');
+ add('z1','button.z1_shutdown','shutdown','unknown');
+ add('z1','button.z1_diag','emergency','unknown',{},'内部诊断','diagnostic');
+ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jL7sAAAAASUVORK5CYII=','base64');
+ let mapResponseType='image/png';
+ const ha=createServer(async(req,res)=>{
+   const json=(status,data)=>res.writeHead(status,{'Content-Type':'application/json'}).end(JSON.stringify(data));
+   if(req.headers.authorization!=='Bearer '+secret)return json(401,{});
+   if(req.url==='/api/states')return json(200,[...states.values()]);
+   if(req.url.startsWith('/api/states/')){
+     const state=states.get(req.url.slice('/api/states/'.length));
+     return json(state?200:404,state||{});
+   }
+   if(req.url==='/api/image_proxy/image.lower')return res.writeHead(200,{'Content-Type':mapResponseType}).end(png);
+   if(req.url.startsWith('/api/services/')){
+     const chunks=[];
+     for await(const chunk of req)chunks.push(chunk);
+     const body=JSON.parse(Buffer.concat(chunks));
+     commands.push([req.url,body]);
+     const robotStates={'/api/services/vacuum/start':'cleaning','/api/services/vacuum/pause':'paused',
+       '/api/services/vacuum/return_to_base':'docked','/api/services/vacuum/clean_spot':'cleaning','/api/services/vacuum/stop':'idle'};
+     if(Object.hasOwn(robotStates,req.url))states.get('vacuum.p20').state=robotStates[req.url];
+     if(req.url==='/api/services/vacuum/set_fan_speed')states.get(body.entity_id).attributes.fan_speed=body.fan_speed;
+     if(req.url==='/api/services/time/set_value')states.get(body.entity_id).state=body.time;
+     if(req.url==='/api/services/switch/turn_on')states.get(body.entity_id).state='on';
+     if(req.url==='/api/services/select/select_option')states.get(body.entity_id).state=body.option;
+     if(req.url==='/api/services/button/press'){
+       const washerStates={'button.z1_start':'washing','button.z1_pause':'paused','button.z1_shutdown':'standby'};
+       if(Object.hasOwn(washerStates,body.entity_id))states.get('sensor.z1_state').state=washerStates[body.entity_id];
+     }
+     return json(200,[]);
+   }
+   return json(404,{});
+ });
+ websocket(ha,secret,type=>({'config_entries/get':[source],'config/area_registry/list':[],
+   'config/device_registry/list':devices,'config/entity_registry/list':entities})[type]);
+ ha.listen(0,'127.0.0.1');await once(ha,'listening');
+ t.after(()=>{ha.closeAllConnections();ha.close();});
+ const child=spawn(process.execPath,[fileURLToPath(new URL('../server.mjs',import.meta.url))],{
+   env:{...process.env,PORT:'0',HUB_HOST:'127.0.0.1',NEST_USER:'owner',NEST_PASSWORD:password,DATA_DIR:folder},stdio:['ignore','pipe','pipe'],
+ });
+ t.after(()=>child.kill());
+ const [line]=await once(child.stdout,'data');
+ const base='http://127.0.0.1:'+line.toString().trim().split(' ').pop();
+ async function call(path,payload,token=''){
+   const res=await fetch(base+'/api/'+path,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+     body:JSON.stringify(payload)});
+   return {status:res.status,data:await res.json()};
+ }
+ const {data:{token}}=await call('login',{name:'owner',password});
+ assert.equal((await call('bridge',{url:'http://127.0.0.1:'+ha.address().port,token:secret},token)).status,200);
+ const {data:home}=await call('sync',{},token);
+ const robot=home.devices.find(d=>d.name==='P20 Pro'),washer=home.devices.find(d=>d.name==='Z1'),dock=home.devices.find(d=>d.name==='基座');
+ assert.equal(robot.roborock.map.entity,'image.lower');
+ assert.equal(robot.roborock.map.name,'一楼');
+ assert.deepEqual(robot.roborock.battery,{value:'78',unit:'%'});
+ assert.deepEqual(robot.roborock.dockKeys,['roborock:robot_dock']);
+ assert.ok(home.rules.some(rule=>rule.label==='清水箱缺水'&&rule.active));
+ assert.equal(washer.roborock.kind,'washer');
+ assert.equal(washer.roborock.activity,'rinsing');
+ assert.deepEqual(washer.roborock.remaining,{value:'38',unit:'min'});
+ assert.equal(dock.roborock.kind,'dock');
+ assert.deepEqual(washer.controls.map(c=>[c.entity,c.operations[0].enabled]),[
+   ['select.z1_program',false],['button.z1_start',false],['button.z1_pause',true],['button.z1_shutdown',true],
+ ]);
+ assert.ok(!JSON.stringify(home).includes('roborockControl'));
+ assert.ok(!JSON.stringify(home).includes('token=private'));
+ assert.equal((await call('device-map',{device:robot.id})).status,401);
+ assert.equal((await call('device-map',{device:washer.id},token)).status,404);
+ assert.equal((await call('device-map',{device:robot.id},token)).data.src,'data:image/png;base64,'+png.toString('base64'));
+ mapResponseType='text/html';
+ assert.equal((await call('device-map',{device:robot.id},token)).status,502);
+ const robotCommand={device:robot.id,entity:'vacuum.p20'};
+ const operate=(control,value)=>call('control',{...robotCommand,control,value},token);
+ const set=(device,entity,control,value)=>call('control',{device:device.id,entity,control,value},token);
+ assert.equal((await operate('pause')).status,409);
+ assert.equal((await operate('start')).data.confirmed,true);
+ assert.equal((await operate('start')).status,409);
+ assert.equal((await set(dock,'switch.mop_drying','power',true)).status,409);
+ assert.equal((await set(robot,'switch.mop_drying','power',true)).status,404);
+ const paused=await operate('pause');
+ assert.equal(paused.data.confirmed,true);
+ assert.equal(paused.data.home.devices.find(d=>d.id===robot.id).roborock.activity,'paused');
+ assert.equal((await operate('dock')).data.confirmed,true);
+ assert.equal((await operate('suction','arbitrary')).status,400);
+ assert.equal((await operate('suction','turbo')).data.confirmed,true);
+ assert.equal((await set(robot,'time.p20_dnd','value','26:30')).status,400);
+ assert.equal((await set(robot,'time.p20_dnd','value','23:30')).data.confirmed,true);
+ assert.equal((await set(dock,'switch.mop_drying','power',true)).data.confirmed,true);
+ assert.equal((await operate('locate')).data.confirmed,false);
+ assert.equal((await operate('spot')).data.confirmed,true);
+ assert.equal((await operate('stop')).data.confirmed,true);
+ assert.equal((await set(washer,'button.z1_start','press')).status,409);
+ assert.equal((await set(washer,'button.z1_diag','press')).status,404);
+ assert.equal((await set(washer,'button.z1_pause','press')).data.confirmed,true);
+ states.get('sensor.z1_state').state='standby';
+ assert.equal((await set(washer,'select.z1_program','option','quick')).data.confirmed,true);
+ assert.equal((await set(washer,'button.z1_start','press')).data.confirmed,true);
+ assert.equal((await set(washer,'button.z1_shutdown','press')).data.confirmed,true);
+ assert.deepEqual(commands,[
+   ['/api/services/vacuum/start',{entity_id:'vacuum.p20'}],
+   ['/api/services/vacuum/pause',{entity_id:'vacuum.p20'}],
+   ['/api/services/vacuum/return_to_base',{entity_id:'vacuum.p20'}],
+   ['/api/services/vacuum/set_fan_speed',{entity_id:'vacuum.p20',fan_speed:'turbo'}],
+   ['/api/services/time/set_value',{entity_id:'time.p20_dnd',time:'23:30:00'}],
+   ['/api/services/switch/turn_on',{entity_id:'switch.mop_drying'}],
+   ['/api/services/vacuum/locate',{entity_id:'vacuum.p20'}],
+   ['/api/services/vacuum/clean_spot',{entity_id:'vacuum.p20'}],
+   ['/api/services/vacuum/stop',{entity_id:'vacuum.p20'}],
+   ['/api/services/button/press',{entity_id:'button.z1_pause'}],
+   ['/api/services/select/select_option',{entity_id:'select.z1_program',option:'quick'}],
+   ['/api/services/button/press',{entity_id:'button.z1_start'}],
+   ['/api/services/button/press',{entity_id:'button.z1_shutdown'}],
+ ]);
+ states.get('vacuum.p20').state='unavailable';
+ assert.equal((await operate('start')).status,409);
+});
+
+test('the shared Android page sends control clicks and updates from the server response',async()=>{
+ const elements=new Map(['#app','nav','.toast'].map(id=>[id,{innerHTML:'',querySelector:()=>null,querySelectorAll:()=>[]}]));
+ const listeners=new Map(), requests=[];
+ const app=elements.get('#app');
+ const power={key:'power',label:'电源',kind:'power',value:false,canTurnOn:true,canTurnOff:true};
+ const group={entity:'switch.test',name:'主开关',available:true,operations:[power]};
+ const dock={id:9,key:'roborock:sample-dock',name:'测试基座',image:'vacuum',source:'roborock',status:'online',roborock:{kind:'dock'},
+   controls:[{entity:'switch.dryer',available:true,operations:[{...power,label:'烘干拖布',enabled:true}]}]};
+ const robot={id:8,name:'测试机器人',image:'vacuum',source:'roborock',status:'online',
+   roborock:{kind:'vacuum',activity:'docked',dockKeys:[dock.key]},controls:[{entity:'vacuum.test',available:true,operations:[
+     {key:'start',label:'开始清扫',kind:'action',enabled:true},
+     {key:'suction',label:'吸力档位',kind:'choice',choices:['quiet','turbo'],value:'quiet',enabled:true},
+   ]}]};
+ const washerButton={key:'press',label:'启动洗护',kind:'action',enabled:true,confirm:'确认已关好舱门？'};
+ const washer={id:10,name:'测试洗衣机',image:'washer',source:'roborock',status:'online',roborock:{kind:'washer',activity:'standby'},
+   controls:[{entity:'button.start',available:true,operations:[washerButton]}]};
+ const home={bridge:{last_ok:1},devices:[{id:7,name:'测试插座',source:'xiaomi_home',image:'plug',controls:[group]},robot,dock,washer],
+   rules:[],events:[],sync:{},sources:[]};
+ const window={
+   scrollTo(){},
+   NestAndroid:{
+     account:()=> 'qa',
+     request(id,path,method,raw){
+       const input=JSON.parse(raw);
+       requests.push({path,method,input});
+       queueMicrotask(()=>{
+         if(path==='control'){
+           if(input.device===7)power.value=input.value;
+           window.nestReply(id,200,{home:structuredClone(home),confirmed:true});
+         }else window.nestReply(id,200,structuredClone(home));
+       });
+     },
+   },
+ };
+ let confirmAnswer=false;
+ const context=createContext({window,confirm:()=>confirmAnswer,document:{
+   hidden:false,activeElement:null,querySelector:key=>elements.get(key),
+   addEventListener:(type,listener)=>listeners.set(type,listener),
+ },setTimeout(){},clearTimeout(){},setInterval(){}});
+ const click=(dataset,attributes=[])=>listeners.get('click')({target:{
+   closest:()=>({type:'button',dataset,hasAttribute:name=>attributes.includes(name)}),
+ }});
+ const page=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
+ for(const [,script] of page.matchAll(/<script src="([^"]+)"><\/script>/g))
+   runInContext(readFileSync(new URL('../public/'+script,import.meta.url),'utf8'),context);
+ await setImmediate();
+ await click({device:'7'});
+ assert.match(app.innerHTML,/aria-pressed="false"/);
+ await click({target:'7',controlEntity:'switch.test',control:'power',value:'true'},['data-control','data-value']);
+ assert.deepEqual(requests.at(-1),{
+   path:'control',method:'POST',input:{device:7,entity:'switch.test',control:'power',value:true},
+ });
+ assert.match(app.innerHTML,/aria-pressed="true"/);
+ assert.match(elements.get('.toast').textContent,/状态已更新/);
+ group.available=false;
+ await runInContext('refresh()',context);
+ assert.match(app.innerHTML,/aria-pressed="true" disabled>不可用/);
+
+ await click({device:'8'});
+ assert.match(app.innerHTML,/清扫地图/);
+ assert.match(app.innerHTML,/启动清扫/);
+ assert.match(app.innerHTML,/<option value="quiet" selected>安静<\/option>/);
+ assert.match(app.innerHTML,/data-control-entity="switch.dryer" data-target="9"/);
+ await click({target:'9',controlEntity:'switch.dryer',control:'power',value:'true'},['data-control','data-value']);
+ assert.deepEqual(requests.at(-1).input,{device:9,entity:'switch.dryer',control:'power',value:true});
+ await click({device:'10'});
+ assert.match(app.innerHTML,/data-control-confirm="确认已关好舱门？"/);
+ const washerControl={target:'10',controlEntity:'button.start',control:'press',controlConfirm:washerButton.confirm};
+ const before=requests.length;
+ await click(washerControl,['data-control']);
+ assert.equal(requests.length,before);
+ confirmAnswer=true;
+ await click(washerControl,['data-control']);
+ assert.deepEqual(requests.at(-1).input,{device:10,entity:'button.start',control:'press'});
+});

@@ -1,0 +1,11 @@
+{
+  "domain": "nesthub_inventory",
+  "name": "栖家 · 米家设备清单",
+  "version": "1.1.0",
+  "documentation": "https://github.com/XiaoMi/ha_xiaomi_home",
+  "config_flow": true,
+  "dependencies": ["websocket_api"],
+  "iot_class": "cloud_polling",
+  "integration_type": "service",
+  "codeowners": []
+}

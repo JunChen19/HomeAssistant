@@ -1,0 +1,17 @@
+.git
+data
+work
+backups
+node_modules
+**/.env*
+**/*.sqlite*
+**/master.key
+**/*.p12
+**/*.jks
+**/*.dpapi
+**/*.tar
+**/*.tar.gz
+release/*
+!release/.gitkeep
+!release/android-update.json
+!release/NestHub-*.apk

@@ -1,1 +1,99 @@
-# HomeAssistant
+# 栖家 NestHub
+
+栖家把 Home Assistant 已接入的家庭设备、状态和告警汇总到一个界面。网页和 Android 客户端共用同一套家庭账号、设备清单和历史。当前项目版本为 **0.1.0**，对应 HAOS 应用和 Android 客户端的安装版本 **1.4.1**。
+
+## 最新页面预览
+
+截图来自当前版本的实际网页，使用独立的演示数据。设备名、账号、房间、地图、告警和历史记录均为示例。
+
+| 总览 | 设备清单 | 设置 |
+| --- | --- | --- |
+| <img src="docs/previews/overview.png" alt="总览和告警" width="234"> | <img src="docs/previews/devices.png" alt="设备清单和品牌筛选" width="234"> | <img src="docs/previews/settings.png" alt="设置与项目版本" width="234"> |
+
+| 小佩双子星 | 小佩 MAX2 | 影像相册 |
+| --- | --- | --- |
+| <img src="docs/previews/petkit-feeder.png" alt="双粮仓与喂食计划" width="234"> | <img src="docs/previews/petkit-fountain.png" alt="饮水与维护记录" width="234"> | <img src="docs/previews/petkit-album.png" alt="每日回顾归档" width="234"> |
+
+| 米家 | Neakasa | 石头 |
+| --- | --- | --- |
+| <img src="docs/previews/xiaomi.png" alt="米家设备状态与控制" width="234"> | <img src="docs/previews/neakasa.png" alt="猫砂盆状态和清洁操作" width="234"> | <img src="docs/previews/roborock-vacuum.png" alt="扫地机地图与控制" width="234"> |
+
+[查看石头 Z1 洗衣机预览](docs/previews/roborock-washer.png)
+
+## 设备与控制
+
+在「设备」连接品牌后，栖家会根据 Home Assistant 的设备和实体清单生成详情页。控件取决于具体型号、集成版本、账号权限、启用的实体以及设备在线状态。设备恢复在线后，点击「立即同步」可重新检查可用项。部分命令有状态回读，单向红外等操作只确认 Home Assistant 接收了指令。
+
+| 品牌 | 设备和功能 | Home Assistant 集成 |
+| --- | --- | --- |
+| 小佩 PETKIT | 双子星显示两仓余粮、手动按仓加餐、喂食计划、相机单帧、日常设置和影像归档。MAX2 显示水位、水泵、滤芯、电量、近期饮水和维护记录，可使用集成提供的供水及滤芯操作。 | [Petkit Smart Devices](https://github.com/Jezza34000/homeassistant_petkit) 或 [RobertD502 PetKit](https://github.com/RobertD502/home-assistant-petkit)，择一使用。 |
+| 米家 | 支持插座、音箱、空调、除湿机、取暖器、风扇、摄像机、门铃、电视红外等已接入设备。按实体显示电源、灯光、温度、湿度、风速、播放和其他支持的选项。摄像机和门铃显示集成提供的事件与参数，当前 Xiaomi Home 不提供实时画面。 | [小米官方 Xiaomi Home](https://github.com/XiaoMi/ha_xiaomi_home/blob/main/doc/README_zh.md)。 |
+| Neakasa | 每台猫砂盆独立显示状态、猫砂、集便仓和可用的使用数据。清洁和平整取决于设备空闲、集便仓状态及按钮实体，操作前会再次检查状态。可修改已接入的童锁、自动清洁、自动掩埋、自动平整及静音设置。 | [兼容的 Neakasa 集成](https://github.com/tabascoz/hass-neakasa)，实体可用性取决于型号和版本。 |
+| 石头 Roborock | P20 Pro 可查看地图、清扫状态、电量、耗材并使用集成支持的清扫指令。基座独立显示水箱、故障及集尘、洗拖布和烘干选项。Z1 显示洗护阶段、剩余时间和故障，并按实机能力提供程序、温度、漂洗、脱水、烘干及启停操作。 | [Home Assistant Roborock](https://www.home-assistant.io/integrations/roborock/)，洗护控制需要集成实际注册对应实体。 |
+
+设备离线、无状态接口或集成尚未授权时，页面会显示对应提示。自动告警只使用有明确含义的信号，例如缺粮、缺水和集便仓已满。「设备」页支持按品牌筛选和隐藏设备，「记录」保留异常和恢复历史。隐藏设备可以随时恢复显示。
+
+### 小佩影像相册
+
+在 Petkit Smart Devices 的设备集成选项启用视频下载，选择出粮、进食和到访事件，并保持媒体目录为 `/media`。素材是否可下载取决于小佩账号的回放权限。栖家从只读媒体目录归档 MP4，使用 FFmpeg 在次日合成最多 3 分钟的每日回顾。活动片段和回顾可通过已登录的相册播放或下载。
+
+手动导出的小佩原版可放在 `/media/petkit-vlog/<设备数字ID>/YYYY-MM-DD.mp4`。相册按北京时间索引，并优先展示原版。事件片段保留 30 天，每日回顾和原版保留 90 天。归档和索引存放在栖家的持久数据目录内。
+
+## 安装与使用
+
+### Home Assistant OS
+
+1. 将本项目中的 `config.yaml`、`Dockerfile`、`.dockerignore`、服务端 `.mjs` 模块、`public/` 和 `release/` 放到 HAOS 的 `/local_apps/nesthub_monitor/`。也可以使用 Android 构建步骤生成的 `NestHub-HAOS-1.4.1.zip`。需要时通过 Samba 的 `local_apps` 共享传输。应用构建时需要访问 Docker Hub 和 Debian 软件源。
+2. 在 HAOS 应用商店检查更新并安装「栖家设备监控」。升级旧版本前先备份栖家应用及其数据。
+3. 首次启动前在应用配置页填写 `username` 和至少 10 个字符的 `initial_password`。已有部署沿用原账号。`ha_ui_url` 填写本机可访问的 Home Assistant 网页地址，以便从栖家打开品牌授权及相机页面。
+4. 启动应用，通过 `http://<家庭服务器地址>:8787` 登录，打开「设备」并同步。先在 Home Assistant 安装对应集成并完成授权。
+
+米家云端清单为可选项。将 `ha/custom_components/nesthub_inventory` 放入 Home Assistant 的 `custom_components/`，重启后添加「栖家 · 米家设备清单」。组件沿用 Xiaomi Home 的授权读取该账号可见的设备，令牌保存在 Home Assistant。已发现但缺少可控实体的设备依然可以列在清单里。
+
+### Android
+
+支持 Android 8.0 及以上。安装构建出的 APK，输入能访问的栖家服务地址并使用同一家庭账号登录。开启手机通知权限后，可在「设置」内测试通知。客户端需要能连接家庭服务才能接收告警。
+
+当服务包含 `release/android-update.json` 和它对应的签名 APK 时，同签名 Android 客户端可以在「设置 → 应用更新」检查并下载安装。自行构建使用不同签名的 APK 需要单独安装，或沿用自己保存的原签名。
+
+### 本地开发
+
+需要 Node.js 24。以下是 PowerShell 中的本地启动示例，请按环境设置自己的测试密码。
+
+```powershell
+$env:NEST_USER = 'demo'
+$env:NEST_PASSWORD = 'change-this-example-password'
+node server.mjs
+```
+
+打开 `http://127.0.0.1:8787`，在「设置」配置 Home Assistant 地址与长期访问令牌。服务默认监听本机，数据目录默认为 `data/`。使用相机和影像归档时，应配置 `PETKIT_MEDIA_DIR` 并安装 FFmpeg。迁移数据时应从同一份备份恢复 SQLite 和 `master.key`，并单独保留 Home Assistant 的品牌授权。
+
+```powershell
+node --test
+```
+
+提交前应运行 API、设备实体映射、网页控制与媒体归档测试。媒体测试需要 `PATH` 中有 `ffmpeg`，也可用 `NEST_TEST_FFMPEG` 指定可执行文件。实机验收需要相应设备在线、集成授权有效、状态可读及该功能实际可执行。
+
+Android 在 Windows 上使用 JDK 17、Android SDK Platform 35 和 Build Tools 35 构建。将下列路径换成对应目录。
+
+```powershell
+./android/build.ps1 -Jdk '<JDK 17 目录>' -BuildTools '<Build Tools 35 目录>' -Platform '<Android Platform 35 目录>' -Haos
+```
+
+脚本生成签名 APK、更新清单和 HAOS 安装包到 `release/`。首次运行会在当前 Windows 用户配置下生成签名材料，后续覆盖更新需沿用该签名。单独构建 Android 时可省略 `-Haos`。
+
+## 版本记录
+
+| 版本 | 新增与变更 |
+| --- | --- |
+| **项目 0.1.0 / 安装 1.4.1** | 设置页显示项目版本。完善双子星和 MAX2 的设备控制、计划及维护状态，修复 HA 按钮首次使用时被错误禁用的情况。新增米家和 Neakasa 分类详情、米家电视红外操作，补齐石头扫地机、基座及 Z1 洗护的能力适配。加入脱敏页面预览与发布验证流程。 |
+| 安装 1.4.0 | 新增小佩双子星和 MAX2 专用页面、相机取帧、饮水趋势、维护记录与影像相册。支持事件归档、按日回顾及小佩原版导入。 |
+| 安装 1.3.0 | 随安装包提供石头设备界面。Android 新增通过家庭服务检查和下载安装包。 |
+| HAOS 1.2.2 | 新增石头扫地机地图、启动、暂停、回充与洗衣机状态。 |
+| 安装 1.2.1 | 新增隐藏和恢复设备，保持各客户端的设备清单一致。 |
+| 安装 1.2.0 | 新增基于 Home Assistant 能力的米家设备控制和前台状态刷新。 |
+| Android 1.1.1 | 更新安装版本号，沿用 1.1.0 的设备功能。 |
+| 安装 1.1.0 | 新增品牌授权、设备自动发现和品牌告警。米家清单 1.1.0 组件可补充云端设备列表。 |
+| 安装 1.0.0 | 初版家庭登录、Home Assistant 数据连接、监控规则、告警历史与 Android 通知。 |
+
+后续开发、实机自验证、文档更新与 GitHub 推送遵循 [AGENTS.md](AGENTS.md)。

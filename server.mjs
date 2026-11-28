@@ -1,0 +1,645 @@
+import http from 'node:http';
+import {DatabaseSync} from 'node:sqlite';
+import {randomBytes,createHash,createHmac,scrypt,timingSafeEqual,createCipheriv,createDecipheriv} from 'node:crypto';
+import {promisify} from 'node:util';
+import {setTimeout as delay} from 'node:timers/promises';
+import {existsSync,readFileSync,writeFileSync,mkdirSync,statSync,createReadStream} from 'node:fs';
+import {dirname,resolve,sep,extname} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {brandSources,discover,registrySnapshot} from './discovery.mjs';
+import {controlRequest,isAvailable} from './controls.mjs';
+import {listRoborockControls,roborockControlRequest} from './roborock.mjs';
+import {neakasaControlRequest,neakasaMotionEntries,neakasaProfile} from './neakasa.mjs';
+import {xiaomiIsInfraredTv,xiaomiRemoteRequest} from './xiaomi.mjs';
+import {dayMs,feedingPlan,localDay,mealRequest,petkitControlAvailable} from './petkit.mjs';
+import {createPetkitAlbum,servePetkitAsset} from './petkit-album.mjs';
+
+const root=dirname(fileURLToPath(import.meta.url));
+const data=resolve(process.env.DATA_DIR||resolve(root,'data'));
+mkdirSync(data,{recursive:true,mode:0o700});
+const keyPath=resolve(data,'master.key'), dbPath=resolve(data,'nesthub.sqlite');
+if(!existsSync(keyPath)){
+  if(existsSync(dbPath))throw Error('缺少 master.key，请从同一份备份恢复。');
+  writeFileSync(keyPath,randomBytes(32),{mode:0o600,flag:'wx'});
+}
+const key=readFileSync(keyPath), db=new DatabaseSync(dbPath);
+db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
+CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, name TEXT UNIQUE, salt TEXT, hash TEXT);
+CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, uid INTEGER REFERENCES users, until INTEGER);
+CREATE TABLE IF NOT EXISTS bridge(uid INTEGER PRIMARY KEY REFERENCES users, url TEXT, secret TEXT, last_ok INTEGER DEFAULT 0, error TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS devices(id INTEGER PRIMARY KEY, uid INTEGER REFERENCES users, name TEXT, brand TEXT, image TEXT);
+CREATE TABLE IF NOT EXISTS hidden_devices(device INTEGER PRIMARY KEY REFERENCES devices ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS rules(id INTEGER PRIMARY KEY, uid INTEGER REFERENCES users, device INTEGER REFERENCES devices, label TEXT, entity TEXT, bad TEXT, good TEXT, state TEXT DEFAULT '', active INTEGER DEFAULT 0, available INTEGER DEFAULT 0, seen INTEGER DEFAULT 0, UNIQUE(device,entity));
+CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER REFERENCES users, rule INTEGER, kind TEXT, title TEXT, message TEXT, time INTEGER);
+CREATE INDEX IF NOT EXISTS event_user ON events(uid,id);`);
+const query=(q,...args)=>db.prepare(q).all(...args);
+const one=(q,...args)=>db.prepare(q).get(...args);
+const run=(q,...args)=>db.prepare(q).run(...args);
+const derive=promisify(scrypt), now=Date.now;
+db.exec(`
+CREATE TABLE IF NOT EXISTS discovered(
+  uid INTEGER REFERENCES users, device INTEGER PRIMARY KEY REFERENCES devices,
+  source_key TEXT, source TEXT, listed INTEGER, snapshot TEXT,
+  UNIQUE(uid,source_key)
+);
+CREATE TABLE IF NOT EXISTS auto_rules(rule INTEGER PRIMARY KEY REFERENCES rules ON DELETE CASCADE, signal_key TEXT);
+CREATE TABLE IF NOT EXISTS discovery_state(
+  uid INTEGER PRIMARY KEY REFERENCES users, sources TEXT, checked INTEGER, error TEXT
+);
+CREATE TABLE IF NOT EXISTS petkit_care(device INTEGER REFERENCES devices, kind TEXT, time INTEGER, PRIMARY KEY(device,kind));
+CREATE TABLE IF NOT EXISTS petkit_daily(device INTEGER REFERENCES devices, day TEXT, count INTEGER, PRIMARY KEY(device,day));
+CREATE TABLE IF NOT EXISTS petkit_feed_requests(device INTEGER REFERENCES devices, nonce TEXT, time INTEGER, PRIMARY KEY(device,nonce));
+`);
+const digest=x=>createHash('sha256').update(x).digest('hex');
+function fail(status,message){throw Object.assign(new Error(message),{status});}
+function str(v,max=120){return typeof v==='string'&&v.trim().length>0&&v.length<=max;}
+const addon=process.env.NEST_HA_APP==='1';
+const options=addon?JSON.parse(readFileSync('/data/options.json','utf8')):{};
+const username=options.username||process.env.NEST_USER||'admin', pass=options.initial_password||process.env.NEST_PASSWORD;
+if(!one('SELECT id FROM users WHERE name=?',username)){
+  if(!str(username,64)||!str(pass,200)||pass.length<10)throw Error('首次启动请设置 NEST_USER、NEST_PASSWORD（至少 10 位）。');
+  const salt=randomBytes(16).toString('hex'),hash=(await derive(pass,salt,64)).toString('hex');
+  run('INSERT INTO users(name,salt,hash) VALUES(?,?,?)',username,salt,hash);
+}
+function encrypt(value){const iv=randomBytes(12),c=createCipheriv('aes-256-gcm',key,iv);const bytes=Buffer.concat([c.update(value,'utf8'),c.final()]);return Buffer.concat([iv,c.getAuthTag(),bytes]).toString('base64');}
+function decrypt(value){const b=Buffer.from(value,'base64'),c=createDecipheriv('aes-256-gcm',key,b.subarray(0,12));c.setAuthTag(b.subarray(12,28));return Buffer.concat([c.update(b.subarray(28)),c.final()]).toString();}
+if(addon){
+  if(!process.env.SUPERVISOR_TOKEN)throw Error('缺少 Home Assistant 服务授权。');
+  const uid=one('SELECT id FROM users WHERE name=?',username).id;
+  run('INSERT OR IGNORE INTO bridge(uid,url,secret) VALUES(?,?,?)',uid,'http://supervisor/core','supervisor');
+}
+function bridgeToken(row){return row.secret==='supervisor'&&addon?process.env.SUPERVISOR_TOKEN:decrypt(row.secret);}
+function haFetch(url,token,path,payload){
+  return fetch(url+path,{
+    method:payload===undefined?'GET':'POST',
+    headers:{Authorization:'Bearer '+token,...(payload===undefined?{}:{'Content-Type':'application/json'})},
+    body:payload===undefined?undefined:JSON.stringify(payload),
+    redirect:'error',signal:AbortSignal.timeout(8000),
+  });
+}
+async function states(url,token){
+  let res;try{res=await haFetch(url,token,'/api/states');}catch{fail(502,'无法连接 Home Assistant，请检查地址和网络。');}
+  if(!res.ok)fail(502,res.status===401?'Home Assistant 授权失效，请更新令牌。':'Home Assistant 返回 HTTP '+res.status);
+  const list=await res.json();if(!Array.isArray(list))fail(502,'Home Assistant 数据格式无效。');
+  return list;
+}
+const waiters=new Map(),busy=new Map();
+const snapshots=new Map();
+const controlling=new Set();
+const albumSource=process.env.PETKIT_MEDIA_DIR||(addon?'/media':'');
+const album=createPetkitAlbum(db,{root:resolve(data,'petkit-album'),source:albumSource&&resolve(albumSource),deviceRows:()=>
+  query(`SELECT s.uid,s.device,b.secret,json_extract(s.snapshot,'$.petkit.mediaId') mediaId
+    FROM discovered s LEFT JOIN bridge b ON b.uid=s.uid
+    WHERE json_extract(s.snapshot,'$.petkit.kind')='feeder' AND (s.listed=1 OR EXISTS(SELECT 1 FROM petkit_media m WHERE m.device=s.device))`)
+    .map(({secret,...row})=>({...row,mediaId:!addon||secret==='supervisor'?row.mediaId:null}))});
+function scanAlbum(){return album.refresh().catch(e=>console.error('Petkit archive failed:',e.name));}
+setInterval(scanAlbum,2*60000).unref();
+setTimeout(scanAlbum,10000).unref();
+const discoveryInterval=Math.max(1000,Number(process.env.DISCOVERY_MS)||60000);
+function wake(uid){for(const fn of waiters.get(uid)||[])fn();}
+function event(uid,rule,kind,title,message){run('INSERT INTO events(uid,rule,kind,title,message,time) VALUES(?,?,?,?,?,?)',uid,rule,kind,title,message,now());}
+function syncDevices(uid,result){
+  const previous=new Map(query(`SELECT device,source_key,source,listed,snapshot,json_extract(snapshot,'$.registry') AS registered
+    FROM discovered WHERE uid=?`,uid).map(row=>[row.source_key,row]));
+  const keys=new Set(result.devices.map(device=>device.key));
+  for(const saved of previous.values()){
+    if(saved.listed&&!keys.has(saved.source_key)&&(!result.preserveXiaomi||saved.source!=='xiaomi_home'||saved.registered===1))
+      run('UPDATE discovered SET listed=0 WHERE device=?',saved.device);
+  }
+  for(const {rules,...device} of result.devices){
+    const brand=brandSources.find(s=>s.id===device.source).name;
+    const saved=previous.get(device.key);
+    const id=saved?.device??run('INSERT INTO devices(uid,name,brand,image) VALUES(?,?,?,?)',uid,device.name,brand,device.image).lastInsertRowid;
+    if(device.petkit?.kind==='feeder'&&!device.petkit.mediaId&&saved)
+      device.petkit.mediaId=JSON.parse(saved.snapshot).petkit?.mediaId||null;
+    if(device.petkit?.kind==='fountain'&&Number.isSafeInteger(device.petkit.drinkCount)){
+      const day=localDay();
+      run(`INSERT INTO petkit_daily VALUES(?,?,?) ON CONFLICT(device,day) DO UPDATE SET count=excluded.count`,id,day,device.petkit.drinkCount);
+      run('DELETE FROM petkit_daily WHERE device=? AND day<?',id,localDay(now()-30*dayMs));
+    }
+    const encoded=JSON.stringify(device);
+    if(saved?.snapshot!==encoded)run('UPDATE devices SET name=?,brand=?,image=? WHERE id=? AND (name!=? OR brand!=? OR image!=?)',
+      device.name,brand,device.image,id,device.name,brand,device.image);
+    if(!saved?.listed||saved.snapshot!==encoded)
+      run(`INSERT INTO discovered VALUES(?,?,?,?,1,?) ON CONFLICT(device) DO UPDATE SET listed=1,snapshot=excluded.snapshot`,
+        uid,id,device.key,device.source,encoded);
+    const desired=new Set();
+    for(const r of rules){
+      const automatic=one('SELECT r.id FROM rules r JOIN auto_rules a ON a.rule=r.id WHERE r.device=? AND a.signal_key=?',id,r.key);
+      const matching=one('SELECT id FROM rules WHERE uid=? AND entity=? AND device=?',uid,r.entity,id);
+      if(automatic&&matching&&matching.id!==automatic.id){
+        desired.add(matching.id);
+        continue;
+      }
+      const prior=one(`SELECT r.id FROM rules r WHERE r.uid=? AND r.entity=? AND
+        NOT EXISTS(SELECT 1 FROM discovered d WHERE d.device=r.device) ORDER BY r.id LIMIT 1`,uid,r.entity);
+      if(!automatic&&(matching||prior)){
+        if(!matching)run('UPDATE rules SET device=? WHERE id=?',id,prior.id);
+        continue;
+      }
+      const rid=automatic?.id??run(
+        'INSERT INTO rules(uid,device,label,entity,bad,good) VALUES(?,?,?,?,?,?)',uid,id,r.label,r.entity,r.bad,r.good
+      ).lastInsertRowid;
+      if(automatic){
+        run('UPDATE rules SET label=?,entity=?,bad=?,good=? WHERE id=?',r.label,r.entity,r.bad,r.good,rid);
+      }
+      run('INSERT OR IGNORE INTO auto_rules VALUES(?,?)',rid,r.key);
+      desired.add(rid);
+    }
+    for(const {id:rid} of query('SELECT r.id FROM rules r JOIN auto_rules a ON a.rule=r.id WHERE r.device=?',id)){
+      if(!desired.has(rid))run('DELETE FROM rules WHERE id=?',rid);
+    }
+  }
+}
+function syncState(uid,items,checked,error){
+  run(`INSERT INTO discovery_state VALUES(?,?,?,?) ON CONFLICT(uid)
+    DO UPDATE SET sources=excluded.sources,checked=excluded.checked,error=excluded.error`,uid,JSON.stringify(items),checked,error);
+}
+async function poll(uid,force=false){
+  if(busy.has(uid))return busy.get(uid);
+  const work=(async()=>{
+    const b=one('SELECT * FROM bridge WHERE uid=?',uid);if(!b)return;
+    let list;
+    try{list=await states(b.url,bridgeToken(b));}catch(e){
+      const current=one('SELECT secret FROM bridge WHERE uid=?',uid);if(current?.secret!==b.secret)return;
+      const msg=e.status?e.message:'数据源响应异常';
+      db.exec('BEGIN');try{
+        if(!b.error)event(uid,null,'offline','家庭数据源连接中断','设备状态暂时无法确认，请检查 NAS 与 Home Assistant。');
+        run('UPDATE bridge SET error=? WHERE uid=?',msg,uid);run('UPDATE rules SET available=0 WHERE uid=?',uid);db.exec('COMMIT');
+      }catch(err){db.exec('ROLLBACK');throw err;}wake(uid);return;
+    }
+    if(one('SELECT secret FROM bridge WHERE uid=?',uid)?.secret!==b.secret)return;
+    const map=new Map(list.map(e=>[e.entity_id,e]));
+    let snapshot=snapshots.get(uid), discoveryError='';
+    if(force||!snapshot||snapshot.checked<now()-discoveryInterval||snapshot.secret!==b.secret){
+      try{
+        snapshot={registry:await registrySnapshot(b.url,bridgeToken(b),b.secret==='supervisor'&&addon),checked:now(),secret:b.secret};
+        snapshots.set(uid,snapshot);
+      }catch(e){discoveryError=e.message; snapshot=null;}
+    }
+    if(one('SELECT secret FROM bridge WHERE uid=?',uid)?.secret!==b.secret)return;
+    db.exec('BEGIN');
+    try{
+      if(snapshot){
+        const result=discover(snapshot.registry,map);
+        syncDevices(uid,result);
+        syncState(uid,result.sources,snapshot.checked,'');
+      }else if(discoveryError){
+        const previous=one('SELECT * FROM discovery_state WHERE uid=?',uid);
+        syncState(uid,previous?JSON.parse(previous.sources):[],previous?.checked||0,discoveryError);
+      }
+      for(const r of query(`SELECT r.*,d.name,dd.listed FROM rules r JOIN devices d ON d.id=r.device
+        LEFT JOIN discovered dd ON dd.device=r.device WHERE r.uid=?`,uid)){
+        if(r.listed===0){run('UPDATE rules SET available=0 WHERE id=?',r.id);continue;}
+        const item=map.get(r.entity), state=item?.state??'unavailable';
+        const valid=!['unavailable','unknown',''].includes(state)&&(!r.bad||state===r.bad||state===r.good);
+        let active=r.active;
+        if(valid&&r.bad){
+          active=Number(state===r.bad);
+          if(active!==r.active)event(uid,r.id,active?'alarm':'recovery',r.name+' · '+r.label,active?'需要处理，请检查设备。':'设备已恢复正常。');
+        }
+        run('UPDATE rules SET state=?,available=?,active=?,seen=? WHERE id=?',state,+valid,active,item?now():r.seen,r.id);
+      }
+      if(b.error)event(uid,null,'recovery','家庭数据源已恢复','设备监控已继续。');
+      run("UPDATE bridge SET last_ok=?,error='' WHERE uid=?",now(),uid);db.exec('COMMIT');
+    }catch(e){db.exec('ROLLBACK');throw e;}wake(uid);
+    return {map,secret:b.secret};
+  })().finally(()=>busy.delete(uid));busy.set(uid,work);return work;
+}
+function trigger(uid){poll(uid).catch(e=>console.error('Monitor failed',e.name));}
+const interval=Math.max(1000,Number(process.env.POLL_MS)||5000);
+setInterval(()=>query('SELECT uid FROM bridge').forEach(b=>trigger(b.uid)),interval).unref();
+query('SELECT uid FROM bridge').forEach(b=>trigger(b.uid));
+const lastId=uid=>one('SELECT coalesce(max(id),0) id FROM events WHERE uid=?',uid).id;
+const limits=new Map();
+setInterval(()=>{for(const [key,v] of limits)if(v.until<now())limits.delete(key);run('DELETE FROM sessions WHERE until<?',now());
+  run('DELETE FROM petkit_feed_requests WHERE time<?',now()-dayMs);},60000).unref();
+async function login(p,ip){
+  if(!str(p.name,64)||!str(p.password,200))fail(400,'请输入账号和密码。');
+  const limit=limits.get(ip);if(limit?.count>=12&&limit.until>now())fail(429,'登录尝试过多，请稍后再试。');
+  const window=limit&&limit.until>now()?limit:{count:0,until:now()+60000};window.count++;limits.set(ip,window);
+  const user=one('SELECT * FROM users WHERE name=?',p.name);
+  const result=await derive(p.password,user?.salt||'nesthub-account-check',64);
+  if(!user||!timingSafeEqual(result,Buffer.from(user.hash,'hex')))fail(401,'账号或密码错误。');
+  limits.delete(ip);const token=randomBytes(32).toString('base64url');
+  run('INSERT INTO sessions VALUES(?,?,?)',digest(token),user.id,now()+90*86400000);
+  return {token,cursor:lastId(user.id),name:user.name};
+}
+async function body(req){
+  if(!req.headers['content-type']?.startsWith('application/json'))fail(415,'请求格式无效。');
+  let parts=[],n=0;for await(const b of req){n+=b.length;if(n>24000)fail(413,'内容过大。');parts.push(b);}
+  try{const v=JSON.parse(Buffer.concat(parts));if(!v||typeof v!=='object'||Array.isArray(v))throw Error();return v;}catch{fail(400,'无效 JSON。');}
+}
+function home(uid){
+  const state=one('SELECT * FROM discovery_state WHERE uid=?',uid);
+  const bridge=one('SELECT url,last_ok,error FROM bridge WHERE uid=?',uid)||null;
+  const stale=Boolean(bridge?.error||state?.error||(bridge&&(!bridge.last_ok||now()-bridge.last_ok>interval+30000)));
+  const devices=query(`SELECT d.id,d.name,d.brand,d.image,s.snapshot,h.device IS NOT NULL AS hidden
+    FROM devices d LEFT JOIN discovered s ON s.device=d.id LEFT JOIN hidden_devices h ON h.device=d.id
+    WHERE d.uid=? AND (s.listed=1 OR (s.device IS NULL AND EXISTS(SELECT 1 FROM rules r WHERE r.device=d.id)))
+    ORDER BY d.brand,d.name`,uid).map(({snapshot,...d})=>{
+    const current=snapshot?JSON.parse(snapshot):{};
+    if(current.petkit?.kind==='fountain'){
+      current.petkit.care=Object.fromEntries(query('SELECT kind,time FROM petkit_care WHERE device=?',d.id).map(item=>[item.kind,item.time]));
+      current.petkit.trend=query('SELECT day,count FROM petkit_daily WHERE device=? AND day>=? ORDER BY day',d.id,localDay(now()-6*dayMs));
+    }
+    if(current.petkit&&stale)current.petkit.stale=true;
+    return {...current,...d,hidden:Boolean(d.hidden),status:stale?'unknown':current.status,readings:current.readings?.map(r=>stale?{...r,available:false}:r),
+      controls:current.controls?.map(({roborockControl,...c})=>stale?{...c,available:false}:c)};
+  });
+  const listed=new Set(devices.map(d=>d.id));
+  const rules=query('SELECT id,device,label,entity,bad,good,state,active,available,seen FROM rules WHERE uid=?',uid)
+    .filter(r=>listed.has(r.device));
+  return {devices,rules,bridge,cursor:lastId(uid),
+    sources:state?JSON.parse(state.sources):[],sync:{at:state?.checked||0,error:state?.error||''},
+    haUi:options.ha_ui_url||process.env.HA_UI_URL||((addon&&bridge?.url==='http://supervisor/core')?'':bridge?.url||''),
+    events:query('SELECT id,kind,title,message,time FROM events WHERE uid=? ORDER BY id DESC LIMIT 100',uid)};
+}
+
+function petkitDevice(uid,device,kind){
+  if(!Number.isSafeInteger(device)||device<=0)fail(400,'请选择小佩设备。');
+  const row=one("SELECT snapshot,source_key FROM discovered WHERE uid=? AND device=? AND listed=1 AND source='petkit'",uid,device);
+  if(!row)fail(404,'未找到此小佩设备。');
+  const snapshot=JSON.parse(row.snapshot),profile=snapshot.petkit;
+  if(!profile||kind&&profile.kind!==kind)fail(404,'此设备不支持该功能。');
+  return {uid,device,profile,status:snapshot.status,sourceKey:row.source_key};
+}
+
+function petkitCare(uid,{device,kind}){
+  petkitDevice(uid,device,'fountain');
+  if(!['water','clean'].includes(kind))fail(400,'请选择维护类型。');
+  run('INSERT INTO petkit_care VALUES(?,?,?) ON CONFLICT(device,kind) DO UPDATE SET time=excluded.time',device,kind,now());
+  return home(uid);
+}
+
+async function petkitAction(uid,p){
+  const {profile,status,sourceKey}=petkitDevice(uid,p.device);
+  if(status!=='online')fail(409,'设备离线或状态未知。');
+  const {b,catalog}=currentCatalog(uid),token=bridgeToken(b),lock=b.url+'|'+sourceKey;
+  if(controlling.has(lock))fail(409,'小佩设备正在处理操作，请稍后查看状态。');
+  controlling.add(lock);
+  try{
+    const isFeed=p.action==='feed',isMeal=p.action==='meal';
+    const isSwitch=p.action==='switch',isSetting=p.action==='setting';
+    if(typeof p.action!=='string')fail(400,'请选择设备操作。');
+    if(isSwitch&&(typeof p.key!=='string'||typeof p.value!=='boolean'))fail(400,'请选择开关状态。');
+    if(isSetting&&(typeof p.key!=='string'||typeof p.value!=='string'))fail(400,'请选择有效的设备设置。');
+    if(isFeed&&(![1,2].includes(p.hopper)||!Number.isInteger(p.amount)||p.amount<1||p.amount>10||
+       typeof p.nonce!=='string'||!/^[a-f0-9-]{36}$/.test(p.nonce)))fail(400,'请选择一个粮仓和有效份量。');
+    if(p.action==='cancel-feed-command'&&profile.feeding!==true)fail(409,'当前没有正在进行的出粮。');
+    const isFountainPower=profile.kind==='fountain'&&isSwitch&&p.key==='power';
+    const power=profile.power?.available?profile.power:p.value?profile.resume:profile.pause;
+    const targets={feed:isFeed?profile.hoppers?.[p.hopper-1]?.feed:null,meal:profile.switches?.planEnabled,
+      switch:isFountainPower?power:(isSwitch&&Object.hasOwn(profile.switches||{},p.key)&&profile.switches[p.key]),
+      setting:isSetting&&Object.hasOwn(profile.settings||{},p.key)&&profile.settings[p.key],
+      filter:profile.resetFilter,desiccant:profile.resetDesiccant,'cancel-feed-command':profile.cancelFeed,
+      'food-replenished':profile.foodReplenished,'play-sound':profile.playSound};
+    const target=Object.hasOwn(targets,p.action)?targets[p.action]:null;
+    if(!target?.available)fail(404,'此设备暂无可用的控制项。');
+    const read=await haFetch(b.url,token,'/api/states/'+target.entity).catch(()=>null);
+    const current=read?.ok?await read.json():null;
+    if(current?.entity_id!==target.entity||!petkitControlAvailable(target.entity,current))fail(409,'设备控制状态暂不可用，请先同步。');
+    let command;
+    if(isFeed){
+      if(profile.feeding===true)fail(409,'喂食器正在出粮，请查看记录。');
+      command={domain:'text',service:'set_value',data:{entity_id:target.entity,value:String(p.amount)}};
+    }else if(isMeal){
+      const plan=feedingPlan(current);
+      if(plan?.revision!==p.revision)fail(409,'喂食计划有变化，请重新查看后编辑。');
+      const meal=mealRequest(p.kind,p,plan);
+      if(!meal)fail(400,'请检查喂食计划、重复日期和双仓份量。');
+      command={domain:'petkit',...meal};
+    }else if(isSetting){
+      command=controlRequest(current,'option',p.value);
+      if(!command)fail(400,'此设备没有提供该选项。');
+    }else if(isSwitch&&target.entity.startsWith('switch.')){
+      command={domain:'switch',service:p.value?'turn_on':'turn_off',data:{entity_id:target.entity}};
+    }else command={domain:'button',service:'press',data:{entity_id:target.entity}};
+    if(currentCatalog(uid).b.secret!==b.secret||snapshots.get(uid)!==catalog)fail(409,'设备清单已变化，请重新查看。');
+    if(isFeed){
+      if(one('SELECT 1 FROM petkit_feed_requests WHERE device=? AND (nonce=? OR time>?)',p.device,p.nonce,now()-8000))
+        fail(409,'近期已提交加餐，请先查看出粮记录。');
+      run('INSERT INTO petkit_feed_requests VALUES(?,?,?)',p.device,p.nonce,now());
+    }
+    let response;
+    try{response=await haFetch(b.url,token,`/api/services/${command.domain}/${command.service}`,command.data);}
+    catch{void refreshAfterControl(uid);fail(502,'指令结果暂未确认，请先查看设备记录。');}
+    await response.body?.cancel().catch(()=>{});
+    if(!response.ok){
+      void refreshAfterControl(uid);
+      fail(502,'Home Assistant 未确认该指令，请查看设备状态（HTTP '+response.status+'）。');
+    }
+    const latest=await Promise.race([refreshAfterControl(uid),delay(5000,undefined,{ref:false})]);
+    const observed=latest?.secret===b.secret?latest.map.get(target.entity):null;
+    const next=latest?.secret===b.secret?petkitDevice(uid,p.device).profile:profile;
+    const nextPlan=isMeal?feedingPlan(observed):null;
+    const increased=key=>Number.isFinite(profile[key])&&Number.isFinite(next[key])&&next[key]>profile[key];
+    const confirmed=isFountainPower?next.running===p.value:
+      isSwitch?observed?.state===(p.value?'on':'off'):
+      isSetting?command.confirmed(observed):
+      isMeal?!!nextPlan&&nextPlan.revision!==p.revision:
+      p.action==='filter'?(increased('filter')||increased('filterDays')):
+      p.action==='desiccant'?increased('desiccant'):
+      p.action==='cancel-feed-command'&&next.feeding===false;
+    const before=isFeed?profile.hoppers[p.hopper-1].manual:null;
+    const after=isFeed?next.hoppers[p.hopper-1].manual:null;
+    return {confirmed,recorded:isFeed&&before!==null&&after!==null&&after-before===p.amount,home:home(uid)};
+  }finally{controlling.delete(lock);}
+}
+function setDeviceVisibility(uid,{device,hidden}){
+  if(!Number.isSafeInteger(device)||device<=0||typeof hidden!=='boolean')fail(400,'请选择设备及其显示状态。');
+  if(!one('SELECT 1 FROM devices WHERE id=? AND uid=?',device,uid))fail(404,'设备不存在。');
+  if(hidden)run('INSERT OR IGNORE INTO hidden_devices(device) VALUES(?)',device);
+  else run('DELETE FROM hidden_devices WHERE device=?',device);
+  return home(uid);
+}
+function refreshAfterControl(uid){
+  // Wait out a read that may have begun before the command, then read again.
+  return Promise.resolve(busy.get(uid)).catch(()=>{}).then(()=>poll(uid)).catch(e=>{
+    console.error('Could not refresh device after control',e.name);
+  });
+}
+function currentCatalog(uid){
+  const b=one('SELECT * FROM bridge WHERE uid=?',uid);
+  const catalog=snapshots.get(uid);
+  if(!b||b.error||catalog?.secret!==b.secret||now()-catalog.checked>discoveryInterval+interval||
+     one('SELECT error FROM discovery_state WHERE uid=?',uid)?.error)
+    fail(409,'设备状态或清单暂时无法确认，请同步后重试。');
+  return {b,catalog};
+}
+
+function registeredControls(source,key,entity,registry){
+  const {devices,entities,configEntries}=registry;
+  const hardware=devices.find(device=>{
+    const vendor=device.identifiers?.find(pair=>pair[0]===source&&pair[1]!=null)?.[1];
+    return source+':'+(vendor||device.id)===key;
+  });
+  if(!hardware)fail(404,'此设备不支持该控制项。');
+  const entries=entities.filter(entry=>entry.device_id===hardware.id&&entry.platform===source&&!entry.disabled_by&&
+    (!entry.config_entry_id||configEntries.some(config=>config.entry_id===entry.config_entry_id&&config.state==='loaded')));
+  const entry=entries.find(record=>record.entity_id===entity);
+  if(!entry)fail(404,'此设备不支持该控制项。');
+  return {hardware,entries,entry};
+}
+
+async function controlDevice(uid,{device,entity,control,value}){
+  if(!Number.isSafeInteger(device)||device<=0||!str(entity,200)||!/^\w+\.\w+$/.test(entity)||!str(control,40))
+    fail(400,'请选择设备和有效的控制项。');
+  const row=one("SELECT source,source_key,snapshot FROM discovered WHERE uid=? AND device=? AND listed=1 AND source IN ('xiaomi_home','roborock','neakasa')",uid,device);
+  if(!row)fail(404,'未找到此设备。');
+  const group=JSON.parse(row.snapshot).controls?.find(c=>c.entity===entity);
+  if(!group||!group.operations.some(c=>c.key===control))fail(404,'此设备不支持该控制项。');
+  const {b,catalog}=currentCatalog(uid);
+  const roborock=row.source==='roborock'?(group.roborockControl||{kind:'vacuum',activity:entity}):null;
+  const neakasa=row.source==='neakasa';
+  const xiaomi=row.source==='xiaomi_home';
+  const registered=neakasa||xiaomi?registeredControls(row.source,row.source_key,entity,catalog.registry):null;
+  const remote=xiaomi&&group.remote===true;
+  let xiaomiModel;
+  if(xiaomi){
+    const cloudId=row.source_key.slice('xiaomi_home:'.length);
+    xiaomiModel=catalog.registry.xiaomi?.devices?.find(device=>device.id===cloudId)?.model||
+      registered.hardware.model_id||registered.hardware.model;
+    if(registered.entry.hidden_by||registered.entry.entity_category||
+       xiaomiIsInfraredTv(xiaomiModel)&&entity.startsWith('number.'))
+      fail(404,'此设备不支持该控制项。');
+  }
+
+  const key=b.url+'|'+(roborock?.activity||(neakasa||remote?row.source_key:entity));
+  if(controlling.has(key))fail(409,'该设备正在执行操作，请稍后再试。');
+  controlling.add(key);
+  try{
+    const token=bridgeToken(b);
+    async function readState(id){
+      try{
+        const response=await haFetch(b.url,token,'/api/states/'+id);
+        if(response.ok){
+          const item=await response.json();
+          return item?.entity_id===id?item:null;
+        }
+        if(response.status===401||response.status===403)fail(502,'Home Assistant 未授权读取此设备。');
+        if(response.status!==404)fail(502,'无法读取设备的最新状态。');
+        return null;
+      }catch(e){
+        if(e.status)throw e;
+        fail(502,'无法读取设备的最新状态。');
+      }
+    }
+    const current=await readState(entity);
+    if(!current||current.state==='unavailable'||(!roborock&&!neakasa&&!remote&&!isAvailable(current)))
+      fail(409,'设备离线或状态未知。');
+    const activity=roborock?.activity===entity?current:roborock?.activity?await readState(roborock.activity):null;
+    if(roborock&&!listRoborockControls(current,roborock,activity).some(op=>op.key===control&&op.enabled))
+      fail(409,'石头设备状态已变化或当前无法执行此操作。');
+    let command;
+    if(neakasa){
+      const motionEntries=entity.startsWith('button.')?neakasaMotionEntries(registered.entries):[];
+      const readings=await Promise.all(motionEntries.map(async entry=>[entry.entity_id,await readState(entry.entity_id)]));
+      const profile=neakasaProfile(motionEntries,new Map(readings));
+      command=neakasaControlRequest(registered.entry,current,control,value,profile);
+      if(!command&&motionEntries.length)fail(409,'猫砂盆当前无法确认可安全启动。');
+    }else if(remote){
+      command=xiaomiRemoteRequest(registered.entry,current,xiaomiModel,control,value);
+    }else{
+      command=roborock?roborockControlRequest(current,roborock,activity,control,value):controlRequest(current,control,value);
+    }
+    if(!command)fail(400,'该设备当前不支持此操作或参数超出可用范围。');
+    if(one('SELECT secret FROM bridge WHERE uid=?',uid)?.secret!==b.secret||snapshots.get(uid)!==catalog)
+      fail(409,'设备清单正在更新，请确认设备后重试。');
+    let response;
+    try{
+      response=await haFetch(b.url,token,'/api/services/'+command.domain+'/'+command.service,command.data);
+    }catch{
+      void refreshAfterControl(uid);
+      fail(502,'未能确认指令是否送达，请查看设备状态后再试。');
+    }
+    // The REST response can contain unrelated states; use a separate state read.
+    await response.body?.cancel().catch(()=>{});
+    if(response.status===401||response.status===403)fail(502,'Home Assistant 的当前授权没有控制权限。');
+    if(!response.ok){
+      void refreshAfterControl(uid);
+      fail(502,'Home Assistant 未确认执行此操作（HTTP '+response.status+'）。');
+    }
+    if(command.acceptedOnly){
+      void refreshAfterControl(uid);
+      return {confirmed:false,acceptedOnly:true,home:home(uid)};
+    }
+    const latest=await Promise.race([refreshAfterControl(uid),delay(5000,undefined,{ref:false})]);
+    const observed=latest?.secret===b.secret?latest.map.get(command.confirmEntity||entity):null;
+    return {confirmed:command.confirmed(observed),home:home(uid)};
+  }finally{controlling.delete(key);}
+}
+
+const maxMapSize=2*1024*1024;
+async function homeImage(b,path,label){
+  let image,type;
+  try{
+    const response=await haFetch(b.url,bridgeToken(b),path);
+    type=response.headers.get('content-type')?.split(';',1)[0];
+    if(!response.ok||!response.body||!['image/png','image/jpeg','image/webp'].includes(type)||
+       Number(response.headers.get('content-length'))>maxMapSize){
+      await response.body?.cancel();
+      fail(502,label+'暂不可用。');
+    }
+    const parts=[];
+    let size=0;
+    for await(const part of response.body){
+      size+=part.length;
+      if(size>maxMapSize)fail(502,label+'过大。');
+      parts.push(part);
+    }
+    if(!size)fail(502,label+'暂不可用。');
+    image=Buffer.concat(parts,size);
+  }catch(e){
+    if(e.status)throw e;
+    fail(502,label+'暂时无法读取。');
+  }
+  return {src:'data:'+type+';base64,'+image.toString('base64')};
+}
+async function deviceMap(uid,device){
+  if(!Number.isSafeInteger(device)||device<=0)fail(400,'请选择设备。');
+  const mapForDevice=()=>{
+    const row=one("SELECT snapshot FROM discovered WHERE uid=? AND device=? AND listed=1 AND source='roborock'",uid,device);
+    const current=row?JSON.parse(row.snapshot):null;
+    return current?.status==='online'&&current.roborock?.kind==='vacuum'?current.roborock.map:null;
+  };
+  const map=mapForDevice();
+  if(!map||!/^image\.\w+$/.test(map.entity))fail(404,'此设备暂无可读取的清扫地图。');
+  const {b}=currentCatalog(uid);
+  const image=await homeImage(b,'/api/image_proxy/'+map.entity,'清扫地图');
+  if(currentCatalog(uid).b.secret!==b.secret||mapForDevice()?.entity!==map.entity)
+    fail(409,'设备地图已更新，请重试。');
+  return image;
+}
+
+async function petkitCamera(uid,device){
+  const {profile,status}=petkitDevice(uid,device,'feeder');
+  const {b}=currentCatalog(uid);
+  const camera=profile.camera;
+  if(status!=='online'||!camera?.available||profile.switches.camera?.on===false)fail(409,'相机已关闭或暂不可用。');
+  const image=await homeImage(b,'/api/camera_proxy/'+camera.entity,'相机画面');
+  if(currentCatalog(uid).b.secret!==b.secret||petkitDevice(uid,device,'feeder').profile.switches.camera?.on===false)
+    fail(409,'相机状态已更新，请重试。');
+  return image;
+}
+
+const mediaPath=/^\/api\/petkit-media\/(\d{1,16})\/(\d{4}-\d{2}-\d{2})\/(clip-\d{10}|original|review|cover)(\/download)?$/;
+const mediaSignature=(prefix,path)=>createHmac('sha256',key).update('petkit-media|'+prefix+'|'+path).digest('hex');
+function issueMediaTicket(sessionHash,path){
+  const prefix=sessionHash+'.'+(now()+30*60000);
+  return prefix+'.'+mediaSignature(prefix,path);
+}
+function ticketSession(ticket,path){
+  const data=/^([a-f0-9]{64})\.(\d{13})\.([a-f0-9]{64})$/.exec(ticket||'');
+  if(!data||Number(data[2])<=now())return '';
+  return timingSafeEqual(Buffer.from(data[3],'hex'),Buffer.from(mediaSignature(data[1]+'.'+data[2],path),'hex'))?data[1]:'';
+}
+
+const releases=resolve(root,'release');
+function androidUpdate(){
+  try{
+    const {version,versionCode,size,sha256}=JSON.parse(readFileSync(resolve(releases,'android-update.json'),'utf8'));
+    if(typeof version!=='string'||!/^\d+\.\d+\.\d+$/.test(version)||!Number.isSafeInteger(versionCode)||versionCode<=0||
+      !Number.isSafeInteger(size)||size<=0||size>32*1024*1024||typeof sha256!=='string'||!/^[a-f0-9]{64}$/.test(sha256))return null;
+    const name='NestHub-'+version+'.apk',file=resolve(releases,name);
+    const stat=statSync(file);
+    if(!stat.isFile()||stat.size!==size)return null;
+    return {info:{version,versionCode,size,sha256},name,file};
+  }catch{return null;}
+}
+const web=resolve(root,'public');
+const server=http.createServer(async(req,res)=>{
+ const send=(status,value)=>{if(res.destroyed)return;res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(value));};
+ try{
+  res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Frame-Options','DENY');
+  const url=new URL(req.url,'http://localhost'),path=url.pathname,post=req.method==='POST';
+  if(!path.startsWith('/api/')){
+    const file=resolve(web,'.'+decodeURIComponent(path==='/'?'/index.html':path));
+    if(req.method!=='GET'||!file.startsWith(web+sep)||!existsSync(file)||!statSync(file).isFile())fail(404,'未找到页面。');
+    res.writeHead(200,{'Content-Type':({'.js':'text/javascript','.css':'text/css','.html':'text/html; charset=utf-8','.svg':'image/svg+xml','.jpg':'image/jpeg'})[extname(file)]||'application/octet-stream'});
+    createReadStream(file).on('error',()=>res.destroy()).pipe(res);return;
+  }
+  const media=mediaPath.exec(path);
+  if(!post&&req.method!=='GET'&&!(media&&req.method==='HEAD'))fail(405,'不支持此方法。');
+  const p=post?await body(req):{};
+  if(post&&path==='/api/login')return send(200,await login(p,req.socket.remoteAddress));
+  const token=(req.headers.authorization||'').replace(/^Bearer /,'');
+  const mediaBase=media?path.replace(/\/download$/,''):'';
+  const sessionHash=token?digest(token):media?ticketSession(url.searchParams.get('ticket'),mediaBase):'';
+  const session=one('SELECT uid FROM sessions WHERE token=? AND until>?',sessionHash,now());
+  if(!session)fail(401,'请重新登录家庭账号。');const uid=session.uid;
+  if(media&&!post){
+    const entry=petkitDevice(uid,Number(media[1]),'feeder'),asset=await album.asset(entry,media[2],media[3]);
+    if(!asset)fail(404,'此文件暂不可用或已到期。');
+    return servePetkitAsset(req,res,asset,!!media[4]);
+  }
+  if(!post&&path==='/api/home')return send(200,home(uid));
+  if(!post&&(path==='/api/android-update'||path==='/api/android-update/apk')){
+    const release=androidUpdate();
+    if(!release)fail(404,'家庭服务器暂未发布安卓更新。');
+    if(path==='/api/android-update')return send(200,release.info);
+    if(url.searchParams.get('versionCode')!==String(release.info.versionCode)||url.searchParams.get('sha256')!==release.info.sha256)
+      fail(409,'安卓版本已变更，请重新检查更新。');
+    res.writeHead(200,{'Content-Type':'application/vnd.android.package-archive','Content-Length':release.info.size,
+      'Content-Disposition':'attachment; filename="'+release.name+'"','Cache-Control':'no-store'});
+    const apk=createReadStream(release.file);
+    res.on('close',()=>apk.destroy());
+    apk.on('error',()=>res.destroy()).pipe(res);
+    return;
+  }
+  if(post&&path==='/api/device-visibility')return send(200,setDeviceVisibility(uid,p));
+  if(post&&path==='/api/control')return send(200,await controlDevice(uid,p));
+  if(post&&path==='/api/device-map')return send(200,await deviceMap(uid,p.device));
+  if(post&&path==='/api/petkit-action')return send(200,await petkitAction(uid,p));
+  if(post&&path==='/api/petkit-care')return send(200,petkitCare(uid,p));
+  if(post&&path==='/api/petkit-camera')return send(200,await petkitCamera(uid,p.device));
+  if(post&&path==='/api/petkit-album')return send(200,album.overview(petkitDevice(uid,p.device,'feeder')));
+  if(post&&path==='/api/petkit-ticket'){
+    const entry=petkitDevice(uid,p.device,'feeder');
+    if(typeof p.name!=='string'||!await album.asset(entry,p.day,p.name))fail(404,'此文件暂不可用或已到期。');
+    return send(200,{ticket:issueMediaTicket(sessionHash,`/api/petkit-media/${p.device}/${p.day}/${p.name}`)});
+  }
+  if(post&&path==='/api/sync'){
+    if(!one('SELECT uid FROM bridge WHERE uid=?',uid))fail(409,'请先连接 Home Assistant。');
+    const started=now();
+    if(busy.has(uid))await busy.get(uid);
+    if((snapshots.get(uid)?.checked||0)<started)await poll(uid,true);
+    return send(200,home(uid));
+  }
+  if(post&&path==='/api/logout'){run('DELETE FROM sessions WHERE token=?',digest(token));return send(200,{ok:true});}
+  if(post&&path==='/api/bridge'){
+    if(!str(p.url,500)||!str(p.token,4096))fail(400,'请填写地址和长期访问令牌。');
+    let dest;try{dest=new URL(p.url);}catch{fail(400,'地址无效。');}
+    if(!['http:','https:'].includes(dest.protocol)||dest.username||dest.password||dest.search||dest.hash)fail(400,'请输入 HTTP(S) 地址。');
+    const base=dest.href.replace(/\/+$/,'');await states(base,p.token);
+    run("INSERT INTO bridge(uid,url,secret) VALUES(?,?,?) ON CONFLICT(uid) DO UPDATE SET url=excluded.url,secret=excluded.secret,last_ok=0,error=''",uid,base,encrypt(p.token));trigger(uid);return send(200,{ok:true});
+  }
+  if(!post&&path==='/api/entities'){
+    const b=one('SELECT * FROM bridge WHERE uid=?',uid);if(!b)fail(409,'请先连接 Home Assistant。');
+    return send(200,(await states(b.url,bridgeToken(b))).map(e=>({id:e.entity_id,name:e.attributes?.friendly_name||e.entity_id,state:e.state})));
+  }
+  if(post&&path==='/api/rule'){
+    if(!one('SELECT id FROM devices WHERE uid=? AND id=?',uid,Number(p.device)||0))fail(404,'设备不存在。');
+    if(!str(p.label,60)||!str(p.entity,200)||!/^\w+\.\w+$/.test(p.entity))fail(400,'请选择实体并填写监控名称。');
+    const bad=(p.bad||'').trim(),good=(p.good||'').trim();
+    if(bad&&(!str(bad,80)||!str(good,80)||bad===good||[bad,good].some(v=>['unknown','unavailable'].includes(v))))fail(400,'异常值与恢复值必须有效且不同。');
+    const b=one('SELECT * FROM bridge WHERE uid=?',uid);
+    if(!b||!(await states(b.url,bridgeToken(b))).some(e=>e.entity_id===p.entity))fail(400,'找不到该实体。');
+    const existing=one('SELECT id FROM rules WHERE uid=? AND device=? AND entity=?',uid,p.device,p.entity);
+    if(existing)fail(409,'这个实体已添加到该设备。');
+    run('INSERT INTO rules(uid,device,label,entity,bad,good) VALUES(?,?,?,?,?,?)',uid,p.device,p.label.trim(),p.entity,bad,bad?good:'');await poll(uid);return send(200,{ok:true});
+  }
+  if(post&&path==='/api/unwatch'){run('DELETE FROM rules WHERE id=? AND uid=?',Number(p.id)||0,uid);return send(200,{ok:true});}
+  if(!post&&path==='/api/updates'){
+    const cursor=Number(url.searchParams.get('after'));if(!Number.isSafeInteger(cursor)||cursor<0)fail(400,'游标无效。');
+    if(lastId(uid)<=cursor)await new Promise(done=>{
+      const set=waiters.get(uid)||new Set();waiters.set(uid,set);
+      function finish(){clearTimeout(timer);set.delete(finish);res.off('close',finish);done();}
+      const timer=setTimeout(finish,22000);set.add(finish);res.once('close',finish);
+    });
+    return send(200,{events:query('SELECT id,kind,title,message,time FROM events WHERE uid=? AND id>? ORDER BY id LIMIT 100',uid,cursor)});
+  }
+  fail(404,'未找到接口。');
+ }catch(e){if(!res.headersSent)send(e.status||500,{error:e.status?e.message:'服务内部错误。'});if(!e.status)console.error('Request error:',e.name);}
+});
+server.listen(Number(process.env.PORT||8787),process.env.HUB_HOST||'127.0.0.1',()=>console.log('NestHub listening on '+server.address().port));

@@ -1,0 +1,127 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {createServer} from 'node:http';
+import {DatabaseSync} from 'node:sqlite';
+import {tmpdir} from 'node:os';
+import {basename,dirname,join,resolve} from 'node:path';
+import {copyFile,mkdir,mkdtemp,readFile,rm,utimes} from 'node:fs/promises';
+import {feedingPlan,localDay,mealRequest,nextMeal,petkitProfile} from '../petkit.mjs';
+import {createPetkitAlbum,servePetkitAsset} from '../petkit-album.mjs';
+
+test('Petkit profiles use registry keys and retain exact dual-hopper plan and capabilities',()=>{
+  const entities=[],states=new Map();
+  const add=(domain,key,state,attributes={})=>{
+    const entity_id=`${domain}.petkit_${key}`;
+    entities.push({entity_id,translation_key:key});
+    const item={entity_id,state,attributes};
+    states.set(entity_id,item);
+    return item;
+  };
+  add('text','manual_feed_dual_h1','0');
+  add('text','manual_feed_dual_h2','unavailable');
+  add('binary_sensor','food_level_1','on');
+  add('binary_sensor','food_level_2','off');
+  add('sensor','total_dispensed_hopper_1','4');
+  add('sensor','error_message','No error');
+  add('switch','microphone','off');
+  add('switch','video_timestamp','on');
+  add('button','reset_desiccant','unknown');
+  add('button','cancel_manual_feed','unavailable');
+  const plan=add('switch','feeding_schedule','on',{device_id:123456,
+    schedule:[{key:'24300',hour:6,minute:45,values:[1,2],weekdays:[1,3],enabled:true,label:'早餐',status:'pending',today:true}]});
+  const profile=petkitProfile({model_id:'D4SH'},entities,states);
+  assert.equal(profile.kind,'feeder');
+  assert.equal(profile.mediaId,'123456');
+  assert.deepEqual(profile.hoppers.map(({low,total,feed})=>[low,total,feed.available]),[[true,4,true],[false,null,false]]);
+  assert.deepEqual([profile.fault,profile.switches.microphone.on,profile.switches.videoTimestamp.on,
+    profile.resetDesiccant.available,profile.cancelFeed.available],[null,false,true,true,false]);
+  assert.equal(localDay(Date.parse('2026-11-29T16:05:00Z')),'2026-11-30');
+  assert.deepEqual(nextMeal(profile.plan,Date.parse('2026-11-29T22:00:00Z')),{at:'2026-11-30',hour:6,minute:45,label:'早餐'});
+  assert.deepEqual(mealRequest('edit',{...profile.plan.schedule[0],revision:profile.plan.revision},profile.plan),{
+    service:'edit_feeding_schedule_entry',data:{device_id:123456,key:'24300',hour:6,minute:45,values:[1,2],weekdays:[1,3],label:'早餐'}});
+  plan.attributes.schedule[0].label='早饭';
+  assert.equal(mealRequest('remove',{key:'24300',revision:profile.plan.revision},feedingPlan(plan)),null);
+  add('binary_sensor','lack_warning','unavailable');
+  add('sensor','drink_times','0');
+  add('sensor','filter_percent','42');
+  add('button','reset_filter','unknown');
+  add('button','pause','unknown');
+  add('button','resume','unavailable');
+  add('switch','indicator_light','off');
+  const fountain=petkitProfile({model_id:'CTW3'},entities,states);
+  assert.deepEqual([fountain.waterLow,fountain.drinkCount,fountain.filter],[null,0,42]);
+  assert.equal(fountain.switches.indicatorLight.on,false);
+  assert.equal(fountain.resetFilter.available,true);
+  assert.equal(fountain.running,true);
+  assert.equal(petkitProfile({model:'Eversweet Max Cordless'},entities,states).kind,'fountain');
+});
+
+const command=process.env.NEST_TEST_FFMPEG||'ffmpeg';
+let hasFfmpeg=false;
+try{execFileSync(command,['-version'],{stdio:'ignore'});hasFfmpeg=true;}catch{}
+test('Petkit archive copies clips, handles Shanghai midnight and serves seekable private MP4s',
+  {skip:!hasFfmpeg&&'FFmpeg is required for the media integration test'},async t=>{
+    const temp=await mkdtemp(join(tmpdir(),'nesthub-petkit-qa-'));
+    assert.equal(dirname(resolve(temp)),resolve(tmpdir()));
+    assert.match(basename(temp),/^nesthub-petkit-qa-/);
+    const db=new DatabaseSync(':memory:');
+    const src=join(temp,'ha-media'),root=join(temp,'album'),fixture=join(temp,'source.mp4');
+    const entry={uid:1,device:3,mediaId:'123456'};
+    let clock=Date.parse('2026-11-29T15:59:00Z');
+    db.exec('CREATE TABLE devices(id INTEGER PRIMARY KEY); INSERT INTO devices VALUES(3);');
+    t.after(async()=>{db.close();await rm(temp,{recursive:true,force:true,maxRetries:5,retryDelay:100});});
+    execFileSync(command,['-nostdin','-hide_banner','-loglevel','error','-f','lavfi','-i','color=c=blue:size=160x90:rate=24',
+      '-f','lavfi','-i','sine=frequency=800','-t','0.75','-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac',fixture]);
+    const directory=join(src,entry.mediaId,'20261129','video');
+    await mkdir(directory,{recursive:true});
+    const saveClip=async (time,folder=directory)=>{
+      const stamp=Date.parse(time);
+      const path=join(folder,`${entry.mediaId}_${stamp/1000}.mp4`);
+      await copyFile(fixture,path);await utimes(path,new Date(stamp),new Date(stamp));
+    };
+    await saveClip('2026-11-29T14:00:00Z');
+    const categorized=join(src,entry.mediaId,'20261129','eat','video');
+    await mkdir(categorized,{recursive:true});
+    await saveClip('2026-11-29T14:10:00Z',categorized);
+    const album=createPetkitAlbum(db,{root,source:src,deviceRows:()=>[entry],command,clock:()=>clock});
+    await Promise.all([album.refresh(),album.refresh()]);
+    assert.deepEqual(album.overview(entry).days.map(row=>[row.day,row.review,row.clips.length]),[['2026-11-29',null,2]]);
+    clock=Date.parse('2026-11-29T16:15:00Z');
+    await saveClip('2026-11-29T16:05:00Z');
+    await album.refresh();
+    const result=album.overview(entry);
+    assert.equal(result.state,'ready');
+    assert.deepEqual(result.days.map(row=>[row.day,row.review,row.clips.length]),[['2026-11-30',null,1],['2026-11-29','review',2]]);
+    assert.equal(result.days[1].clips[1].eventType,'eat');
+    const recap=await album.asset(entry,'2026-11-29','review');
+    const cover=await album.asset(entry,'2026-11-29','cover');
+    assert(cover?.size>100);
+    const buffer=await readFile(recap.filename);
+    assert.equal(buffer.subarray(4,8).toString(),'ftyp');
+    const http=createServer((req,res)=>servePetkitAsset(req,res,recap,true));
+    await new Promise(done=>http.listen(0,'127.0.0.1',done));
+    try{
+      const url=`http://127.0.0.1:${http.address().port}`;
+      const stream=await fetch(url,{headers:{Range:'bytes=4-7'}});
+      assert.equal(stream.status,206);
+      assert.equal(stream.headers.get('content-range'),`bytes 4-7/${buffer.length}`);
+      assert.match(stream.headers.get('content-disposition'),/daily-review-2026-11-29\.mp4/);
+      assert.equal(await stream.text(),'ftyp');
+      assert.equal((await fetch(url,{headers:{Range:'bytes=-0'}})).status,416);
+    }finally{await new Promise(done=>http.close(done));}
+    const orig=join(src,'petkit-vlog',entry.mediaId);
+    await mkdir(orig,{recursive:true});
+    const importPath=join(orig,'2026-11-29.mp4');
+    await copyFile(fixture,importPath);
+    await utimes(importPath,new Date('2026-11-29T13:00:00Z'),new Date('2026-11-29T13:00:00Z'));
+    await album.refresh();
+    assert.equal(album.overview(entry).days[1].review,'original');
+    clock=Date.parse('2026-12-30T01:00:00Z');
+    await album.refresh();
+    assert.equal(album.overview(entry).days.find(day=>day.day==='2026-11-29').clips.length,0);
+    assert.ok(await album.asset(entry,'2026-11-29','original'));
+    clock=Date.parse('2027-03-01T01:00:00Z');
+    await album.refresh();
+    assert.equal(await album.asset(entry,'2026-11-29','original'),null);
+  });
