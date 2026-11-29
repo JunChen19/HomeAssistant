@@ -36,7 +36,7 @@ jobs:
             --label "org.opencontainers.image.version=$version" \
             --label "io.hass.version=$version" --label io.hass.arch=amd64 --label io.hass.type=app .
           docker run --rm --entrypoint ffmpeg "$ref" -version
-          docker run --rm --entrypoint node --mount "type=bind,src=$PWD/test,dst=/app/test,readonly" \
+          docker run --rm --entrypoint node -e NEST_HA_APP=0 --mount "type=bind,src=$PWD/test,dst=/app/test,readonly" \
             "$ref" --test
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
       - name: Publish versioned image to GHCR
