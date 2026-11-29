@@ -41,6 +41,10 @@
 .roborock-panel .control-editor,.roborock-panel .control-row{padding:8px 0;border-top:1px solid #e7ece8}
 .roborock-panel .roborock-actions{margin:8px 0 12px}
 .roborock-panel .control-fields select{min-width:0}
+.washer-history{list-style:none;padding:0;margin:0}
+.washer-history li{display:grid;gap:4px;border-top:1px solid #e7ece8;padding:10px 0;overflow-wrap:anywhere}
+.washer-history li>div{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.washer-history li span,.washer-history small{font-size:13px;color:#536858}
 .roborock-alerts{background:#faedde;color:#874313;border-radius:11px;padding:8px 12px;overflow-wrap:anywhere}
 .roborock-alerts div+div{margin-top:6px}
 .roborock-alerts p{margin:0;color:inherit;font-size:13px}

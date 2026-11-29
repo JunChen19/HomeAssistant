@@ -9,6 +9,7 @@ import {fileURLToPath} from 'node:url';
 import {brandSources,discover,registrySnapshot} from './discovery.mjs';
 import {controlRequest,isAvailable} from './controls.mjs';
 import {listRoborockControls,roborockControlRequest} from './roborock.mjs';
+import {createWasherHistory} from './washer-history.mjs';
 import {neakasaControlRequest,neakasaMotionEntries,neakasaProfile} from './neakasa.mjs';
 import {xiaomiIsInfraredTv,xiaomiRemoteRequest} from './xiaomi.mjs';
 import {cameraLiveFrame,dayMs,dayOffset,feedingPlan,localDay,mealRequest,mealTimeline,petkitControlAvailable} from './petkit.mjs';
@@ -32,6 +33,7 @@ CREATE TABLE IF NOT EXISTS hidden_devices(device INTEGER PRIMARY KEY REFERENCES 
 CREATE TABLE IF NOT EXISTS rules(id INTEGER PRIMARY KEY, uid INTEGER REFERENCES users, device INTEGER REFERENCES devices, label TEXT, entity TEXT, bad TEXT, good TEXT, state TEXT DEFAULT '', active INTEGER DEFAULT 0, available INTEGER DEFAULT 0, seen INTEGER DEFAULT 0, UNIQUE(device,entity));
 CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER REFERENCES users, rule INTEGER, kind TEXT, title TEXT, message TEXT, time INTEGER);
 CREATE INDEX IF NOT EXISTS event_user ON events(uid,id);`);
+const washerHistory=createWasherHistory(db);
 const query=(q,...args)=>db.prepare(q).all(...args);
 const one=(q,...args)=>db.prepare(q).get(...args);
 const run=(q,...args)=>db.prepare(q).run(...args);
@@ -101,6 +103,7 @@ const discoveryInterval=Math.max(1000,Number(process.env.DISCOVERY_MS)||60000);
 function wake(uid){for(const fn of waiters.get(uid)||[])fn();}
 function event(uid,rule,kind,title,message){run('INSERT INTO events(uid,rule,kind,title,message,time) VALUES(?,?,?,?,?,?)',uid,rule,kind,title,message,now());}
 function syncDevices(uid,result){
+  const washers=[];
   const previous=new Map(query(`SELECT device,source_key,source,listed,snapshot,json_extract(snapshot,'$.registry') AS registered
     FROM discovered WHERE uid=?`,uid).map(row=>[row.source_key,row]));
   const keys=new Set(result.devices.map(device=>device.key));
@@ -125,6 +128,7 @@ function syncDevices(uid,result){
     if(!saved?.listed||saved.snapshot!==encoded)
       run(`INSERT INTO discovered VALUES(?,?,?,?,1,?) ON CONFLICT(device) DO UPDATE SET listed=1,snapshot=excluded.snapshot`,
         uid,id,device.key,device.source,encoded);
+    if(device.washer)washers.push({id,entities:device.washer});
     const desired=new Set();
     for(const r of rules){
       const automatic=one('SELECT r.id FROM rules r JOIN auto_rules a ON a.rule=r.id WHERE r.device=? AND a.signal_key=?',id,r.key);
@@ -152,6 +156,7 @@ function syncDevices(uid,result){
       if(!desired.has(rid))run('DELETE FROM rules WHERE id=?',rid);
     }
   }
+  return washers;
 }
 function syncState(uid,items,checked,error){
   run(`INSERT INTO discovery_state VALUES(?,?,?,?) ON CONFLICT(uid)
@@ -172,7 +177,9 @@ async function poll(uid,force=false){
     }
     if(one('SELECT secret FROM bridge WHERE uid=?',uid)?.secret!==b.secret)return;
     const map=new Map(list.map(e=>[e.entity_id,e]));
-    let snapshot=snapshots.get(uid), discoveryError='';
+    const checked=now();
+    const previousSnapshot=snapshots.get(uid);
+    let snapshot=previousSnapshot, discoveryError='',washers=[];
     if(force||!snapshot||snapshot.checked<now()-discoveryInterval||snapshot.secret!==b.secret){
       try{
         snapshot={registry:await registrySnapshot(b.url,bridgeToken(b),b.secret==='supervisor'&&addon),checked:now(),secret:b.secret};
@@ -184,12 +191,17 @@ async function poll(uid,force=false){
     try{
       if(snapshot){
         const result=discover(snapshot.registry,map);
-        syncDevices(uid,result);
+        washers=syncDevices(uid,result);
         syncState(uid,result.sources,snapshot.checked,'');
       }else if(discoveryError){
         const previous=one('SELECT * FROM discovery_state WHERE uid=?',uid);
         syncState(uid,previous?JSON.parse(previous.sources):[],previous?.checked||0,discoveryError);
+        if(previousSnapshot?.secret===b.secret)
+          washers=query(`SELECT device id,json_extract(snapshot,'$.washer') entities FROM discovered
+            WHERE uid=? AND listed=1 AND source='roborock' AND json_type(snapshot,'$.washer')='object'`,uid)
+            .map(({id,entities})=>({id,entities:JSON.parse(entities)}));
       }
+      for(const {id,entities} of washers)washerHistory.observe(id,entities,map,checked);
       for(const r of query(`SELECT r.*,d.name,dd.listed FROM rules r JOIN devices d ON d.id=r.device
         LEFT JOIN discovered dd ON dd.device=r.device WHERE r.uid=?`,uid)){
         if(r.listed===0){run('UPDATE rules SET available=0 WHERE id=?',r.id);continue;}
@@ -205,6 +217,16 @@ async function poll(uid,force=false){
       if(b.error)event(uid,null,'recovery','家庭数据源已恢复','设备监控已继续。');
       run("UPDATE bridge SET last_ok=?,error='' WHERE uid=?",now(),uid);db.exec('COMMIT');
     }catch(e){db.exec('ROLLBACK');throw e;}wake(uid);
+    if(washers.length){
+      const current=()=>one('SELECT secret FROM bridge WHERE uid=?',uid)?.secret===b.secret;
+      const readHistory=async path=>{
+        let res;try{res=await haFetch(b.url,bridgeToken(b),path);}catch{return null;}
+        if(!res.ok)return null;
+        try{return await res.json();}catch{return null;}
+      };
+      for(const {id,entities} of washers)
+        washerHistory.backfill(id,entities,readHistory,current,checked).catch(e=>console.error('Washer history import failed:',e.name));
+    }
     return {map,secret:b.secret};
   })().finally(()=>busy.delete(uid));busy.set(uid,work);return work;
 }
@@ -240,7 +262,8 @@ function home(uid){
     FROM devices d LEFT JOIN discovered s ON s.device=d.id LEFT JOIN hidden_devices h ON h.device=d.id
     WHERE d.uid=? AND (s.listed=1 OR (s.device IS NULL AND EXISTS(SELECT 1 FROM rules r WHERE r.device=d.id)))
     ORDER BY d.brand,d.name`,uid).map(({snapshot,...d})=>{
-    const current=snapshot?JSON.parse(snapshot):{};
+    const {washer,...current}=snapshot?JSON.parse(snapshot):{};
+    if(current.roborock?.kind==='washer')current.roborock.history={available:Boolean(washer),...washerHistory.page(d.id)};
     if(current.petkit?.kind==='fountain'){
       current.petkit.care=Object.fromEntries(query('SELECT kind,time FROM petkit_care WHERE device=?',d.id).map(item=>[item.kind,item.time]));
       current.petkit.trend=query('SELECT day,count FROM petkit_daily WHERE device=? AND day>=? ORDER BY day',d.id,localDay(now()-6*dayMs));
@@ -672,6 +695,13 @@ const server=http.createServer(async(req,res)=>{
     return servePetkitAsset(req,res,asset,!!media[4]);
   }
   if(!post&&path==='/api/home')return send(200,home(uid));
+  if(post&&path==='/api/washer-history'){
+    const {device,before}=p;
+    if(!Number.isSafeInteger(device)||device<=0||!Number.isSafeInteger(before)||before<=0)fail(400,'洗护记录查询参数无效。');
+    if(!one(`SELECT 1 FROM discovered WHERE uid=? AND device=? AND listed=1 AND source='roborock'
+      AND json_extract(snapshot,'$.roborock.kind')='washer'`,uid,device))fail(404,'未找到此洗衣机。');
+    return send(200,washerHistory.page(device,before));
+  }
   if(!post&&(path==='/api/android-update'||path==='/api/android-update/apk')){
     const release=androidUpdate();
     if(!release)fail(404,'家庭服务器暂未发布安卓更新。');

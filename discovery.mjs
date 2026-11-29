@@ -1,6 +1,7 @@
 import {isAvailable,listControls} from './controls.mjs';
 import {petkitProfile} from './petkit.mjs';
 import {roborockControlGroup} from './roborock.mjs';
+import {washerEntities} from './washer-history.mjs';
 import {neakasaControls,neakasaEntityKey,neakasaProfile} from './neakasa.mjs';
 import {xiaomiImage,xiaomiIsInfraredTv,xiaomiProfile,xiaomiRemoteControl} from './xiaomi.mjs';
 
@@ -234,6 +235,7 @@ export function discover(registry,states){
     const dock=roborockLinks.parents.get(d.id);
     const parentVacuum=dock?.vacuum;
     const roborock=source==='roborock'?roborockProfile(d,entries,docks,states,configEntries,parentVacuum):null;
+    const washer=roborock?.kind==='washer'?washerEntities(activeEntries):null;
     const activityEntry=roborock?.kind==='vacuum'?entries.find(e=>e.entity_id.startsWith('vacuum.')):
       roborock?.kind==='washer'?entries.find(e=>e.entity_id.startsWith('sensor.')&&e.translation_key==='zeo_state'):parentVacuum;
     const activity=activityEntry&&integrationLoaded(activityEntry,configEntries)?states.get(activityEntry.entity_id):null;
@@ -259,7 +261,7 @@ export function discover(registry,states){
       image:roborock?.kind==='dock'?'vacuum':roborock?.kind||petkit?.kind||
         (neakasa?'litter':xiaomi?xiaomiImage(xiaomi.kind):photo(source,model,entries)),
       status:available?'online':offline?'offline':readings.length||controls.some(c=>c.remote)?'unknown':details?.online===true?'online':'inventory',
-      readings,controls,...(roborock&&{roborock}),...(petkit&&{petkit}),...(neakasa&&{neakasa}),...(xiaomi&&{xiaomi}),
+      readings,controls,...(roborock&&{roborock}),...(washer&&{washer}),...(petkit&&{petkit}),...(neakasa&&{neakasa}),...(xiaomi&&{xiaomi}),
       rules:entries.map(e=>alarmFor(source,e,states.get(e.entity_id))).filter(Boolean)});
   }
   for(const d of cloud.values()){

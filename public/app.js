@@ -1,6 +1,6 @@
 'use strict';
 const app=document.querySelector('#app'),nav=document.querySelector('nav'),native=window.NestAndroid;
-const appVersion='0.1.3';
+const appVersion='0.1.4';
 let session=native?native.account():sessionStorage.getItem('nest.name'),data=null,tab='总览',detail=0,filter='',timer,seq=0,working=false;
 let controlPending=false, autoRefreshing=false, refreshFailed=false, lastRefresh=0;
 const pending=new Map(), tabs=['总览','设备','记录','设置'];
@@ -19,7 +19,7 @@ function finish(status,payload,ok,no){
  if(status===401&&session){clearLogin();loginPage();}
  no(Error(payload.error||'请求失败，请稍后再试。'));
 }
-function clearLogin(){if(native)native.signOut();else{sessionStorage.removeItem('nest.token');sessionStorage.removeItem('nest.name');}session='';data=null;detail=0;tab='总览';filter='';refreshFailed=false;lastRefresh=0;robotMapRequest=null;resetPetkitDetail();}
+function clearLogin(){if(native)native.signOut();else{sessionStorage.removeItem('nest.token');sessionStorage.removeItem('nest.name');}session='';data=null;detail=0;tab='总览';filter='';refreshFailed=false;lastRefresh=0;robotMapRequest=null;washerOlder=null;resetPetkitDetail();}
 async function api(path,body){
  const method=body===undefined?'GET':'POST';
  if(native)return new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});native.request(id,path,method,JSON.stringify(body||{}));});
@@ -275,6 +275,7 @@ document.addEventListener('click',async e=>{
  const b=e.target.closest('button');if(!b||b.type==='submit'&&b.closest('form'))return;
  try{
   if(b.dataset.pet)return await petHandleClick(b);
+  if(b.dataset.washerOlder)return await loadOlderWasherHistory(Number(b.dataset.washerOlder));
   if(b.hasAttribute('data-control'))return await sendControl(b,b.hasAttribute('data-value')?b.dataset.value==='true':undefined);
   if(b.dataset.tab){
     tab=b.dataset.tab;detail=0;resetPetkitDetail();draw();

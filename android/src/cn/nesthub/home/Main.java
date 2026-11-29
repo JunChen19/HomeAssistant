@@ -108,7 +108,7 @@ public class Main extends Activity {
             worker.execute(()->{
                 int status=503;String body="{\"error\":\"无法连接家庭服务器，请检查地址、网络和证书。\"}";boolean start=false;
                 try{
-                    if(!(method.equals("GET")&&path.equals("home")||method.equals("POST")&&path.matches("login|logout|bridge|sync|control|device-map|device-visibility|petkit-action|petkit-care|petkit-camera|petkit-album")))throw new IOException();
+                    if(!(method.equals("GET")&&path.equals("home")||method.equals("POST")&&path.matches("login|logout|bridge|sync|control|device-map|device-visibility|petkit-action|petkit-care|petkit-camera|petkit-album|washer-history")))throw new IOException();
                     JSONObject payload=new JSONObject(raw),auth=Local.auth(Main.this);
                     String server=path.equals("login")?Net.address(payload.getString("server")):auth.getString("server");
                     payload.remove("server");

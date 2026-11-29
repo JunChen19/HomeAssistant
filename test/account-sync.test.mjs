@@ -14,6 +14,7 @@ import {createContext,runInContext} from 'node:vm';
 import {controlRequest,listControls} from '../controls.mjs';
 import {discover} from '../discovery.mjs';
 import {localDay} from '../petkit.mjs';
+import {createWasherHistory} from '../washer-history.mjs';
 
 function websocket(server,token,getResponse){
   server.on('upgrade',(req,socket)=>{
@@ -576,11 +577,24 @@ test('Roborock maps and controls are bound to the discovered vacuum, dock and wa
  add('z1','button.z1_shutdown','shutdown','unknown');
  add('z1','button.z1_diag','emergency','unknown',{},'内部诊断','diagnostic');
  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jL7sAAAAASUVORK5CYII=','base64');
+ const priorStart=Date.now()-24*60*60000;
+ const occurred=(entity_id,state,at)=>({entity_id,state,last_changed:new Date(at).toISOString()});
+ const cycleHistory=Array.from({length:11},(_,index)=>{
+   const at=priorStart+index*60*60000;
+   return ['standby','under_delay_start','washing','rinsing','spinning','done','aftercare','off'].map((state,step)=>
+     occurred('sensor.z1_state',state,at+step*60000));
+ }).flat();
+ let historyQuery;
  let mapResponseType='image/png';
  const ha=createServer(async(req,res)=>{
    const json=(status,data)=>res.writeHead(status,{'Content-Type':'application/json'}).end(JSON.stringify(data));
    if(req.headers.authorization!=='Bearer '+secret)return json(401,{});
    if(req.url==='/api/states')return json(200,[...states.values()]);
+   if(req.url.startsWith('/api/history/period/')){
+     historyQuery=new URL(req.url,'http://localhost').searchParams;
+     return json(200,[cycleHistory,[occurred('select.z1_program','quick',priorStart)],
+       [occurred('select.z1_mode','wash',priorStart)]]);
+   }
    if(req.url.startsWith('/api/states/')){
      const state=states.get(req.url.slice('/api/states/'.length));
      return json(state?200:404,state||{});
@@ -633,6 +647,31 @@ test('Roborock maps and controls are bound to the discovered vacuum, dock and wa
  assert.equal(washer.roborock.kind,'washer');
  assert.equal(washer.roborock.activity,'rinsing');
  assert.deepEqual(washer.roborock.remaining,{value:'38',unit:'min'});
+ const getWasherHistory=async()=>{
+   const res=await fetch(base+'/api/home',{headers:{Authorization:'Bearer '+token}});
+   return (await res.json()).devices.find(d=>d.id===washer.id).roborock.history;
+ };
+ let history;
+ for(let attempt=0;attempt<30;attempt++){
+   history=await getWasherHistory();
+   if(history.before)break;
+   await delay(20);
+ }
+ assert.equal(historyQuery.get('filter_entity_id'),'sensor.z1_state,select.z1_mode,select.z1_program');
+ assert.equal(history.rows.length,10);
+ assert.deepEqual(history.rows[0].settings,{mode:'wash_and_dry',program:'mixing'});
+ assert.deepEqual(history.rows[1],{
+   startedAt:priorStart+(10*60+2)*60000,startKnown:true,endedAt:priorStart+(10*60+5)*60000,
+   result:'completed',settings:{program:'quick',mode:'wash'},
+ });
+ const older={device:washer.id,before:history.before};
+ assert.equal((await call('washer-history',older)).status,401);
+ assert.equal((await call('washer-history',{...older,device:robot.id},token)).status,404);
+ const archive=await call('washer-history',older,token);
+ assert.equal(archive.data.rows.length,2);
+ assert.equal(archive.data.rows.at(-1).startedAt,priorStart+2*60000);
+ assert.equal(archive.data.before,null);
+ assert.equal('washer' in washer,false);
  assert.equal(dock.roborock.kind,'dock');
  assert.deepEqual(washer.controls.map(c=>[c.entity,c.operations[0].enabled]),[
    ['select.z1_program',false],['button.z1_start',false],['button.z1_pause',true],['button.z1_shutdown',true],
@@ -671,6 +710,9 @@ test('Roborock maps and controls are bound to the discovered vacuum, dock and wa
  assert.equal((await set(washer,'select.z1_program','option','quick')).data.confirmed,true);
  assert.equal((await set(washer,'button.z1_start','press')).data.confirmed,true);
  assert.equal((await set(washer,'button.z1_shutdown','press')).data.confirmed,true);
+ const stopped=(await getWasherHistory()).rows[0];
+ assert.equal(stopped.result,'unconfirmed');
+ assert.equal(stopped.settings.program,'quick');
  assert.deepEqual(commands,[
    ['/api/services/vacuum/start',{entity_id:'vacuum.p20'}],
    ['/api/services/vacuum/pause',{entity_id:'vacuum.p20'}],
@@ -690,6 +732,42 @@ test('Roborock maps and controls are bound to the discovered vacuum, dock and wa
  assert.equal((await operate('start')).status,409);
 });
 
+test('washer history survives restarts and reconciles late Recorder transitions with local observations',async t=>{
+ const folder=mkdtempSync(join(tmpdir(),'nesthub-washer-'));
+ const file=join(folder,'history.sqlite');
+ let db=new DatabaseSync(file);
+ t.after(()=>{db.close();rmSync(folder,{recursive:true,force:true});});
+ db.exec('CREATE TABLE devices(id INTEGER PRIMARY KEY); INSERT INTO devices VALUES(1)');
+ let history=createWasherHistory(db);
+ const now=Date.now(), start=now-7*60000, finish=now-2*60000;
+ const entities={activity:'sensor.washer_state',program:'select.washer_program'};
+ const row=(entity_id,state,at)=>({entity_id,state,last_changed:new Date(at).toISOString()});
+ function observe(state,at,program='mixing'){
+   const rows=[row(entities.activity,state,at),row(entities.program,program,at)];
+   history.observe(1,entities,new Map(rows.map(item=>[item.entity_id,item])),at);
+ }
+ observe('standby',start-60000);
+ observe('washing',start);
+ observe('paused',start+60000);
+ observe('unavailable',start+2*60000);
+ await history.backfill(1,entities,async()=>null,()=>true,now-60000);
+ assert.equal(history.page(1).rows[0].result,'running');
+ observe('standby',now-60000,'quick');
+ assert.equal(history.page(1).rows[0].result,'unconfirmed');
+ db.close();
+ db=new DatabaseSync(file);
+ history=createWasherHistory(db);
+ assert.equal(history.page(1).rows[0].settings.program,'mixing');
+ const recorder=async()=>[[row(entities.activity,'washing',start),row(entities.activity,'spinning',finish-30000),
+   row(entities.activity,'done',finish),row(entities.activity,'aftercare',finish+30000)],
+   [row(entities.program,'standard',start-60000)]];
+ await history.backfill(1,entities,recorder,()=>true,now);
+ await history.backfill(1,entities,recorder,()=>true,now+60000);
+ assert.deepEqual(history.page(1),{before:null,rows:[{
+   startedAt:start,startKnown:true,endedAt:finish,result:'completed',settings:{program:'standard'},
+ }]});
+});
+
 test('the shared Android page sends control clicks and updates from the server response',async()=>{
  const elements=new Map(['#app','nav','.toast'].map(id=>[id,{innerHTML:'',querySelector:()=>null,querySelectorAll:()=>[]}]));
  const listeners=new Map(), requests=[];
@@ -704,7 +782,9 @@ test('the shared Android page sends control clicks and updates from the server r
      {key:'suction',label:'吸力档位',kind:'choice',choices:['quiet','turbo'],value:'quiet',enabled:true},
    ]}]};
  const washerButton={key:'press',label:'启动洗护',kind:'action',enabled:true,confirm:'确认已关好舱门？'};
- const washer={id:10,name:'测试洗衣机',image:'washer',source:'roborock',status:'online',roborock:{kind:'washer',activity:'standby'},
+ const record={startedAt:120000,startKnown:true,endedAt:360000,result:'completed',settings:{program:'quick',temperature:'40'}};
+ const history={available:true,rows:[record],before:record.startedAt};
+ const washer={id:10,name:'测试洗衣机',image:'washer',source:'roborock',status:'online',roborock:{kind:'washer',activity:'standby',history},
    controls:[{entity:'button.start',available:true,operations:[washerButton]}]};
  const home={bridge:{last_ok:1},devices:[{id:7,name:'测试插座',source:'xiaomi_home',image:'plug',controls:[group]},robot,dock,washer],
    rules:[],events:[],sync:{},sources:[]};
@@ -719,6 +799,8 @@ test('the shared Android page sends control clicks and updates from the server r
          if(path==='control'){
            if(input.device===7)power.value=input.value;
            window.nestReply(id,200,{home:structuredClone(home),confirmed:true});
+         }else if(path==='washer-history'){
+           window.nestReply(id,200,{rows:[{...record,startedAt:60000,settings:{program:'wool'}}],before:null});
          }else window.nestReply(id,200,structuredClone(home));
        });
      },
@@ -757,6 +839,12 @@ test('the shared Android page sends control clicks and updates from the server r
  assert.deepEqual(requests.at(-1).input,{device:9,entity:'switch.dryer',control:'power',value:true});
  await click({device:'10'});
  assert.match(app.innerHTML,/data-control-confirm="确认已关好舱门？"/);
+ assert.match(app.innerHTML,/洗护记录/);
+ assert.match(app.innerHTML,/快洗.*已完成/);
+ assert.match(app.innerHTML,/40 °C/);
+ await click({washerOlder:'10'});
+ assert.deepEqual(requests.at(-1),{path:'washer-history',method:'POST',input:{device:10,before:120000}});
+ assert.match(app.innerHTML,/羊毛/);
  const washerControl={target:'10',controlEntity:'button.start',control:'press',controlConfirm:washerButton.confirm};
  const before=requests.length;
  await click(washerControl,['data-control']);

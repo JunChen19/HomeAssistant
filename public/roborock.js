@@ -139,6 +139,50 @@ function robotOverview(current,profile,online,rules,open){
    roborockPanel(current.id,'base','基座与耗材',rows,open);
 }
 
+let washerOlder=null;
+const washerResults={running:'尚未结束',completed:'已完成',unconfirmed:'结束结果未确认'};
+
+function washerHistoryPanel(current,history,open){
+ const older=washerOlder?.device===current.id&&washerOlder.anchor===history?.before?washerOlder:null;
+ const rows=[...(history?.rows||[]),...(older?.rows||[])];
+ const before=older?older.before:history?.before;
+ const status=history?.available?'暂时没有洗护记录':'Home Assistant 暂未提供洗护状态实体';
+ const content=rows.length?'<ol class="washer-history">'+rows.map(job=>{
+   const {program,mode,temperature,rinseTimes,spin,dryingMode}=job.settings;
+   const title=[knownText(programLabels,program),knownText(washerModeLabels,mode)].filter(Boolean).join(' · ')||'洗护作业';
+   const settings=[knownText(roborockChoices['水温'],temperature),knownText(rinseLabels,rinseTimes),
+     knownText(spinLabels,spin),dryingMode&&'烘干 '+knownText(dryingLabels,dryingMode)].filter(Boolean).join(' · ');
+   const duration=job.result==='completed'&&job.startKnown?Math.floor((job.endedAt-job.startedAt)/60000):null;
+   return '<li><div><strong>'+esc(title)+'</strong><span>'+washerResults[job.result]+'</span></div>'+
+     '<small>'+(job.startKnown?'开始 ':'首次观测 ')+esc(when(job.startedAt))+'</small>'+
+     (job.endedAt?'<small>'+(job.result==='completed'?'结束 ':'观测到停止 ')+esc(when(job.endedAt))+
+       (duration===null?'':duration===0?' · 不足 1 分钟':' · '+duration+' 分钟')+'</small>':'')+
+     (settings?'<small>'+esc(settings)+'</small>':'')+'</li>';
+ }).join('')+'</ol>':'<p class="sub">'+status+'</p>';
+ return roborockSection(current.id,'history','洗护记录',content+(before?
+   '<div class="roborock-actions"><button data-washer-older="'+current.id+'"'+(older?.loading?' disabled':'')+'>'+
+     (older?.loading?'读取中…':'更早记录')+'</button></div>':''),open);
+}
+
+async function loadOlderWasherHistory(id){
+ const anchor=device(id)?.roborock?.history?.before;
+ if(!anchor)return;
+ if(washerOlder?.device!==id||washerOlder.anchor!==anchor)
+   washerOlder={device:id,anchor,before:anchor,rows:[],loading:false};
+ const page=washerOlder;
+ if(!page.before||page.loading)return;
+ page.loading=true;
+ draw();
+ try{
+   const next=await api('washer-history',{device:id,before:page.before});
+   page.rows.push(...next.rows);
+   page.before=next.before;
+ }finally{
+   page.loading=false;
+   if(washerOlder===page&&detail===id)draw();
+ }
+}
+
 function washerOverview(current,profile,online,rules,open){
  const activity=online?profile.activity:'';
  const finished=['done','cloth_ready'].includes(activity);
@@ -172,6 +216,7 @@ function washerOverview(current,profile,online,rules,open){
    '</section>'+actions+roborockSection(current.id,'washer-controls','洗护设置',controls,open)+
    (!actions&&!controls?'<p class="sub">Home Assistant 当前提供洗护状态和告警。</p>':'')+
    roborockPanel(current.id,'program','洗护参数',parameters,open)+
+   washerHistoryPanel(current,profile.history,open)+
    roborockPanel(current.id,'washer-alerts','耗材与告警',rules.map(rule=>[rule.label,ruleState(rule)]),open);
 }
 
