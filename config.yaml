@@ -2,6 +2,7 @@ name: 栖家设备监控
 description: 家庭设备状态、设备控制、小佩影像归档与安卓告警
 version: "1.4.1"
 slug: nesthub_monitor
+image: ghcr.io/junchen19/homeassistant-haos
 arch:
   - amd64
 startup: application
@@ -11,6 +12,10 @@ homeassistant_api: true
 map:
   - type: media
     read_only: true
+  - type: local_apps
+    read_only: true
+environment:
+  NEST_ANDROID_RELEASE_DIR: /local_apps/nesthub_monitor/release
 ports:
   8787/tcp: 8787
 ports_description:

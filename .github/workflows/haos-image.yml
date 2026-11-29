@@ -1,0 +1,58 @@
+name: Publish HAOS image
+
+on:
+  push:
+    tags: ['haos-v*']
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: haos-image-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Build and verify Linux amd64 image
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(sed -nE 's/^version: "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' config.yaml)
+          image=$(sed -nE 's/^image: (ghcr\.io\/[a-z0-9_-]+\/[a-z0-9_-]+)$/\1/p' config.yaml)
+          test -n "$version" && test "$GITHUB_REF_NAME" = "haos-v$version"
+          test "$image" = "ghcr.io/${GITHUB_REPOSITORY,,}-haos"
+          ref="$image:$version"
+          docker build --platform linux/amd64 --tag "$ref" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$version" \
+            --label "io.hass.version=$version" --label io.hass.arch=amd64 --label io.hass.type=app .
+          docker run --rm --entrypoint ffmpeg "$ref" -version
+          docker run --rm --entrypoint node --mount "type=bind,src=$PWD/test,dst=/app/test,readonly" \
+            "$ref" --test
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+      - name: Publish versioned image to GHCR
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_REF: ${{ steps.build.outputs.ref }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          if result=$(docker manifest inspect "$IMAGE_REF" 2>&1); then
+            echo "Image tag already exists: $IMAGE_REF"
+            exit 1
+          fi
+          if ! grep -qiE 'no such manifest|manifest unknown|denied' <<<"$result"; then
+            printf '%s\n' "$result" >&2
+            exit 1
+          fi
+          docker push "$IMAGE_REF"

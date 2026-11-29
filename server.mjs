@@ -535,8 +535,8 @@ function ticketSession(ticket,path){
   return timingSafeEqual(Buffer.from(data[3],'hex'),Buffer.from(mediaSignature(data[1]+'.'+data[2],path),'hex'))?data[1]:'';
 }
 
-const releases=resolve(root,'release');
-function androidUpdate(){
+const bundledReleases=resolve(root,'release');
+function readAndroidUpdate(releases){
   try{
     const {version,versionCode,size,sha256}=JSON.parse(readFileSync(resolve(releases,'android-update.json'),'utf8'));
     if(typeof version!=='string'||!/^\d+\.\d+\.\d+$/.test(version)||!Number.isSafeInteger(versionCode)||versionCode<=0||
@@ -546,6 +546,10 @@ function androidUpdate(){
     if(!stat.isFile()||stat.size!==size)return null;
     return {info:{version,versionCode,size,sha256},name,file};
   }catch{return null;}
+}
+function androidUpdate(){
+  const localReleases=process.env.NEST_ANDROID_RELEASE_DIR;
+  return (localReleases&&readAndroidUpdate(localReleases))||readAndroidUpdate(bundledReleases);
 }
 const web=resolve(root,'public');
 const server=http.createServer(async(req,res)=>{

@@ -43,10 +43,12 @@
 
 ### Home Assistant OS
 
-1. 将本项目中的 `config.yaml`、`Dockerfile`、`.dockerignore`、服务端 `.mjs` 模块、`public/` 和 `release/` 放到 HAOS 的 `/local_apps/nesthub_monitor/`。也可以使用 Android 构建步骤生成的 `NestHub-HAOS-1.4.1.zip`。需要时通过 Samba 的 `local_apps` 共享传输。应用构建时需要访问 Docker Hub 和 Debian 软件源。
-2. 在 HAOS 应用商店检查更新并安装「栖家设备监控」。升级旧版本前先备份栖家应用及其数据。
+1. 将 `config.yaml` 放到 HAOS 的 `/local_apps/nesthub_monitor/`。安装包中的 `release/` 可一同放入该目录，通过栖家向自家的 Android 客户端供应用更新。需要时通过 Samba 的 `local_apps` 共享传输。
+2. 在 HAOS 应用商店检查更新，打开「栖家设备监控」，点击安装或更新。Supervisor 从 GitHub Container Registry 拉取与 `config.yaml` 版本一致的 amd64 镜像。更新现有本地应用时，继续使用原来的目录和应用标识。可在更新对话框里勾选更新前备份。
 3. 首次启动前在应用配置页填写 `username` 和至少 10 个字符的 `initial_password`。已有部署沿用原账号。`ha_ui_url` 填写本机可访问的 Home Assistant 网页地址，以便从栖家打开品牌授权及相机页面。
 4. 启动应用，通过 `http://<家庭服务器地址>:8787` 登录，打开「设备」并同步。先在 Home Assistant 安装对应集成并完成授权。
+
+发布新版 HAOS 时，为对应源码推送 `haos-v<版本>` 标签，GitHub Actions 构建并测试镜像。确认 GHCR 上对应版本可匿名拉取后，把新版 `config.yaml` 放入原目录。首次发布需要在包设置中将镜像设为公开。HAOS 下一次检查更新时会显示新版本。
 
 米家云端清单为可选项。将 `ha/custom_components/nesthub_inventory` 放入 Home Assistant 的 `custom_components/`，重启后添加「栖家 · 米家设备清单」。组件沿用 Xiaomi Home 的授权读取该账号可见的设备，令牌保存在 Home Assistant。已发现但缺少可控实体的设备依然可以列在清单里。
 
