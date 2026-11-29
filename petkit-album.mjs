@@ -12,12 +12,13 @@ const keys=/^(?:clip-\d{10}|original|review|cover)$/;
 const dayName=/^\d{8}$/;
 const eventTypes=['feed','eat','pet'];
 const playbackVersion='mp4-v1:';
+export const petkitThumbnail=/^thumb-\d{10}$/;
 const missing=e=>e?.code==='ENOENT'||e?.code==='ENOTDIR';
 const names=(root,kind)=>readdir(root,{withFileTypes:true}).then(rows=>rows.filter(row=>kind==='dir'?row.isDirectory():row.isFile()).map(row=>row.name))
   .catch(e=>{if(missing(e))return [];throw e;});
 const info=path=>lstat(path).catch(e=>{if(missing(e))return null;throw e;});
 const dayPath=(root,{uid,device,day})=>join(root,String(uid),String(device),day);
-const extension=key=>key==='cover'?'jpg':'mp4';
+const extension=key=>key==='cover'||petkitThumbnail.test(key)?'jpg':'mp4';
 
 export function createPetkitAlbum(db,{root,source,deviceRows,command='ffmpeg',clock=Date.now}){
   db.exec(`CREATE TABLE IF NOT EXISTS petkit_media(
@@ -29,6 +30,8 @@ export function createPetkitAlbum(db,{root,source,deviceRows,command='ffmpeg',cl
     device INTEGER PRIMARY KEY REFERENCES devices(id), started TEXT NOT NULL, scanned INTEGER NOT NULL, state TEXT NOT NULL
   );`);
   let active=null;
+  let thumbnailQueue=Promise.resolve();
+  const thumbnails=new Map();
   const rows=(device,day)=>db.prepare('SELECT day,name,stamp,version FROM petkit_media WHERE device=? AND day=? ORDER BY stamp,name').all(device,day);
   const file=(entry,name)=>join(dayPath(root,entry),name+'.'+extension(name));
   if(!db.prepare('PRAGMA table_info(petkit_media)').all().some(column=>column.name==='event_type'))
@@ -101,6 +104,7 @@ export function createPetkitAlbum(db,{root,source,deviceRows,command='ffmpeg',cl
     for(const {day,name} of expired){
       if(!keys.test(name)||!validDay(day))continue;
       await rm(file({...entry,day},name),{force:true});
+      if(name.startsWith('clip-'))await rm(file({...entry,day},'thumb-'+name.slice(5)),{force:true});
       db.prepare('DELETE FROM petkit_media WHERE device=? AND day=? AND name=?').run(entry.device,day,name);
     }
   }
@@ -202,12 +206,45 @@ export function createPetkitAlbum(db,{root,source,deviceRows,command='ffmpeg',cl
     return stats?.isFile()&&stats.size>0?{filename,size:stats.size,day,name}:null;
   }
 
-  return {refresh,overview,asset};
+  async function thumbnail(entry,day,name){
+    if(!petkitThumbnail.test(name))return null;
+    const clip=await asset(entry,day,'clip-'+name.slice(6));
+    if(!clip)return null;
+    const filename=file({...entry,day},name);
+    const original=await info(clip.filename);
+    if(!original?.isFile())return null;
+    const cached=await info(filename);
+    if(cached?.isFile()&&cached.size>0&&cached.mtimeMs>=original.mtimeMs)return {filename,size:cached.size,day,name};
+    if(thumbnails.has(filename))return thumbnails.get(filename);
+    const pending=thumbnailQueue.then(async()=>{
+      const temporary=filename+'.'+randomUUID()+'.part.jpg';
+      try{
+        for(const seek of ['1.5','0']){
+          try{
+            await encode(['-ss',seek,'-i',clip.filename,'-frames:v','1','-vf',
+              'scale=320:180:force_original_aspect_ratio=decrease,setsar=1','-threads','1','-q:v','3',temporary],8000);
+          }catch(error){if(seek==='0'||error.killed||error.code==='ENOENT')throw error;continue;}
+          const jpeg=await info(temporary);
+          if(!jpeg?.size)continue;
+          const video=await info(clip.filename);
+          if(!video?.isFile()||video.mtimeMs!==original.mtimeMs||video.size!==original.size)return null;
+          await rename(temporary,filename);
+          return {filename,size:jpeg.size,day,name};
+        }
+        return null;
+      }finally{await rm(temporary,{force:true});}
+    }).catch(()=>null).finally(()=>thumbnails.delete(filename));
+    thumbnails.set(filename,pending);
+    thumbnailQueue=pending.then(()=>{});
+    return pending;
+  }
+
+  return {refresh,overview,asset,thumbnail};
 }
 
 export function servePetkitAsset(req,res,asset,download){
   const {size,filename,day,name}=asset;
-  const data=name==='cover'?'image/jpeg':'video/mp4';
+  const data=extension(name)==='jpg'?'image/jpeg':'video/mp4';
   const attachment=name==='original'?'petkit-vlog':name==='review'?'daily-review':name;
   const headers={'Content-Type':data,'Accept-Ranges':'bytes','Cache-Control':'private, no-store',
     ...(download&&{'Content-Disposition':`attachment; filename="${attachment}-${day}.${extension(name)}"`})};

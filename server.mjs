@@ -12,7 +12,7 @@ import {listRoborockControls,roborockControlRequest} from './roborock.mjs';
 import {neakasaControlRequest,neakasaMotionEntries,neakasaProfile} from './neakasa.mjs';
 import {xiaomiIsInfraredTv,xiaomiRemoteRequest} from './xiaomi.mjs';
 import {cameraLiveFrame,dayMs,dayOffset,feedingPlan,localDay,mealRequest,mealTimeline,petkitControlAvailable} from './petkit.mjs';
-import {createPetkitAlbum,servePetkitAsset} from './petkit-album.mjs';
+import {createPetkitAlbum,petkitThumbnail,servePetkitAsset} from './petkit-album.mjs';
 
 const root=dirname(fileURLToPath(import.meta.url));
 const data=resolve(process.env.DATA_DIR||resolve(root,'data'));
@@ -613,7 +613,8 @@ async function petkitCamera(uid,device){
   return {src:'data:image/jpeg;base64,'+image.toString('base64'),captured:now()};
 }
 
-const mediaPath=/^\/api\/petkit-media\/(\d{1,16})\/(\d{4}-\d{2}-\d{2})\/(clip-\d{10}|original|review|cover)(\/download)?$/;
+const mediaPath=/^\/api\/petkit-media\/(\d{1,16})\/(\d{4}-\d{2}-\d{2})\/(clip-\d{10}|thumb-\d{10}|original|review|cover)(\/download)?$/;
+const thumbnailScope=device=>`/api/petkit-media/${device}/thumbnails`;
 const mediaSignature=(prefix,path)=>createHmac('sha256',key).update('petkit-media|'+prefix+'|'+path).digest('hex');
 function issueMediaTicket(sessionHash,path){
   const prefix=sessionHash+'.'+(now()+30*60000);
@@ -658,12 +659,15 @@ const server=http.createServer(async(req,res)=>{
   const p=post?await body(req):{};
   if(post&&path==='/api/login')return send(200,await login(p,req.socket.remoteAddress));
   const token=(req.headers.authorization||'').replace(/^Bearer /,'');
-  const mediaBase=media?path.replace(/\/download$/,''):'';
+  const thumbnail=media&&petkitThumbnail.test(media[3]);
+  if(thumbnail&&media[4])fail(404,'未找到文件。');
+  const mediaBase=thumbnail?thumbnailScope(Number(media[1])):media?path.replace(/\/download$/,''):'';
   const sessionHash=token?digest(token):media?ticketSession(url.searchParams.get('ticket'),mediaBase):'';
   const session=one('SELECT uid FROM sessions WHERE token=? AND until>?',sessionHash,now());
   if(!session)fail(401,'请重新登录家庭账号。');const uid=session.uid;
   if(media&&!post){
-    const entry=petkitDevice(uid,Number(media[1]),'feeder'),asset=await album.asset(entry,media[2],media[3]);
+    const entry=petkitDevice(uid,Number(media[1]),'feeder');
+    const asset=await (thumbnail?album.thumbnail(entry,media[2],media[3]):album.asset(entry,media[2],media[3]));
     if(!asset)fail(404,'此文件暂不可用或已到期。');
     return servePetkitAsset(req,res,asset,!!media[4]);
   }
@@ -687,7 +691,10 @@ const server=http.createServer(async(req,res)=>{
   if(post&&path==='/api/petkit-action')return send(200,await petkitAction(uid,p));
   if(post&&path==='/api/petkit-care')return send(200,petkitCare(uid,p));
   if(post&&path==='/api/petkit-camera')return send(200,await petkitCamera(uid,p.device));
-  if(post&&path==='/api/petkit-album')return send(200,album.overview(petkitDevice(uid,p.device,'feeder')));
+  if(post&&path==='/api/petkit-album'){
+    const entry=petkitDevice(uid,p.device,'feeder');
+    return send(200,{...album.overview(entry),thumbnailTicket:issueMediaTicket(sessionHash,thumbnailScope(entry.device))});
+  }
   if(post&&path==='/api/petkit-ticket'){
     const entry=petkitDevice(uid,p.device,'feeder');
     if(typeof p.name!=='string'||!await album.asset(entry,p.day,p.name))fail(404,'此文件暂不可用或已到期。');

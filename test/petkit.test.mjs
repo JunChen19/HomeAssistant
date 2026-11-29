@@ -118,12 +118,19 @@ test('Petkit archive normalizes old and new clips, handles Shanghai midnight and
     assert.deepEqual(result.days.map(row=>[row.day,row.review,row.clips.length]),[['2026-11-30',null,1],['2026-11-29','review',3]]);
     assert.deepEqual(result.days[1].clips.map(clip=>clip.stamp),[aviStamp,Date.parse('2026-11-29T14:00:00Z'),oldStamp]);
     assert.equal(result.days[1].clips[0].eventType,'eat');
+    const thumbName='thumb-'+aviStamp/1000;
+    const [thumbnail,simultaneous]=await Promise.all([album.thumbnail(entry,'2026-11-29',thumbName),album.thumbnail(entry,'2026-11-29',thumbName)]);
+    assert.deepEqual(thumbnail,simultaneous);
+    const jpeg=await readFile(thumbnail.filename);
+    assert.deepEqual([...jpeg.subarray(0,3)],[255,216,255]);
+    assert.deepEqual(await album.thumbnail(entry,'2026-11-29',thumbName),thumbnail);
+    assert.equal(await album.thumbnail({...entry,device:4},'2026-11-29',thumbName),null);
     const recap=await album.asset(entry,'2026-11-29','review');
     const cover=await album.asset(entry,'2026-11-29','cover');
     assert(cover?.size>100);
     const buffer=await readFile(recap.filename);
     assert.equal(buffer.subarray(4,8).toString(),'ftyp');
-    const http=createServer((req,res)=>servePetkitAsset(req,res,recap,true));
+    const http=createServer((req,res)=>req.url==='/thumbnail'?servePetkitAsset(req,res,thumbnail,false):servePetkitAsset(req,res,recap,true));
     await new Promise(done=>http.listen(0,'127.0.0.1',done));
     try{
       const url=`http://127.0.0.1:${http.address().port}`;
@@ -133,6 +140,9 @@ test('Petkit archive normalizes old and new clips, handles Shanghai midnight and
       assert.match(stream.headers.get('content-disposition'),/daily-review-2026-11-29\.mp4/);
       assert.equal(await stream.text(),'ftyp');
       assert.equal((await fetch(url,{headers:{Range:'bytes=-0'}})).status,416);
+      const photo=await fetch(url+'/thumbnail');
+      assert.equal(photo.headers.get('content-type'),'image/jpeg');
+      assert.deepEqual(Buffer.from(await photo.arrayBuffer()),jpeg);
     }finally{await new Promise(done=>http.close(done));}
     const orig=join(src,'petkit-vlog',entry.mediaId);
     await mkdir(orig,{recursive:true});

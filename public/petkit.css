@@ -37,6 +37,11 @@
 .pet-plan-heading{margin:13px 0 7px}
 .pet-plan-edit{margin:14px 0 0;padding:10px;background:#f4f7f5;border:0}
 .pet-meal-row button{font-size:14px}
+.pet-clip-row{display:grid;grid-template-columns:clamp(80px,27%,122px) minmax(0,1fr) auto;align-items:center;gap:10px}
+.pet-clip-row>span{font-variant-numeric:tabular-nums}
+.pet-clip-thumb{position:relative;display:grid;place-items:center;aspect-ratio:16/9;overflow:hidden;border-radius:8px;background:#e6eee8;color:#718779}
+.pet-clip-thumb::before{content:"";position:absolute;border-top:7px solid transparent;border-bottom:7px solid transparent;border-left:10px solid currentColor}
+.pet-clip-thumb img:not([hidden]){position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#172720}
 .pet-video-stage{min-height:65px;touch-action:pan-y}
 .pet-swipe-hint{margin:7px 0 0;text-align:center}
 @media(max-width:360px){.pet-box,.pet-hero{padding:10px}.pet-box button{padding-inline:8px}.pet-metrics strong{font-size:20px}.pet-hero h1{font-size:20px}}

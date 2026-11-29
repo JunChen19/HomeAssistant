@@ -385,6 +385,13 @@ test('PETKIT routes validate both hoppers, the feeding schedule, camera and foun
  const feeder=home.devices.find(d=>d.petkit.kind==='feeder');
  const fountain=home.devices.find(d=>d.petkit.kind==='fountain');
  const action=(device,options)=>call('petkit-action',{device:device.id,...options});
+ const {data:album}=await call('petkit-album',{device:feeder.id});
+ const albumTicket=encodeURIComponent(album.thumbnailTicket);
+ const thumbPath=`${base}/api/petkit-media/${feeder.id}/${album.today}`;
+ assert.equal((await fetch(`${thumbPath}/thumb-1795822800?ticket=${albumTicket}`)).status,404);
+ assert.equal((await fetch(`${thumbPath}/thumb-1795822800`)).status,401);
+ assert.equal((await fetch(`${thumbPath}/clip-1795822800?ticket=${albumTicket}`)).status,401);
+ assert.equal((await fetch(`${base}/api/petkit-media/${fountain.id}/${album.today}/thumb-1795822800?ticket=${albumTicket}`)).status,401);
  const feed={action:'feed',hopper:2,amount:3,nonce:'4a7da646-45fc-4ab6-9742-c544e81045f5'};
  assert.equal((await action(fountain,feed)).status,404);
  assert.equal((await action(feeder,feed)).data.recorded,true);
