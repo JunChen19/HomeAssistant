@@ -1,6 +1,6 @@
 'use strict';
 const app=document.querySelector('#app'),nav=document.querySelector('nav'),native=window.NestAndroid;
-const appVersion='0.1.0';
+const appVersion='0.1.1';
 let session=native?native.account():sessionStorage.getItem('nest.name'),data=null,tab='总览',detail=0,filter='',timer,seq=0,working=false;
 let controlPending=false, autoRefreshing=false, refreshFailed=false, lastRefresh=0;
 const pending=new Map(), tabs=['总览','设备','记录','设置'];
@@ -40,7 +40,7 @@ function deviceStatus(device){
  const rules=data.rules.filter(r=>r.device===device.id);
  if(rules.some(r=>r.active))return badge('需处理','bad');
  if(device.status==='offline')return badge('离线','quiet');
- if(device.status==='online')return badge('已同步');
+ if(device.status==='online')return badge('在线');
  if(device.status==='inventory')return badge('已发现 · 暂无状态','quiet');
  return badge('状态未知','quiet');
 }

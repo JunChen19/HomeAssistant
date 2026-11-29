@@ -60,7 +60,7 @@ test('Petkit profiles use registry keys and retain exact dual-hopper plan and ca
 const command=process.env.NEST_TEST_FFMPEG||'ffmpeg';
 let hasFfmpeg=false;
 try{execFileSync(command,['-version'],{stdio:'ignore'});hasFfmpeg=true;}catch{}
-test('Petkit archive copies clips, handles Shanghai midnight and serves seekable private MP4s',
+test('Petkit archive normalizes old and new clips, handles Shanghai midnight and serves seekable private MP4s',
   {skip:!hasFfmpeg&&'FFmpeg is required for the media integration test'},async t=>{
     const temp=await mkdtemp(join(tmpdir(),'nesthub-petkit-qa-'));
     assert.equal(dirname(resolve(temp)),resolve(tmpdir()));
@@ -81,19 +81,37 @@ test('Petkit archive copies clips, handles Shanghai midnight and serves seekable
       await copyFile(fixture,path);await utimes(path,new Date(stamp),new Date(stamp));
     };
     await saveClip('2026-11-29T14:00:00Z');
-    const categorized=join(src,entry.mediaId,'20261129','eat','video');
+    const categorized=join(src,'petkit',entry.mediaId,'20261129','eat','video');
     await mkdir(categorized,{recursive:true});
-    await saveClip('2026-11-29T14:10:00Z',categorized);
+    const aviStamp=Date.parse('2026-11-29T14:10:00Z');
+    const avi=join(categorized,`${entry.mediaId}_${aviStamp/1000}.avi`);
+    execFileSync(command,['-nostdin','-hide_banner','-loglevel','error','-i',fixture,'-c:v','mpeg4','-c:a','libmp3lame',avi]);
+    await utimes(avi,new Date(aviStamp),new Date(aviStamp));
+    const oldStamp=Date.parse('2026-11-29T13:00:00Z');
+    const oldClip='clip-'+oldStamp/1000;
+    const oldDir=join(root,'1','3','2026-11-29');
+    await mkdir(oldDir,{recursive:true});
+    const oldFile=join(oldDir,oldClip+'.mp4');
+    await copyFile(avi,oldFile);
+    await utimes(oldFile,new Date(oldStamp),new Date(oldStamp));
     const album=createPetkitAlbum(db,{root,source:src,deviceRows:()=>[entry],command,clock:()=>clock});
+    db.prepare('INSERT INTO petkit_media VALUES(?,?,?,?,?,?)').run(3,'2026-11-29',oldClip,oldStamp,'old-version','pet');
     await Promise.all([album.refresh(),album.refresh()]);
-    assert.deepEqual(album.overview(entry).days.map(row=>[row.day,row.review,row.clips.length]),[['2026-11-29',null,2]]);
+    assert.deepEqual(album.overview(entry).days.map(row=>[row.day,row.review,row.clips.length]),[['2026-11-29',null,3]]);
+    for(const name of [oldClip,'clip-'+aviStamp/1000]){
+      const {filename}=await album.asset(entry,'2026-11-29',name);
+      const video=await readFile(filename);
+      assert.equal(video.subarray(4,8).toString(),'ftyp');
+      assert.ok(video.indexOf('moov')<video.indexOf('mdat'));
+      execFileSync(command,['-nostdin','-hide_banner','-loglevel','error','-xerror','-i',filename,'-f','null','-']);
+    }
     clock=Date.parse('2026-11-29T16:15:00Z');
     await saveClip('2026-11-29T16:05:00Z');
     await album.refresh();
     const result=album.overview(entry);
     assert.equal(result.state,'ready');
-    assert.deepEqual(result.days.map(row=>[row.day,row.review,row.clips.length]),[['2026-11-30',null,1],['2026-11-29','review',2]]);
-    assert.equal(result.days[1].clips[1].eventType,'eat');
+    assert.deepEqual(result.days.map(row=>[row.day,row.review,row.clips.length]),[['2026-11-30',null,1],['2026-11-29','review',3]]);
+    assert.equal(result.days[1].clips[2].eventType,'eat');
     const recap=await album.asset(entry,'2026-11-29','review');
     const cover=await album.asset(entry,'2026-11-29','cover');
     assert(cover?.size>100);

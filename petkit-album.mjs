@@ -1,7 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {createReadStream} from 'node:fs';
-import {copyFile,lstat,mkdir,readdir,rename,rm,stat,writeFile} from 'node:fs/promises';
+import {lstat,mkdir,readdir,rename,rm,stat,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {promisify} from 'node:util';
 import {dayMs,localDay,validDay} from './petkit.mjs';
@@ -11,6 +11,7 @@ const clipDays=30,reviewDays=90;
 const keys=/^(?:clip-\d{10}|original|review|cover)$/;
 const dayName=/^\d{8}$/;
 const eventTypes=['feed','eat','pet'];
+const playbackVersion='mp4-v1:';
 const missing=e=>e?.code==='ENOENT'||e?.code==='ENOTDIR';
 const names=(root,kind)=>readdir(root,{withFileTypes:true}).then(rows=>rows.filter(row=>kind==='dir'?row.isDirectory():row.isFile()).map(row=>row.name))
   .catch(e=>{if(missing(e))return [];throw e;});
@@ -36,20 +37,22 @@ export function createPetkitAlbum(db,{root,source,deviceRows,command='ffmpeg',cl
     ON CONFLICT(device,day,name) DO UPDATE SET stamp=excluded.stamp,version=excluded.version,
     event_type=CASE WHEN excluded.event_type='' THEN petkit_media.event_type ELSE excluded.event_type END`);
 
-  async function copy(input,entry,name,stamp,observed,eventType=''){
+  async function archiveVideo(input,entry,name,stamp,observed,eventType=''){
     const existing=await info(input);
     if(!existing?.isFile()||existing.size<32||observed-existing.mtimeMs<15000)return false;
-    const version=`${existing.size}:${existing.mtimeMs}`;
     const saved=db.prepare('SELECT version FROM petkit_media WHERE device=? AND day=? AND name=?').get(entry.device,entry.day,name);
     const dest=file(entry,name);
+    const version=playbackVersion+(input===dest?saved.version:`${existing.size}:${existing.mtimeMs}`);
     if(saved?.version===version&&(await info(dest))?.isFile()){
       if(eventType)upsert.run(entry.device,entry.day,name,stamp,version,eventType);
       return true;
     }
     await mkdir(dayPath(root,entry),{recursive:true,mode:0o700});
-    const temp=dest+'.'+randomUUID()+'.part';
+    const temp=dest+'.'+randomUUID()+'.part.mp4';
     try{
-      await copyFile(input,temp);
+      await encode(['-xerror','-i',input,'-map','0:v:0','-map','0:a:0?',
+        '-vf',"scale=w='min(1280,iw)':h='min(1280,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,format=yuv420p",
+        '-c:v','libx264','-preset','veryfast','-threads','2','-c:a','aac','-ac','2','-movflags','+faststart',temp]);
       const after=await info(input);
       if(!after?.isFile()||after.size!==existing.size||after.mtimeMs!==existing.mtimeMs)return false;
       await rename(temp,dest);
@@ -64,8 +67,8 @@ export function createPetkitAlbum(db,{root,source,deviceRows,command='ffmpeg',cl
 
   async function renderDay(entry){
     const all=rows(entry.device,entry.day);
-    const original=all.find(row=>row.name==='original');
-    const clips=all.filter(row=>row.name.startsWith('clip-'));
+    const original=all.find(row=>row.name==='original'&&row.version.startsWith(playbackVersion));
+    const clips=all.filter(row=>row.name.startsWith('clip-')&&row.version.startsWith(playbackVersion));
     if(!original&&!clips.length)return;
     const signature=createHash('sha256').update(JSON.stringify(original||clips)).digest('hex');
     const output=original?'original':'review';
@@ -104,38 +107,52 @@ export function createPetkitAlbum(db,{root,source,deviceRows,command='ffmpeg',cl
 
   async function scan(entry,now){
     const today=localDay(now),clipFrom=localDay(now-(clipDays-1)*dayMs),reviewFrom=localDay(now-(reviewDays-1)*dayMs);
-    const input=source&&entry.mediaId&&/^\d{1,18}$/.test(entry.mediaId)?join(source,entry.mediaId):null;
     let status='waiting';
     try{
       await expire(entry,clipFrom,reviewFrom);
-      if(!input)return;
-      const days=(await info(input))?.isDirectory()?(await names(input,'dir')).filter(day=>dayName.test(day)).sort().slice(-35):[];
-      const pattern=new RegExp(`^${entry.mediaId}_(\\d{10})\\.mp4$`);
-      const collected=new Set();
-      for(const folder of days){
-        const date=folder.replace(/^(\d{4})(\d{2})(\d{2})$/,'$1-$2-$3');
-        if(!validDay(date)||date<localDay(now-clipDays*dayMs)||date>localDay(now+dayMs))continue;
-        for(const eventType of [...eventTypes,'']){
-          const eventFolder=join(input,folder,eventType);
-          const path=join(eventFolder,'video');
-          if(!(await info(eventFolder))?.isDirectory()||!(await info(path))?.isDirectory())continue;
-          for(const name of await names(path,'file')){
-            const match=pattern.exec(name);
-            if(!match||collected.has(name))continue;
-            const stamp=Number(match[1])*1000,day=localDay(stamp);
-            if(day<clipFrom||day>today)continue;
-            if(await copy(join(path,name),{...entry,day},'clip-'+match[1],stamp,now,eventType))collected.add(name);
+      const archive=(input,day,name,stamp,eventType)=>archiveVideo(input,{...entry,day},name,stamp,now,eventType).catch(()=>{
+        status='error';return false;
+      });
+      if(source&&/^\d{1,18}$/.test(entry.mediaId||'')){
+        const pattern=new RegExp(`^${entry.mediaId}_(\\d{10})\\.(?:mp4|avi)$`,'i');
+        const collected=new Set();
+        const inputRoots=[source];
+        const petkitRoot=join(source,'petkit');
+        if((await info(petkitRoot))?.isDirectory())inputRoots.push(petkitRoot);
+        for(const inputRoot of inputRoots){
+          const input=join(inputRoot,entry.mediaId);
+          const days=(await info(input))?.isDirectory()?(await names(input,'dir')).filter(day=>dayName.test(day)).sort().slice(-35):[];
+          for(const folder of days){
+            const date=folder.replace(/^(\d{4})(\d{2})(\d{2})$/,'$1-$2-$3');
+            if(!validDay(date)||date<localDay(now-clipDays*dayMs)||date>localDay(now+dayMs))continue;
+            for(const eventType of [...eventTypes,'']){
+              const eventFolder=join(input,folder,eventType);
+              const path=join(eventFolder,'video');
+              if(!(await info(eventFolder))?.isDirectory()||!(await info(path))?.isDirectory())continue;
+              for(const name of (await names(path,'file')).sort((a,b)=>b.localeCompare(a))){
+                const match=pattern.exec(name);
+                if(!match||collected.has(match[1]))continue;
+                const stamp=Number(match[1])*1000,day=localDay(stamp);
+                if(day<clipFrom||day>today)continue;
+                if(await archive(join(path,name),day,'clip-'+match[1],stamp,eventType))collected.add(match[1]);
+              }
+            }
+          }
+        }
+        const originalsRoot=join(source,'petkit-vlog');
+        const originals=join(originalsRoot,entry.mediaId);
+        if((await info(originalsRoot))?.isDirectory()&&(await info(originals))?.isDirectory()){
+          for(const name of await names(originals,'file')){
+            const day=name.slice(0,-4);
+            if(name.endsWith('.mp4')&&validDay(day)&&day>=reviewFrom&&day<=today)
+              await archive(join(originals,name),day,'original',0);
           }
         }
       }
-      const originalsRoot=join(source,'petkit-vlog');
-      const originals=join(originalsRoot,entry.mediaId);
-      if((await info(originalsRoot))?.isDirectory()&&(await info(originals))?.isDirectory()){
-        for(const name of await names(originals,'file')){
-          const day=name.slice(0,-4);
-          if(name.endsWith('.mp4')&&validDay(day)&&day>=reviewFrom&&day<=today)
-            await copy(join(originals,name),{...entry,day},'original',0,now);
-        }
+      const oldVideos=db.prepare(`SELECT day,name,stamp FROM petkit_media WHERE device=? AND version NOT LIKE ?
+        AND (name LIKE 'clip-%' OR name='original')`).all(entry.device,playbackVersion+'%');
+      for(const {day,name,stamp} of oldVideos){
+        if(validDay(day)&&keys.test(name))await archive(file({...entry,day},name),day,name,stamp);
       }
       const dates=db.prepare(`SELECT DISTINCT day FROM petkit_media WHERE device=? AND
         ((day>=? AND day<? AND name LIKE 'clip-%') OR name='original') ORDER BY day DESC`).all(entry.device,clipFrom,today);

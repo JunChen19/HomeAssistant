@@ -130,17 +130,22 @@ function petAlbumView(d){
  const selected=petAlbum?.days.find(day=>day.day===petDate);
  const status=petAlbumError||(!petAlbum?'正在读取相册…':petAlbum.state==='error'?'部分素材同步或合成失败，服务器会自动重试。':'');
  const empty=selected?.day===petAlbum?.today?'今日素材收集中，回顾将在次日生成。':'当天暂无可以播放的回顾。';
+ const gallery=petGalleryDevice();
  return `<section class="pet-box"><div class="row between pet-album-heading"><div><h1>影像相册</h1><p class="sub">${esc(d.name)} · 按上海日期归档</p></div>${petButton('reload-album','刷新')}</div>
   ${status?`<p class="sub" role="status">${esc(status)}</p>`:''}
   ${petAlbum?`<label for="pet-date">回顾日期</label><select id="pet-date">${petAlbum.days.map(day=>`<option value="${day.day}"${day.day===petDate?' selected':''}>${day.day}${day.review?' · 已归档':day.day===petAlbum.today?' · 今日':''}</option>`).join('')}</select>`:''}</section>
   ${selected?`<section class="pet-box pet-player">${petVideo?.url?`<video src="${esc(petVideo.url)}" controls preload="metadata" playsinline aria-label="${esc(petVideo.label)}"></video><p class="sub" role="status" data-pet-video-error hidden></p>`:''}
    ${!petVideo?.url&&selected.cover?'<img data-pet-cover alt="每日回顾封面" hidden>':''}
-   <h2>${esc(selected.day)} · 每日回顾</h2>${selected.review?`<p class="sub">已归档 · ${selected.review==='original'?'小佩原版':'栖家合成'}</p><div class="pet-pair pet-actions">${petMediaButton('preview','预览视频',selected.review,true)}${petMediaButton('download','下载 MP4',selected.review)}</div>`:
+   <h2>${esc(selected.day)} · 每日回顾</h2>${selected.review?`<p class="sub">已归档 · ${selected.review==='original'?'小佩原版':'栖家合成'}</p><div class="pet-pair pet-actions">${petMediaButton('preview','预览视频',selected.review,true)}${petMediaButton('download',gallery?'保存到相册':'下载 MP4',selected.review)}</div>`:
      `<p class="sub">${esc(petAlbum.state==='waiting'&&!selected.clips.length?'等待视频素材。请在 Home Assistant 的 Petkit 媒体设置中开启视频下载，并确认当前账号支持视频回放。':empty)}</p>`}</section>
-  ${selected.clips.length?`<details class="pet-box" data-pet-panel="clips"><summary>当天事件片段 · ${selected.clips.length} 段</summary>${selected.clips.map(clip=>`<div class="line row between"><span>${petClock.format(clip.stamp)}${petEventNames[clip.eventType]?' · '+petEventNames[clip.eventType]:''}</span><div class="row">${petMediaButton('preview','播放',clip.name)}${petMediaButton('download','下载',clip.name)}</div></div>`).join('')}</details>`:''}`:''}
+  ${selected.clips.length?`<details class="pet-box" data-pet-panel="clips"${selected.review?'':' open'}><summary>当天事件片段 · ${selected.clips.length} 段</summary>${selected.clips.map(clip=>`<div class="line row between"><span>${petClock.format(clip.stamp)}${petEventNames[clip.eventType]?' · '+petEventNames[clip.eventType]:''}</span><div class="row">${petMediaButton('preview','播放',clip.name)}${petMediaButton('download',gallery?'保存到相册':'下载',clip.name)}</div></div>`).join('')}</details>`:''}`:''}
   <details class="pet-box" data-pet-panel="album-settings"><summary>自动归档</summary><p class="sub">每日回顾保留 90 天，事件片段保留 30 天。相册仅供已登录的家庭账号访问。</p>${petAlbum?.scanned?`<p class="sub">最近处理 ${when(petAlbum.scanned)}</p>`:''}</details>`;
 }
 function petMediaButton(action,label,name,primary=false){return petButton(action,label,{primary,attrs:`data-name="${name}"`});}
+function petGalleryDevice(){
+ return Boolean(native||navigator.userAgentData?.mobile||/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)||
+  (navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1));
+}
 function assetPath(d,day,name){return `petkit-media/${d.id}/${day}/${name}`;}
 async function petMediaUrl(d,day,name,download){
  const path=assetPath(d,day,name)+(download?'/download':'');
@@ -163,7 +168,8 @@ async function refreshPetAlbum(d,reset=false){
   const result=await api('petkit-album',{device:d.id});
   if(!current())return;
   petAlbum=result;petAlbumError='';
-  if(reset||!petAlbum.days.some(day=>day.day===petDate))petDate=(petAlbum.days.find(day=>day.review)||petAlbum.days[0])?.day||'';
+  if(reset||!petAlbum.days.some(day=>day.day===petDate))
+   petDate=(petAlbum.days.find(day=>day.review||day.clips.length)||petAlbum.days[0])?.day||'';
  }catch(error){
   if(!current())return;
   petAlbumError=error.message;
@@ -246,18 +252,27 @@ async function petHandleClick(button){
   return;
  }
  if(action==='preview'||action==='download'){
-  if(native&&!native.savePetkitMedia)return toast('请更新栖家 Android 后播放或下载视频。');
   const day=petDate,name=button.dataset.name;
+  if(action==='preview'&&native?.playPetkitMedia){native.playPetkitMedia(assetPath(current,day,name));return;}
+  if(action==='download'&&petGalleryDevice()){
+   if(!native)return toast('请在栖家 Android 应用中将视频保存到系统相册。');
+   if(!native.savePetkitToGallery)return toast('请更新栖家 Android 后将视频保存到系统相册。');
+   native.savePetkitToGallery(assetPath(current,day,name)+'/download',`${name}-${day}.mp4`);
+   return;
+  }
   button.disabled=true;
   try{
-   if(action==='download'&&native){native.savePetkitMedia(assetPath(current,day,name)+'/download',`${name}-${day}.mp4`);return;}
    const url=await petMediaUrl(current,day,name,action==='download');
    if(petDate!==day||detail!==current.id||petPage!=='album')return;
    if(action==='download'){
     const link=document.createElement('a');link.href=url;link.download='';link.click();return;
    }
    petVideo={url,label:name.startsWith('clip-')?'事件片段':'每日回顾'};draw();
-   app.querySelector('.pet-player video')?.scrollIntoView({block:'nearest'});
+   const video=app.querySelector('.pet-player video');
+   video?.scrollIntoView({block:'nearest'});
+   video?.play().catch(()=>{});
+  }catch(error){
+   if(session)toast(error.message);
   }finally{button.disabled=false;}
   return;
  }
@@ -295,6 +310,6 @@ function petContentReady(current){
  const video=app.querySelector('.pet-player video');
  video?.addEventListener('error',()=>{
   const message=app.querySelector('[data-pet-video-error]');
-  if(message){message.hidden=false;message.textContent='视频暂时无法播放，请重新打开预览或下载。';}
+  if(message){message.hidden=false;message.textContent='视频暂时无法播放，请刷新相册后重试。';}
  });
 }

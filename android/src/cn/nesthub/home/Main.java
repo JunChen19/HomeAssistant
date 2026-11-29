@@ -18,6 +18,7 @@ public class Main extends Activity {
     private WebView web;
     private AppUpdate updates;
     private PetMedia petMedia;
+    private PetPlayback petPlayback;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private String permissionAction="";
     private void message(String value){Toast.makeText(this,value,Toast.LENGTH_LONG).show();}
@@ -40,6 +41,7 @@ public class Main extends Activity {
         web.getSettings().setAllowFileAccess(false);web.getSettings().setAllowContentAccess(false);
         web.getSettings().setSupportMultipleWindows(false);web.setWebChromeClient(new WebChromeClient());
         petMedia=new PetMedia(this);
+        petPlayback=new PetPlayback(this,worker);
         web.setWebViewClient(new WebViewClient(){
             @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){return true;}
             @Override public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest r){
@@ -71,10 +73,11 @@ public class Main extends Activity {
         @JavascriptInterface public void signOut(){
             Local.clear(Main.this);stopService(new Intent(Main.this,Listener.class));
             getSystemService(NotificationManager.class).cancelAll();
-            runOnUiThread(updates::signedOut);
+            runOnUiThread(()->{petPlayback.close();updates.signedOut();});
         }
         @JavascriptInterface public void notificationAction(String action){runOnUiThread(()->notifications(action));}
-        @JavascriptInterface public void savePetkitMedia(String path,String name){runOnUiThread(()->petMedia.chooseDestination(path,name));}
+        @JavascriptInterface public void playPetkitMedia(String path){runOnUiThread(()->{if(!isDestroyed()&&!isFinishing())petPlayback.play(path);});}
+        @JavascriptInterface public void savePetkitToGallery(String path,String name){runOnUiThread(()->petMedia.saveToGallery(path,name));}
         @JavascriptInterface public void viewPetkitCamera(String server,String id){
             if(!id.matches("[a-f0-9]{32}"))return;
             runOnUiThread(()->{
@@ -144,19 +147,23 @@ public class Main extends Activity {
     }
     @Override public void onRequestPermissionsResult(int code,String[] perms,int[] results){
         super.onRequestPermissionsResult(code,perms,results);
-        if(code==61&&results.length>0&&results[0]==PackageManager.PERMISSION_GRANTED)notifications(permissionAction);
-        else message("通知权限未开启，可在设置页重新启用。");
+        boolean granted=results.length>0&&results[0]==PackageManager.PERMISSION_GRANTED;
+        if(code==PetMedia.SAVE_PERMISSION)petMedia.galleryPermissionReturned(granted);
+        if(code==61){
+            if(granted)notifications(permissionAction);
+            else message("通知权限未开启，可在设置页重新启用。");
+        }
     }
     @Override public void onBackPressed(){web.evaluateJavascript("window.nestBack && window.nestBack()",v->{if(!"true".equals(v))super.onBackPressed();});}
     @Override protected void onActivityResult(int request,int result,Intent payload){
         super.onActivityResult(request,result,payload);
         if(request==AppUpdate.INSTALL_PERMISSION)updates.permissionReturned();
-        if(request==PetMedia.SAVE_REQUEST)petMedia.save(result==RESULT_OK&&payload!=null?payload.getData():null);
     }
     @Override public void onResume(){
         super.onResume();
         if(web!=null)web.evaluateJavascript("window.nestResume && window.nestResume()",null);
         if(updates!=null)updates.check(false);
     }
+    @Override protected void onStop(){petPlayback.close();super.onStop();}
     @Override public void onDestroy(){updates.close();petMedia.close();worker.shutdownNow();web.removeJavascriptInterface("NestAndroid");web.destroy();super.onDestroy();}
 }

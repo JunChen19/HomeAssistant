@@ -1,13 +1,21 @@
 package cn.nesthub.home;
 
+import android.Manifest;
 import android.app.Activity;
-import android.content.Intent;
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.content.pm.PackageManager;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
+import android.os.Build;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.widget.Toast;
 import java.io.*;
 import java.net.HttpURLConnection;
+import java.nio.file.Files;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -15,13 +23,25 @@ import java.util.concurrent.Executors;
 import org.json.JSONObject;
 
 final class PetMedia {
-    static final int SAVE_REQUEST=62;
+    static final int SAVE_PERMISSION=62;
     private static final String ROOT="petkit-media/\\d{1,16}/\\d{4}-\\d{2}-\\d{2}/";
     private static final String VIDEO="(?:clip-\\d{10}|original|review)";
+    private static final String ALBUM="栖家";
+    private static final String VIDEO_TYPE="video/mp4";
+    private static final String SAVE_FAILED="视频保存失败，请重新打开相册后重试。";
     private final Activity activity;
     private final ExecutorService downloads=Executors.newSingleThreadExecutor();
-    private String pendingPath;
-    private String pendingToken;
+    private Save pendingPermission;
+
+    private static final class Save {
+        final String path, name, server, token;
+        Save(String path,String name,JSONObject auth) throws Exception {
+            this.path=path;
+            this.name=name;
+            server=auth.getString("server");
+            token=auth.getString("token");
+        }
+    }
 
     PetMedia(Activity activity){this.activity=activity;}
 
@@ -57,49 +77,109 @@ final class PetMedia {
         }catch(Exception e){if(connection!=null)connection.disconnect();return unavailable();}
     }
 
-    void chooseDestination(String path,String name){
-        if(!path.matches(ROOT+VIDEO+"/download")||!name.matches("[a-z0-9-]{1,70}\\.mp4"))return;
+    void saveToGallery(String path,String name){
+        if(path==null||name==null||!path.matches(ROOT+VIDEO+"/download")||!name.matches("[a-z0-9-]{1,70}\\.mp4"))return;
         try{
-            pendingToken=Local.auth(activity).getString("token");
-            pendingPath=path;
-            Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                .setType("video/mp4").putExtra(Intent.EXTRA_TITLE,name);
-            activity.startActivityForResult(intent,SAVE_REQUEST);
-        }catch(Exception e){pendingPath=null;pendingToken=null;toast("无法打开文件保存位置。");}
+            Save save=new Save(path,name,Local.auth(activity));
+            if(Build.VERSION.SDK_INT<29&&activity.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)!=PackageManager.PERMISSION_GRANTED){
+                if(pendingPermission!=null)return;
+                pendingPermission=save;
+                activity.requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE},SAVE_PERMISSION);
+                return;
+            }
+            download(save);
+        }catch(Exception e){pendingPermission=null;toast(SAVE_FAILED);}
     }
 
-    void save(Uri target){
-        String path=pendingPath, token=pendingToken;
-        pendingPath=null;pendingToken=null;
-        if(target==null||path==null||token==null)return;
+    void galleryPermissionReturned(boolean granted){
+        Save save=pendingPermission;
+        pendingPermission=null;
+        if(save==null)return;
+        if(granted)download(save);
+        else toast("请允许栖家访问存储空间，再保存到系统相册。");
+    }
+
+    private void download(Save save){
+        if(activity.isDestroyed())return;
+        toast("正在保存视频到相册…");
         downloads.execute(()->{
             HttpURLConnection connection=null;
-            File temp=null;
             try{
-                JSONObject auth=Local.auth(activity);
-                if(!token.equals(auth.optString("token")))throw new IOException("Session changed");
-                connection=Net.open(auth.getString("server"),token,path,"GET","video/mp4");
-                if(connection.getResponseCode()!=200||!"video/mp4".equals(connection.getContentType()))throw new IOException("Missing video");
-                temp=File.createTempFile("petkit-",".mp4",activity.getCacheDir());
-                try(InputStream in=connection.getInputStream();OutputStream out=new FileOutputStream(temp)){copy(in,out);}
-                if(temp.length()==0||!token.equals(Local.auth(activity).optString("token")))throw new IOException("Empty or expired");
-                try(InputStream in=new FileInputStream(temp);OutputStream out=activity.getContentResolver().openOutputStream(target,"wt")){
-                    if(out==null)throw new IOException("Destination unavailable");
-                    copy(in,out);
-                }
-                toast("视频已保存。");
-            }catch(Exception e){toast("视频保存失败，请重新打开相册后重试。");}
-            finally{if(connection!=null)connection.disconnect();if(temp!=null)temp.delete();}
+                requireCurrent(save);
+                connection=Net.open(save.server,save.token,save.path,"GET",VIDEO_TYPE);
+                connection.setRequestProperty("Accept-Encoding","identity");
+                if(connection.getResponseCode()!=200||!VIDEO_TYPE.equalsIgnoreCase(connection.getContentType()))throw new IOException("Missing video");
+                if(Build.VERSION.SDK_INT>=29)saveMediaStore(connection,save);
+                else saveLegacyGallery(connection,save);
+            }catch(Exception e){toast(SAVE_FAILED);}
+            finally{if(connection!=null)connection.disconnect();}
         });
     }
 
-    private static void copy(InputStream in,OutputStream out) throws IOException {
-        byte[] buffer=new byte[64*1024];
-        int length;
-        while((length=in.read(buffer))!=-1){
-            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
-            out.write(buffer,0,length);
+    private void saveMediaStore(HttpURLConnection connection,Save save) throws IOException {
+        ContentResolver resolver=activity.getContentResolver();
+        ContentValues values=new ContentValues();
+        values.put(MediaStore.Video.Media.DISPLAY_NAME,save.name);
+        values.put(MediaStore.Video.Media.MIME_TYPE,VIDEO_TYPE);
+        values.put(MediaStore.Video.Media.RELATIVE_PATH,Environment.DIRECTORY_MOVIES+"/"+ALBUM);
+        values.put(MediaStore.Video.Media.IS_PENDING,1);
+        Uri collection=MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+        Uri item=resolver.insert(collection,values);
+        if(item==null)throw new IOException("Gallery unavailable");
+        boolean published=false;
+        try{
+            writeVideo(connection,resolver.openOutputStream(item,"w"));
+            requireCurrent(save);
+            values.clear();
+            values.put(MediaStore.Video.Media.IS_PENDING,0);
+            published=resolver.update(item,values,null,null)==1;
+            if(!published)throw new IOException("Gallery unavailable");
+            toast("视频已保存到系统相册。");
+        }finally{
+            if(!published)resolver.delete(item,null,null);
         }
+    }
+
+    private void saveLegacyGallery(HttpURLConnection connection,Save save) throws IOException {
+        File directory=new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),ALBUM);
+        if(!directory.isDirectory()&&!directory.mkdirs())throw new IOException("Gallery unavailable");
+        File temp=File.createTempFile(".petkit-",".part",directory);
+        try{
+            writeVideo(connection,new FileOutputStream(temp));
+            requireCurrent(save);
+            File file=new File(directory,save.name);
+            String stem=save.name.substring(0,save.name.length()-4);
+            for(int number=2;file.exists();number++)file=new File(directory,stem+"-"+number+".mp4");
+            Files.move(temp.toPath(),file.toPath());
+            try{
+                MediaScannerConnection.scanFile(activity,new String[]{file.getAbsolutePath()},new String[]{VIDEO_TYPE},(path,uri)->{
+                    if(uri!=null)toast("视频已保存到系统相册。");
+                    else{new File(path).delete();toast(SAVE_FAILED);}
+                });
+            }catch(RuntimeException e){file.delete();throw e;}
+        }finally{temp.delete();}
+    }
+
+    private void requireCurrent(Save save) throws IOException {
+        if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
+        JSONObject auth=Local.auth(activity);
+        if(!save.server.equals(auth.optString("server"))||!save.token.equals(auth.optString("token")))throw new IOException("Session changed");
+    }
+
+    private static void writeVideo(HttpURLConnection connection,OutputStream output) throws IOException {
+        if(output==null)throw new IOException("Gallery unavailable");
+        long received=0;
+        try(OutputStream out=output;InputStream in=connection.getInputStream()){
+            byte[] buffer=new byte[64*1024];
+            int length;
+            while((length=in.read(buffer))!=-1){
+                if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
+                out.write(buffer,0,length);
+                received+=length;
+            }
+        }
+        long expected=connection.getHeaderFieldLong("Content-Length",-1);
+        if(received==0||(expected>=0&&expected!=received))throw new IOException("Incomplete video");
     }
 
     private void toast(String text){activity.runOnUiThread(()->{if(!activity.isDestroyed())Toast.makeText(activity,text,Toast.LENGTH_LONG).show();});}
