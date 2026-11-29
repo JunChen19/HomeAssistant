@@ -41,7 +41,7 @@ public class Main extends Activity {
         web.getSettings().setAllowFileAccess(false);web.getSettings().setAllowContentAccess(false);
         web.getSettings().setSupportMultipleWindows(false);web.setWebChromeClient(new WebChromeClient());
         petMedia=new PetMedia(this);
-        petPlayback=new PetPlayback(this,worker);
+        petPlayback=new PetPlayback(this,worker,petMedia);
         web.setWebViewClient(new WebViewClient(){
             @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){return true;}
             @Override public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest r){
@@ -77,6 +77,7 @@ public class Main extends Activity {
         }
         @JavascriptInterface public void notificationAction(String action){runOnUiThread(()->notifications(action));}
         @JavascriptInterface public void playPetkitMedia(String path){runOnUiThread(()->{if(!isDestroyed()&&!isFinishing())petPlayback.play(path);});}
+        @JavascriptInterface public void playPetkitPlaylist(String raw,int index){runOnUiThread(()->{if(!isDestroyed()&&!isFinishing())petPlayback.playlist(raw,index);});}
         @JavascriptInterface public void savePetkitToGallery(String path,String name){runOnUiThread(()->petMedia.saveToGallery(path,name));}
         @JavascriptInterface public void viewPetkitCamera(String server,String id){
             if(!id.matches("[a-f0-9]{32}"))return;

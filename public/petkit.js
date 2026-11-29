@@ -13,10 +13,12 @@ const petOptionNames={disabled:'关闭',less:'较少',moderate:'适中',full:'�
 let petPage='device',petAlbum=null,petDate='',petAlbumError='',petVideo=null,petCamera=null,petMeal=null,petFeed=false;
 let petAlbumRequest=null,petFeedRequest=null;
 const petClock=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+const petMediaClock=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+const petDay=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'numeric',day:'numeric'});
 const petTime=(h,m)=>`${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}`;
 const petStatus=condition=>condition==null?'状态未知':condition?'开启':'关闭';
 function resetPetkitDetail(){petPage='device';petAlbum=null;petDate='';petAlbumError='';petVideo=null;petCamera=null;petMeal=null;petFeed=false;petAlbumRequest=null;petFeedRequest=null;}
-function editingPetkit(){return Boolean(app.querySelector('.pet-detail'))&&(petPage==='album'||petFeed||petMeal||petCamera||document.activeElement?.matches('.pet-detail input, .pet-detail select'));}
+function editingPetkit(){return Boolean(app.querySelector('.pet-detail'))&&(petPage!=='device'||petFeed||petMeal||petCamera||document.activeElement?.matches('.pet-detail input, .pet-detail select'));}
 
 function petButton(action,label,options={}){
  const {primary=false,disabled=false,attrs=''}=options;
@@ -38,11 +40,11 @@ function petkitDetails(d){
  const p=d.petkit;
  const subtitle=p.kind==='fountain'?(p.stale||p.waterLow==null?'水位未知':p.waterLow?'需要加水':'水量正常'):
    p.stale?'状态待更新':p.feeding===true?'正在出粮':Object.hasOwn(petPowerNames,p.power)?petPowerNames[p.power]:'';
- return `<section class="pet-detail">${petNav(d)}${petPage==='album'?petAlbumView(d):`
+ return `<section class="pet-detail">${petPage==='player'?petPlayerView():petNav(d)+(petPage==='album'?petAlbumView(d):`
    <div class="pet-hero ${p.kind}"><div><span class="sub">${esc(d.brand)}${d.model?' · '+esc(d.model):''}</span><h1>${esc(d.name)}</h1><div class="row">${deviceStatus(d)}${subtitle?`<span class="sub">${esc(subtitle)}</span>`:''}</div></div>${picture(d)}</div>
    ${p.kind==='feeder'?petFeeder(d):petFountain(d)}
    ${p.fault&&!p.stale?`<p class="pet-warning" role="status">${esc(p.fault)}</p>`:''}
-   ${d.readings?.length?`<details class="pet-box" data-pet-panel="raw"><summary>设备状态明细</summary>${d.readings.map(row=>petLine(row.name,row.available?row.value:'未知')).join('')}</details>`:''}`}</section>`;
+   ${d.readings?.length?`<details class="pet-box" data-pet-panel="raw"><summary>设备状态明细</summary>${d.readings.map(row=>petLine(row.name,row.available?row.value:'未知')).join('')}</details>`:''}`)}</section>`;
 }
 
 function petFeeder(d){
@@ -59,7 +61,7 @@ function petFeeder(d){
     return `<div class="pet-bin${low===true?' low':''}"><span class="sub">${i+1} 号仓</span><strong>${low==null?'余粮未知':low?'需要补粮':'粮量正常'}</strong>${row.planned!=null&&!p.stale?`<small>今日计划 ${row.planned} 份</small>`:''}</div>`;
   }).join('')}</div><div class="pet-pair pet-actions">${p.feeding===true&&p.cancelFeed?petButton('cancel-feed-command','停止手动出粮',{disabled:petControlDisabled(d,p.cancelFeed)}):petButton('feed','手动加餐',{primary:true,disabled:!canFeed})}${p.camera?petButton('camera','查看相机',{disabled:!cameraEnabled||d.status!=='online'||working}):''}</div>
   ${petFeed?`<form data-pet-form="feed" class="pet-form"><div class="pet-pair"><label>粮仓<select name="hopper" required>${h.map((row,i)=>row.feed?.available?`<option value="${i+1}">${i+1} 号仓</option>`:'').join('')}</select></label><label>份量<select name="amount" required><option value="">选择份量</option>${Array.from({length:10},(_,i)=>`<option value="${i+1}">${i+1} 份</option>`).join('')}</select></label></div><div class="pet-pair pet-actions">${petButton('cancel-feed','取消')}<button class="primary" type="submit">核对并加餐</button></div></form>`:''}
-  ${petCamera?`<div class="pet-camera">${petCamera.src&&cameraEnabled?`<img src="${esc(petCamera.src)}" alt="喂食器相机单帧预览">`:`<p class="sub" role="status">${esc(!cameraEnabled?'相机已关闭或暂不可用。':petCamera.error||'正在获取画面…')}</p>`}<div class="actions">${petButton('camera','刷新画面',{disabled:!cameraEnabled})}${p.haDevice?petButton('live','在 Home Assistant 看直播',{disabled:!cameraEnabled}):''}${petButton('close-camera','关闭画面')}</div></div>`:''}</section>
+  ${petCamera?`<div class="pet-camera">${petCamera.src&&cameraEnabled?`<img src="${esc(petCamera.src)}" alt="喂食器相机画面">${Number.isFinite(petCamera.captured)?`<p class="sub">上次更新 ${petMediaClock.format(petCamera.captured)}</p>`:''}`:''}<p class="sub" role="status">${esc(!cameraEnabled?'相机已关闭或暂不可用。':petCamera.error||(petCamera.loading?'正在从实时流获取画面…':''))}</p><div class="actions">${petButton('camera','刷新画面',{disabled:!cameraEnabled||petCamera.loading})}${p.haDevice?petButton('live','在 Home Assistant 看直播',{disabled:!cameraEnabled}):''}${petButton('close-camera','关闭画面')}</div></div>`:''}</section>
   <section class="pet-box row between"><div><h2>每日回顾</h2><span class="sub">按日期查看已归档视频</span></div>${petButton('album','打开相册',{attrs:`data-feeder="${d.id}"`})}</section>
   ${flags.length&&!p.stale?`<section class="pet-box"><h2>今日喂食活动</h2><p>${esc(flags.join(' · '))}</p>${p.bowl!=null?`<p class="sub">食盆余粮检测 ${p.bowl}%</p>`:''}</section>`:''}
   ${petPlanView(d)}
@@ -93,9 +95,21 @@ function petPlanView(d){
  const canEdit=plan.editable&&!petControlDisabled(d,p.switches.planEnabled);
  const names=['一','二','三','四','五','六','日'];
  const statuses={dispensed:'已出粮',success:'已出粮',failed:'出粮失败',skipped:'今天跳过',disabled:'已停用',pending:'待执行'};
+ const timeline=p.timeline||{past:null,upcoming:[]};
  return `<details class="pet-box" data-pet-panel="plan"${petMeal?' open':''}><summary>喂食计划 · ${p.stale?'状态待更新':plan.enabled?'已开启':'已暂停'}</summary>
+  <h3 class="pet-plan-heading">上一次计划</h3>${timeline.past?petOccurrence(d,timeline.past,true):'<p class="sub">暂无可显示的计划餐次。</p>'}
+  <h3 class="pet-plan-heading">接下来 5 次</h3>${timeline.upcoming.map(meal=>petOccurrence(d,meal,false)).join('')||'<p class="sub">暂无待执行的餐次。</p>'}
+  <details class="pet-plan-edit" data-pet-panel="plan-edit"${petMeal?' open':''}><summary>编辑重复计划</summary>
   ${plan.schedule.length?plan.schedule.map((row,index)=>`<div class="line row between"><div><strong>${petTime(row.hour,row.minute)}　${esc(row.label||'计划喂食')}</strong><div class="sub">${esc(row.weekdays?.length===7||!row.weekdays?'每天':row.weekdays.map(day=>'周'+names[day-1]).join('、'))} · ${row.values.map((value,i)=>`${i+1} 号仓 ${value} 份`).join(' · ')}${row.today&&statuses[row.status]?' · '+statuses[row.status]:''}</div></div>${canEdit&&!row.readonly?petButton('edit-meal','编辑',{attrs:`data-index="${index}"`}):''}</div>`).join(''):'<p class="sub">暂未设置餐次。</p>'}
-  <div class="actions">${petToggle(d,'planEnabled',p.switches.planEnabled,plan.enabled)}${canEdit?petButton('add-meal','添加餐次'):''}</div>${petMeal?petMealForm(names):''}</details>`;
+  <div class="actions">${petToggle(d,'planEnabled',p.switches.planEnabled,plan.enabled)}${canEdit?petButton('add-meal','添加餐次'):''}</div>${petMeal?petMealForm(names):''}</details></details>`;
+}
+function petOccurrence(d,meal,past){
+ const words={dispensed:'已出粮',failed:'出粮失败',dispensing:'正在出粮',skipped:'已跳过'};
+ const skip={queued:'已安排取消',sent:'等待设备确认',applied:'已取消出粮',failed:'取消未完成',unconfirmed:'取消结果未确认'};
+ const disabled=petControlDisabled(d,d.petkit.switches.planEnabled);
+ const action=!past&&(meal.skip==='queued'?'undo-skip':meal.canSkip&&(!meal.skip||meal.skip==='failed')?'skip-meal':'');
+ const attrs=`data-at="${meal.at}" data-key="${esc(meal.key)}"`;
+ return `<div class="line row between pet-meal-row"><div><strong>${esc(meal.day.slice(5))} ${petClock.format(meal.at)}　${esc(meal.label||'计划喂食')}</strong><div class="sub">${meal.values.map((n,i)=>`${i+1} 号仓 ${n} 份`).join(' · ')} · ${meal.nativeStatus==='cancelled'?'已取消出粮':skip[meal.skip]||words[meal.status]||(past?'执行状态未知':'待执行')}</div></div>${action?petButton(action,action==='undo-skip'?'撤回申请':'取消这次出粮',{disabled,attrs}):''}</div>`;
 }
 function petMealForm(names){
  const row=petMeal.row;
@@ -130,22 +144,29 @@ function petAlbumView(d){
  const selected=petAlbum?.days.find(day=>day.day===petDate);
  const status=petAlbumError||(!petAlbum?'正在读取相册…':petAlbum.state==='error'?'部分素材同步或合成失败，服务器会自动重试。':'');
  const empty=selected?.day===petAlbum?.today?'今日素材收集中，回顾将在次日生成。':'当天暂无可以播放的回顾。';
- const gallery=petGalleryDevice();
  return `<section class="pet-box"><div class="row between pet-album-heading"><div><h1>影像相册</h1><p class="sub">${esc(d.name)} · 按上海日期归档</p></div>${petButton('reload-album','刷新')}</div>
   ${status?`<p class="sub" role="status">${esc(status)}</p>`:''}
   ${petAlbum?`<label for="pet-date">回顾日期</label><select id="pet-date">${petAlbum.days.map(day=>`<option value="${day.day}"${day.day===petDate?' selected':''}>${day.day}${day.review?' · 已归档':day.day===petAlbum.today?' · 今日':''}</option>`).join('')}</select>`:''}</section>
-  ${selected?`<section class="pet-box pet-player">${petVideo?.url?`<video src="${esc(petVideo.url)}" controls preload="metadata" playsinline aria-label="${esc(petVideo.label)}"></video><p class="sub" role="status" data-pet-video-error hidden></p>`:''}
-   ${!petVideo?.url&&selected.cover?'<img data-pet-cover alt="每日回顾封面" hidden>':''}
-   <h2>${esc(selected.day)} · 每日回顾</h2>${selected.review?`<p class="sub">已归档 · ${selected.review==='original'?'小佩原版':'栖家合成'}</p><div class="pet-pair pet-actions">${petMediaButton('preview','预览视频',selected.review,true)}${petMediaButton('download',gallery?'保存到相册':'下载 MP4',selected.review)}</div>`:
+  ${selected?`<section class="pet-box pet-player">${selected.cover?'<img data-pet-cover alt="每日回顾封面" hidden>':''}
+   <h2>${esc(selected.day)} · 每日回顾</h2>${selected.review?`<p class="sub">已归档 · ${selected.review==='original'?'小佩原版':'栖家合成'}</p><div class="actions">${petMediaButton('preview','预览视频',selected.review,true)}</div>`:
      `<p class="sub">${esc(petAlbum.state==='waiting'&&!selected.clips.length?'等待视频素材。请在 Home Assistant 的 Petkit 媒体设置中开启视频下载，并确认当前账号支持视频回放。':empty)}</p>`}</section>
-  ${selected.clips.length?`<details class="pet-box" data-pet-panel="clips"${selected.review?'':' open'}><summary>当天事件片段 · ${selected.clips.length} 段</summary>${selected.clips.map(clip=>`<div class="line row between"><span>${petClock.format(clip.stamp)}${petEventNames[clip.eventType]?' · '+petEventNames[clip.eventType]:''}</span><div class="row">${petMediaButton('preview','播放',clip.name)}${petMediaButton('download',gallery?'保存到相册':'下载',clip.name)}</div></div>`).join('')}</details>`:''}`:''}
+  ${selected.clips.length?`<details class="pet-box" data-pet-panel="clips"${selected.review?'':' open'}><summary>当天事件片段 · ${selected.clips.length} 段</summary>${petClipList(selected).map(clip=>`<div class="line row between"><span>${esc(clip.label)}</span>${petMediaButton('preview','播放',clip.name)}</div>`).join('')}</details>`:''}`:''}
   <details class="pet-box" data-pet-panel="album-settings"><summary>自动归档</summary><p class="sub">每日回顾保留 90 天，事件片段保留 30 天。相册仅供已登录的家庭账号访问。</p>${petAlbum?.scanned?`<p class="sub">最近处理 ${when(petAlbum.scanned)}</p>`:''}</details>`;
 }
-function petMediaButton(action,label,name,primary=false){return petButton(action,label,{primary,attrs:`data-name="${name}"`});}
-function petGalleryDevice(){
- return Boolean(native||navigator.userAgentData?.mobile||/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)||
-  (navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1));
+function petClipList(selected){
+ return [...selected.clips].sort((a,b)=>b.stamp-a.stamp).map(clip=>({name:clip.name,
+   label:petMediaClock.format(clip.stamp)+(petEventNames[clip.eventType]?' · '+petEventNames[clip.eventType]:' · 事件片段')}));
 }
+function petPlayerView(){
+ const {items,index,url,error,day}=petVideo;
+ const item=items[index],multiple=items.length>1;
+ return `<section class="pet-box pet-player"><div class="row between"><div><h1>${esc(item.label)}</h1><p class="sub">${esc(day)}${multiple?` · ${index+1} / ${items.length}`:''}</p></div></div>
+ <div class="pet-video-stage">${url?`<video src="${esc(url)}" controls preload="metadata" playsinline aria-label="${esc(item.label)}"></video>`:''}
+ <p class="sub" role="status" data-pet-video-error${url?' hidden':''}>${esc(error||'正在加载视频…')}</p></div>
+ ${multiple?`<div class="pet-pair pet-actions">${petButton('previous-clip','较新片段',{disabled:index===0})}${petButton('next-clip','较旧片段',{disabled:index===items.length-1})}</div><p class="sub pet-swipe-hint">左右滑动切换片段</p>`:''}
+ <div class="actions">${petMediaButton('download',native?'保存到相册':'下载 MP4',item.name,true)}</div></section>`;
+}
+function petMediaButton(action,label,name,primary=false){return petButton(action,label,{primary,attrs:`data-name="${name}"`});}
 function assetPath(d,day,name){return `petkit-media/${d.id}/${day}/${name}`;}
 async function petMediaUrl(d,day,name,download){
  const path=assetPath(d,day,name)+(download?'/download':'');
@@ -161,6 +182,30 @@ async function showPetCover(d){
   if(image.isConnected&&petDate===day){image.onload=()=>{image.hidden=false;};image.src=url;}
  }catch{/* The selected video remains available without the cover. */}
 }
+async function selectPetClip(d,index){
+ if(!petVideo?.items[index]||index===petVideo.index&&petVideo.url)return;
+ const state={...petVideo,index,url:'',error:''},item=state.items[index];
+ petVideo=state;draw();
+ try{state.url=await petMediaUrl(d,state.day,item.name,false);}
+ catch(error){state.error=error.message;}
+ if(petVideo!==state||petPage!=='player'||detail!==d.id||!session)return;
+ draw();app.querySelector('.pet-video-stage video')?.play().catch(()=>{});
+}
+function petOpenPlayer(d,name){
+ const selected=petAlbum?.days.find(day=>day.day===petDate);
+ if(!selected)return;
+ const items=name.startsWith('clip-')?petClipList(selected):name===selected.review?[{name,label:'每日回顾'}]:[];
+ const index=items.findIndex(item=>item.name===name);
+ if(index<0)return;
+ if(native?.playPetkitPlaylist){
+  native.playPetkitPlaylist(JSON.stringify(items.map(item=>({...item,path:assetPath(d,petDate,item.name)}))),index);
+  return;
+ }
+ if(native?.playPetkitMedia){native.playPetkitMedia(assetPath(d,petDate,name));return;}
+ petVideo={items,index,day:petDate};petPage='player';window.scrollTo(0,0);
+ return selectPetClip(d,index);
+}
+function closePetPlayer(){petVideo=null;petPage='album';draw();}
 async function refreshPetAlbum(d,reset=false){
  const request={session,device:d.id};petAlbumRequest=request;
  const current=()=>petAlbumRequest===request&&request.session===session&&detail===request.device&&petPage==='album';
@@ -185,7 +230,7 @@ async function petSend(path,payload){
   const result=await api(path,payload);
   if(before!==session)return false;
   data=result.home||result;refreshFailed=false;lastRefresh=Date.now();
-  if(path==='petkit-action')toast(result.recorded?'出粮记录已有更新':result.confirmed?'设备状态已更新':'已提交，请以设备状态为准。');
+  if(path==='petkit-action')toast(result.message||(result.recorded?'出粮记录已有更新':result.confirmed?'设备状态已更新':'已提交，请以设备状态为准。'));
   else toast('维护记录已保存');
   return true;
  }finally{controlPending=false;}
@@ -237,8 +282,10 @@ async function petHandleClick(button){
   petMeal=action==='cancel-meal'?null:{row:current.petkit.plan.schedule[Number(button.dataset.index)],revision:current.petkit.plan.revision};draw();return;
  }
  if(action==='camera'){
-  const state={};petCamera=state;draw();
+  if(petCamera?.loading)return;
+  const state={...petCamera,loading:true,error:''};petCamera=state;draw();
   try{Object.assign(state,await api('petkit-camera',{device:current.id}));}catch(error){state.error=error.message;}
+  state.loading=false;
   if(petCamera===state&&detail===current.id)draw();
   return;
  }
@@ -251,26 +298,20 @@ async function petHandleClick(button){
   if(['http:','https:'].includes(target.protocol))window.open(target.href,'_blank','noopener,noreferrer');
   return;
  }
- if(action==='preview'||action==='download'){
-  const day=petDate,name=button.dataset.name;
-  if(action==='preview'&&native?.playPetkitMedia){native.playPetkitMedia(assetPath(current,day,name));return;}
-  if(action==='download'&&petGalleryDevice()){
-   if(!native)return toast('请在栖家 Android 应用中将视频保存到系统相册。');
+ if(action==='preview')return petOpenPlayer(current,button.dataset.name);
+ if(action==='previous-clip'||action==='next-clip')return selectPetClip(current,petVideo.index+(action==='next-clip'?1:-1));
+ if(action==='download'){
+  const playing=petVideo,day=playing.day,name=button.dataset.name;
+  if(native){
    if(!native.savePetkitToGallery)return toast('请更新栖家 Android 后将视频保存到系统相册。');
    native.savePetkitToGallery(assetPath(current,day,name)+'/download',`${name}-${day}.mp4`);
    return;
   }
   button.disabled=true;
   try{
-   const url=await petMediaUrl(current,day,name,action==='download');
-   if(petDate!==day||detail!==current.id||petPage!=='album')return;
-   if(action==='download'){
-    const link=document.createElement('a');link.href=url;link.download='';link.click();return;
-   }
-   petVideo={url,label:name.startsWith('clip-')?'事件片段':'每日回顾'};draw();
-   const video=app.querySelector('.pet-player video');
-   video?.scrollIntoView({block:'nearest'});
-   video?.play().catch(()=>{});
+   const url=await petMediaUrl(current,day,name,true);
+   if(petVideo!==playing||detail!==current.id||petPage!=='player')return;
+   const link=document.createElement('a');link.href=url;link.download='';link.click();
   }catch(error){
    if(session)toast(error.message);
   }finally{button.disabled=false;}
@@ -284,6 +325,10 @@ async function petHandleClick(button){
  if(action==='desiccant'&&!confirm('请确认已更换干燥剂。继续会重置剩余天数。'))return;
  if(action==='cancel-feed-command'&&!confirm('停止这次手动出粮？'))return;
  if(action==='food-replenished'&&!confirm('请确认已向喂食器补粮。继续会向设备发送补粮完成指令。'))return;
+ if(action==='skip-meal'||action==='undo-skip'){
+  payload.at=Number(button.dataset.at);payload.key=button.dataset.key;
+  if(action==='skip-meal'&&!confirm(`取消 ${petDay.format(payload.at)} ${petClock.format(payload.at)} 这一次出粮？重复计划仍照常执行。`))return;
+ }
  if(action==='switch'){
   payload.key=button.dataset.key;payload.value=button.dataset.value==='true';
   if(!payload.value&&payload.key==='power'&&!confirm('暂停供水？请确保宠物可以喝到水。'))return;
@@ -304,12 +349,28 @@ async function petHandleClick(button){
 }
 
 function petContentReady(current){
- if(!current?.petkit||petPage!=='album')return;
- void showPetCover(current);
- app.querySelector('#pet-date')?.addEventListener('change',event=>{petDate=event.target.value;petVideo=null;draw();});
- const video=app.querySelector('.pet-player video');
+ if(!current?.petkit)return;
+ if(petPage==='album'){
+  void showPetCover(current);
+  app.querySelector('#pet-date')?.addEventListener('change',event=>{petDate=event.target.value;petVideo=null;draw();});
+  return;
+ }
+ if(petPage!=='player')return;
+ const stage=app.querySelector('.pet-video-stage'),video=stage.querySelector('video');
  video?.addEventListener('error',()=>{
   const message=app.querySelector('[data-pet-video-error]');
-  if(message){message.hidden=false;message.textContent='视频暂时无法播放，请刷新相册后重试。';}
+  if(message){message.hidden=false;message.textContent='视频暂时无法播放，可切换片段或返回相册重试。';}
  });
+ let touch=null;
+ stage.addEventListener('touchstart',event=>{
+  const start=event.touches[0];
+  touch=event.touches.length===1&&start.clientY<stage.getBoundingClientRect().bottom-40?start:null;
+ },{passive:true});
+ stage.addEventListener('touchend',event=>{
+  if(!touch)return;
+  const end=event.changedTouches[0],dx=end.clientX-touch.clientX,dy=end.clientY-touch.clientY;
+  touch=null;
+  if(Math.abs(dx)>=50&&Math.abs(dx)>Math.abs(dy)*1.5)void selectPetClip(current,petVideo.index+(dx<0?1:-1));
+ },{passive:true});
+ stage.addEventListener('touchcancel',()=>{touch=null;},{passive:true});
 }

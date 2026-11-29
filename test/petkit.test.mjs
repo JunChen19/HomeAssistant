@@ -6,7 +6,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {tmpdir} from 'node:os';
 import {basename,dirname,join,resolve} from 'node:path';
 import {copyFile,mkdir,mkdtemp,readFile,rm,utimes} from 'node:fs/promises';
-import {feedingPlan,localDay,mealRequest,nextMeal,petkitProfile} from '../petkit.mjs';
+import {feedingPlan,localDay,mealRequest,mealTimeline,nextMeal,petkitProfile} from '../petkit.mjs';
 import {createPetkitAlbum,servePetkitAsset} from '../petkit-album.mjs';
 
 test('Petkit profiles use registry keys and retain exact dual-hopper plan and capabilities',()=>{
@@ -38,6 +38,11 @@ test('Petkit profiles use registry keys and retain exact dual-hopper plan and ca
     profile.resetDesiccant.available,profile.cancelFeed.available],[null,false,true,true,false]);
   assert.equal(localDay(Date.parse('2026-11-29T16:05:00Z')),'2026-11-30');
   assert.deepEqual(nextMeal(profile.plan,Date.parse('2026-11-29T22:00:00Z')),{at:'2026-11-30',hour:6,minute:45,label:'早餐'});
+  const {past,upcoming}=mealTimeline({...profile.plan,skipToday:true},Date.parse('2026-11-29T22:00:00Z'));
+  assert.deepEqual([past.day,past.status,past.canSkip],['2026-11-25','',false]);
+  assert.deepEqual(upcoming.map(row=>[row.day,row.status,row.canSkip]),[
+    ['2026-11-30','pending',true],['2026-12-02','',true],['2026-12-07','',true],
+    ['2026-12-09','',true],['2026-12-14','',true]]);
   assert.deepEqual(mealRequest('edit',{...profile.plan.schedule[0],revision:profile.plan.revision},profile.plan),{
     service:'edit_feeding_schedule_entry',data:{device_id:123456,key:'24300',hour:6,minute:45,values:[1,2],weekdays:[1,3],label:'早餐'}});
   plan.attributes.schedule[0].label='早饭';
@@ -111,7 +116,8 @@ test('Petkit archive normalizes old and new clips, handles Shanghai midnight and
     const result=album.overview(entry);
     assert.equal(result.state,'ready');
     assert.deepEqual(result.days.map(row=>[row.day,row.review,row.clips.length]),[['2026-11-30',null,1],['2026-11-29','review',3]]);
-    assert.equal(result.days[1].clips[2].eventType,'eat');
+    assert.deepEqual(result.days[1].clips.map(clip=>clip.stamp),[aviStamp,Date.parse('2026-11-29T14:00:00Z'),oldStamp]);
+    assert.equal(result.days[1].clips[0].eventType,'eat');
     const recap=await album.asset(entry,'2026-11-29','review');
     const cover=await album.asset(entry,'2026-11-29','cover');
     assert(cover?.size>100);

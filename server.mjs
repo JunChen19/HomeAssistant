@@ -11,7 +11,7 @@ import {controlRequest,isAvailable} from './controls.mjs';
 import {listRoborockControls,roborockControlRequest} from './roborock.mjs';
 import {neakasaControlRequest,neakasaMotionEntries,neakasaProfile} from './neakasa.mjs';
 import {xiaomiIsInfraredTv,xiaomiRemoteRequest} from './xiaomi.mjs';
-import {dayMs,feedingPlan,localDay,mealRequest,petkitControlAvailable} from './petkit.mjs';
+import {cameraLiveFrame,dayMs,dayOffset,feedingPlan,localDay,mealRequest,mealTimeline,petkitControlAvailable} from './petkit.mjs';
 import {createPetkitAlbum,servePetkitAsset} from './petkit-album.mjs';
 
 const root=dirname(fileURLToPath(import.meta.url));
@@ -49,6 +49,8 @@ CREATE TABLE IF NOT EXISTS discovery_state(
 CREATE TABLE IF NOT EXISTS petkit_care(device INTEGER REFERENCES devices, kind TEXT, time INTEGER, PRIMARY KEY(device,kind));
 CREATE TABLE IF NOT EXISTS petkit_daily(device INTEGER REFERENCES devices, day TEXT, count INTEGER, PRIMARY KEY(device,day));
 CREATE TABLE IF NOT EXISTS petkit_feed_requests(device INTEGER REFERENCES devices, nonce TEXT, time INTEGER, PRIMARY KEY(device,nonce));
+CREATE TABLE IF NOT EXISTS petkit_skips(device INTEGER REFERENCES devices, at INTEGER, meal TEXT, state TEXT, retry INTEGER,
+  PRIMARY KEY(device,at));
 `);
 const digest=x=>createHash('sha256').update(x).digest('hex');
 function fail(status,message){throw Object.assign(new Error(message),{status});}
@@ -243,6 +245,16 @@ function home(uid){
       current.petkit.care=Object.fromEntries(query('SELECT kind,time FROM petkit_care WHERE device=?',d.id).map(item=>[item.kind,item.time]));
       current.petkit.trend=query('SELECT day,count FROM petkit_daily WHERE device=? AND day>=? ORDER BY day',d.id,localDay(now()-6*dayMs));
     }
+    if(current.petkit?.kind==='feeder'){
+      const list=mealTimeline(current.petkit.plan);
+      const skips=new Map(query('SELECT at,meal,state FROM petkit_skips WHERE device=? AND at BETWEEN ? AND ?',d.id,now()-7*dayMs,now()+35*dayMs)
+        .map(row=>[row.at,row]));
+      for(const meal of [list.past,...list.upcoming].filter(Boolean)){
+        const skip=skips.get(meal.at);
+        if(skip?.meal===mealIdentity(meal))meal.skip=skip.state;
+      }
+      current.petkit.timeline=list;
+    }
     if(current.petkit&&stale)current.petkit.stale=true;
     return {...current,...d,hidden:Boolean(d.hidden),status:stale?'unknown':current.status,readings:current.readings?.map(r=>stale?{...r,available:false}:r),
       controls:current.controls?.map(({roborockControl,...c})=>stale?{...c,available:false}:c)};
@@ -272,7 +284,79 @@ function petkitCare(uid,{device,kind}){
   return home(uid);
 }
 
+const mealIdentity=({key,label,values})=>JSON.stringify([key,label,values]);
+const dayStart=at=>Date.parse(localDay(at))-dayOffset;
+const petkitSkipsInFlight=new Set();
+function changePetkitSkip(uid,p){
+  const {profile,status}=petkitDevice(uid,p.device,'feeder');
+  if(!Number.isSafeInteger(p.at)||p.at<=now()||typeof p.key!=='string')fail(409,'这次喂食已到点或计划已经更新。');
+  const scheduled=mealTimeline(profile.plan).upcoming.find(meal=>meal.at===p.at&&meal.key===p.key);
+  if(!scheduled)fail(409,'这次喂食计划已变化，请刷新后再试。');
+  const queued=one('SELECT meal,state FROM petkit_skips WHERE device=? AND at=?',p.device,p.at);
+  if(p.action==='undo-skip'){
+    if(queued?.state!=='queued'||queued.meal!==mealIdentity(scheduled)||petkitSkipsInFlight.has(`${p.device}:${p.at}`))
+      fail(409,'取消申请已提交到设备，请查看最新状态。');
+    run('DELETE FROM petkit_skips WHERE device=? AND at=?',p.device,p.at);
+    return {home:home(uid),message:'已撤回取消申请。'};
+  }
+  if(status!=='online'||!scheduled.canSkip)fail(409,'此餐暂无法取消，请同步设备状态。');
+  currentCatalog(uid);
+  if(queued?.meal===mealIdentity(scheduled)&&['queued','sent','applied'].includes(queued.state))
+    return {home:home(uid),message:'这次喂食的取消申请已保存。'};
+  run(`INSERT INTO petkit_skips VALUES(?,?,?,'queued',?) ON CONFLICT(device,at) DO UPDATE SET
+    meal=excluded.meal,state='queued',retry=excluded.retry`,p.device,p.at,mealIdentity(scheduled),dayStart(p.at));
+  startPetkitSkips();
+  return {home:home(uid),message:dayStart(p.at)>now()?'已安排在当天取消这次出粮。':'已提交取消申请，等待设备确认。'};
+}
+
+async function applyPetkitSkip(job){
+  const time=now();
+  const set=(state,retry=time+30000)=>run('UPDATE petkit_skips SET state=?,retry=? WHERE device=? AND at=?',state,retry,job.device,job.at);
+  if(job.at<=time){set(job.state==='sent'?'unconfirmed':'failed');return;}
+  if(localDay(job.at)!==localDay(time))return;
+  set(job.state);
+  const {profile,status,sourceKey}=petkitDevice(job.uid,job.device,'feeder');
+  const target=profile.switches?.planEnabled;
+  if(status!=='online'||!target?.available)return;
+  const {b,catalog}=currentCatalog(job.uid),token=bridgeToken(b),lock=b.url+'|'+sourceKey;
+  if(controlling.has(lock))return;
+  controlling.add(lock);
+  try{
+    const reply=await haFetch(b.url,token,'/api/states/'+target.entity);
+    if(!reply.ok)return;
+    const current=await reply.json();
+    const plan=current.entity_id===target.entity?feedingPlan(current):null;
+    if(!plan||!plan.enabled)return;
+    const due=mealTimeline(plan,job.at-1).upcoming.find(meal=>meal.at===job.at&&mealIdentity(meal)===job.meal);
+    if(!due){set('failed');return;}
+    if(due.nativeStatus==='cancelled'){set('applied');return;}
+    if(!due.canSkip||job.at<=now()||currentCatalog(job.uid).b.secret!==b.secret||snapshots.get(job.uid)!==catalog)return;
+    // Wait for HA to report the device's acknowledgement after the service accepts the request.
+    if(job.state==='sent')return;
+    const clock=new Date(job.at+dayOffset);
+    const response=await haFetch(b.url,token,'/api/services/petkit/skip_scheduled_feed',{
+      device_id:Number(plan.mediaId),time:`${String(clock.getUTCHours()).padStart(2,'0')}:${String(clock.getUTCMinutes()).padStart(2,'0')}`});
+    await response.body?.cancel().catch(()=>{});
+    if(response.ok){set('sent');void refreshAfterControl(job.uid);}
+  }finally{controlling.delete(lock);}
+}
+
+function startPetkitSkips(){
+  run("DELETE FROM petkit_skips WHERE at<?",now()-35*dayMs);
+  for(const job of query(`SELECT k.*,d.uid FROM petkit_skips k JOIN devices d ON d.id=k.device
+    WHERE k.state IN ('queued','sent') AND k.retry<=? ORDER BY k.at LIMIT 25`,now())){
+    const key=`${job.device}:${job.at}`;
+    if(petkitSkipsInFlight.has(key))continue;
+    petkitSkipsInFlight.add(key);
+    void applyPetkitSkip(job).catch(e=>{
+      if(e.status===404)run("UPDATE petkit_skips SET state='failed' WHERE device=? AND at=?",job.device,job.at);
+    }).finally(()=>petkitSkipsInFlight.delete(key));
+  }
+}
+setInterval(startPetkitSkips,10000).unref();
+
 async function petkitAction(uid,p){
+  if(p.action==='skip-meal'||p.action==='undo-skip')return changePetkitSkip(uid,p);
   const {profile,status,sourceKey}=petkitDevice(uid,p.device);
   if(status!=='online')fail(409,'设备离线或状态未知。');
   const {b,catalog}=currentCatalog(uid),token=bridgeToken(b),lock=b.url+'|'+sourceKey;
@@ -512,15 +596,21 @@ async function deviceMap(uid,device){
   return image;
 }
 
+const pendingPetkitCamera=new Map();
 async function petkitCamera(uid,device){
   const {profile,status}=petkitDevice(uid,device,'feeder');
   const {b}=currentCatalog(uid);
   const camera=profile.camera;
   if(status!=='online'||!camera?.available||profile.switches.camera?.on===false)fail(409,'相机已关闭或暂不可用。');
-  const image=await homeImage(b,'/api/camera_proxy/'+camera.entity,'相机画面');
-  if(currentCatalog(uid).b.secret!==b.secret||petkitDevice(uid,device,'feeder').profile.switches.camera?.on===false)
+  const key=b.url+'|'+camera.entity;
+  if(!pendingPetkitCamera.has(key))pendingPetkitCamera.set(key,
+    cameraLiveFrame(b.url,bridgeToken(b),b.secret==='supervisor'&&addon,camera.entity)
+      .finally(()=>pendingPetkitCamera.delete(key)));
+  const image=await pendingPetkitCamera.get(key).catch(()=>fail(502,'暂时无法从实时流获取画面。请重试，或在 Home Assistant 查看直播。'));
+  const latest=petkitDevice(uid,device,'feeder').profile;
+  if(currentCatalog(uid).b.secret!==b.secret||latest.camera?.entity!==camera.entity||latest.switches.camera?.on===false)
     fail(409,'相机状态已更新，请重试。');
-  return image;
+  return {src:'data:image/jpeg;base64,'+image.toString('base64'),captured:now()};
 }
 
 const mediaPath=/^\/api\/petkit-media\/(\d{1,16})\/(\d{4}-\d{2}-\d{2})\/(clip-\d{10}|original|review|cover)(\/download)?$/;

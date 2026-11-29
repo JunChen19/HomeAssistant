@@ -1,6 +1,6 @@
 'use strict';
 const app=document.querySelector('#app'),nav=document.querySelector('nav'),native=window.NestAndroid;
-const appVersion='0.1.1';
+const appVersion='0.1.2';
 let session=native?native.account():sessionStorage.getItem('nest.name'),data=null,tab='总览',detail=0,filter='',timer,seq=0,working=false;
 let controlPending=false, autoRefreshing=false, refreshFailed=false, lastRefresh=0;
 const pending=new Map(), tabs=['总览','设备','记录','设置'];
@@ -132,10 +132,11 @@ function devicesView(open,openHome){
  const current=device(detail);
  if(current){
    const branded=current.source==='xiaomi_home'||current.neakasa;
-   const toolbar='<div class="row between'+(current.roborock||current.petkit?' roborock-toolbar':branded?' home-device-toolbar':'')+'"><button data-back>'+(current.petkit&&petPage==='album'?'返回喂食器':'返回设备')+'</button><button data-sync>立即同步</button></div>';
+   const player=current.petkit&&petPage==='player';
+   const toolbar='<div class="row between'+(current.roborock||current.petkit?' roborock-toolbar':branded?' home-device-toolbar':'')+'"><button data-back>'+(player?'返回相册':current.petkit&&petPage==='album'?'返回喂食器':'返回设备')+'</button>'+(player?'':'<button data-sync>立即同步</button>')+'</div>';
    const visibility='<div class="actions device-visibility">'+visibilityButton(current)+'</div>';
    if(current.roborock)return toolbar+roborockDetails(current,open)+visibility;
-   if(current.petkit)return toolbar+petkitDetails(current)+visibility;
+   if(current.petkit)return toolbar+petkitDetails(current)+(player?'':visibility);
    if(branded)return toolbar+homeDeviceDetails(current,openHome)+visibility;
    const rs=data.rules.filter(r=>r.device===current.id);
    return toolbar+'<section class="card"><div class="row">'+picture(current)+'<div><small>'+esc(current.brand)+'</small><h2>'+esc(current.name)+'</h2><div class="sub">'+esc([current.home,current.area,current.model].filter(Boolean).join(' · '))+'</div>'+deviceStatus(current)+'</div></div></section>'+
@@ -291,7 +292,7 @@ document.addEventListener('click',async e=>{
     try{data=await api('sync',{});lastRefresh=Date.now();refreshFailed=false;if(!robotMapRequest?.src)robotMapRequest=null;toast(data.bridge?.error||data.sync?.error||'设备已同步');}
     finally{working=false;draw();}return;
   }
-  if(b.hasAttribute('data-back')){if(petPage==='album'){resetPetkitDetail();draw();}else{detail=0;resetPetkitDetail();draw();}return;}
+  if(b.hasAttribute('data-back')){window.nestBack();return;}
   if(b.hasAttribute('data-retry'))return await loadHome();
   if(b.hasAttribute('data-update')){native.updateAction();return;}
   if(b.hasAttribute('data-logout')){if(!confirm('退出当前手机账号？'))return;await api('logout',{});clearLogin();loginPage();return;}
@@ -315,7 +316,7 @@ window.nestUpdateChanged=()=>{
 };
 window.nestPushChanged=()=>{if(session&&tab==='设置')draw();};
 window.nestResume=()=>{void refreshVisible();};
-window.nestBack=()=>{if(petPage==='album'){resetPetkitDetail();draw();return true;}if(detail){detail=0;resetPetkitDetail();draw();return true;}if(session&&tab!=='总览'){tab='总览';draw();return true;}return false;};
+window.nestBack=()=>{if(petPage==='player'){closePetPlayer();return true;}if(petPage==='album'){resetPetkitDetail();draw();return true;}if(detail){detail=0;resetPetkitDetail();draw();return true;}if(session&&tab!=='总览'){tab='总览';draw();return true;}return false;};
 async function loadHome(){try{await refresh();}catch(e){if(!session)return failure(e);app.innerHTML='<div class="card"><h2>家庭服务暂时不可达</h2><p>'+esc(e.message)+'</p><button data-retry>重试</button> <button data-localexit>退出本机并更换地址</button></div>';nav.hidden=true;}}
 if(session)loadHome();else loginPage();
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)void refreshVisible();});

@@ -1,4 +1,6 @@
 import {createHash} from 'node:crypto';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
 import {isAvailable,listControls} from './controls.mjs';
 
 const models={D4SH:'feeder',D4SH2:'feeder','D4SH-2':'feeder',CTW3:'fountain'};
@@ -16,6 +18,7 @@ const okEntity=/^\w+\.\w+$/;
 const text=(v,max=80)=>typeof v==='string'?v.trim().slice(0,max):'';
 const integer=(v,min,max)=>Number.isInteger(v)&&v>=min&&v<=max;
 const amount=v=>integer(v,0,10);
+const runFile=promisify(execFile);
 export const dayOffset=8*3600000;
 export const dayMs=86400000;
 export const localDay=(millis=Date.now())=>new Date(millis+dayOffset).toISOString().slice(0,10);
@@ -30,7 +33,7 @@ function parseMeal(row){
   if(!row||!integer(row.hour,0,23)||!integer(row.minute,0,59)||!Array.isArray(row.values)||row.values.length!==2||!row.values.every(amount))return null;
   return {key:text(String(row.key??''),80),hour:row.hour,minute:row.minute,values:row.values,
     weekdays:Array.isArray(row.weekdays)?row.weekdays.filter(d=>integer(d,1,7)):null,label:text(row.label),
-    enabled:row.enabled===true,today:row.today===true,status:text(row.status),readonly:row.readonly===true};
+    enabled:row.enabled===true,today:row.today===true,status:text(row.status),nativeStatus:text(row.native_status),readonly:row.readonly===true};
 }
 
 export function feedingPlan(state){
@@ -39,9 +42,35 @@ export function feedingPlan(state){
   if(schedule.some(row=>!row))return null;
   const id=Number(state.attributes.device_id);
   const editable=schedule.every(row=>row.key)&&new Set(schedule.map(row=>row.key)).size===schedule.length;
-  const revision=createHash('sha256').update(JSON.stringify(schedule.map(({status,today,...row})=>row))).digest('hex');
+  const revision=createHash('sha256').update(JSON.stringify(schedule.map(({status,nativeStatus,today,...row})=>row))).digest('hex');
   return {enabled:state.state==='on',schedule,revision,editable:editable&&Number.isSafeInteger(id)&&id>0,
+    skipToday:state.attributes.capabilities?.today_skip===true,
     mediaId:Number.isSafeInteger(id)&&id>0?String(id):null};
+}
+
+export function mealTimeline(plan,millis=Date.now()){
+  const timeline={past:null,upcoming:[]};
+  if(!plan?.enabled)return timeline;
+  const date=new Date(millis+dayOffset);
+  const midnight=Date.UTC(date.getUTCFullYear(),date.getUTCMonth(),date.getUTCDate())-dayOffset;
+  const schedule=plan.schedule.filter(row=>row.enabled).sort((a,b)=>a.hour-b.hour||a.minute-b.minute);
+  if(!schedule.length)return timeline;
+  // A weekly plan with only one occurrence needs up to five weeks for five future meals.
+  for(let offset=-7;offset<=35&&timeline.upcoming.length<5;offset++){
+    const start=midnight+offset*dayMs,week=new Date(start+dayOffset).getUTCDay()||7;
+    for(const row of schedule){
+      if(row.weekdays&&!row.weekdays.includes(week))continue;
+      const at=start+(row.hour*60+row.minute)*60000;
+      const occurrence={at,day:localDay(at),key:row.key,label:row.label,values:row.values,
+        status:offset===0&&row.today?row.status:'',nativeStatus:offset===0&&row.today?row.nativeStatus:'',
+        canSkip:plan.skipToday&&!!plan.mediaId&&!!row.key&&!row.readonly&&at>millis&&
+          (offset>0||row.today&&row.status==='pending')};
+      if(at<=millis){timeline.past=occurrence;continue;}
+      timeline.upcoming.push(occurrence);
+      if(timeline.upcoming.length===5)break;
+    }
+  }
+  return timeline;
 }
 
 export function nextMeal(plan,millis=Date.now()){
@@ -127,4 +156,71 @@ export function mealRequest(kind,payload,plan){
      !values.some(Boolean)||!Array.isArray(weekdays)||!weekdays.length||!weekdays.every(day=>integer(day,1,7)))return null;
   return {service:kind==='add'?'add_feeding_schedule_entry':'edit_feeding_schedule_entry',
     data:{device_id,...(row&&{key}),hour,minute,values,weekdays:[...new Set(weekdays)],label}};
+}
+
+function cameraStreamPath(base,token,supervisor,entity){
+  const endpoint=new URL(base+(supervisor?'/websocket':'/api/websocket'));
+  endpoint.protocol=endpoint.protocol==='https:'?'wss:':'ws:';
+  return new Promise((resolve,reject)=>{
+    const socket=new WebSocket(endpoint);
+    let done=false;
+    const close=(value)=>{
+      if(done)return;
+      done=true;
+      clearTimeout(timer);
+      socket.close();
+      if(value)resolve(value);
+      else reject(Error('HA camera stream unavailable'));
+    };
+    const timer=setTimeout(()=>close(),12000);
+    socket.addEventListener('error',()=>close());
+    socket.addEventListener('close',()=>close());
+    socket.addEventListener('message',event=>{
+      try{
+        const message=JSON.parse(event.data);
+        if(message.type==='auth_required')socket.send(JSON.stringify({type:'auth',access_token:token}));
+        if(message.type==='auth_invalid')close();
+        if(message.type==='auth_ok')socket.send(JSON.stringify({id:1,type:'camera/stream',entity_id:entity,format:'hls'}));
+        if(message.type==='result'&&message.id===1)
+          close(message.success&&/^\/api\/hls\/[a-f0-9]+\/(?:master_)?playlist\.m3u8$/i.test(message.result?.url)?message.result.url:null);
+      }catch{close();}
+    });
+  });
+}
+
+export async function cameraLiveFrame(base,token,supervisor,entity,ffmpeg=process.env.NEST_TEST_FFMPEG||'ffmpeg'){
+  const endpoint=await cameraStreamPath(base,token,supervisor,entity);
+  const streamDir=endpoint.slice(0,endpoint.lastIndexOf('/')+1);
+  const signal=AbortSignal.timeout(18000);
+  async function read(file,max){
+    const response=await fetch(base+streamDir+file,{headers:{Authorization:'Bearer '+token},redirect:'error',signal});
+    if(!response.ok||!response.body){await response.body?.cancel();throw Error('HA HLS unavailable');}
+    const parts=[];
+    let size=0;
+    for await(const part of response.body){
+      size+=part.length;
+      if(size>max)throw Error('HA HLS asset too large');
+      parts.push(part);
+    }
+    return Buffer.concat(parts,size);
+  }
+  // The master playlist waits for the stream to produce its first complete segment.
+  await read('master_playlist.m3u8',128*1024);
+  const playlist=(await read('playlist.m3u8',128*1024)).toString();
+  let segment;
+  for(const line of playlist.split(/\r?\n/)){
+    const complete=/^(?:\.\/)?(segment\/\d+\.m4s)$/.exec(line);
+    const independent=/^#EXT-X-PART:[^\r\n]*URI="(?:\.\/)?(segment\/\d+\.\d+\.m4s)",INDEPENDENT=YES$/.exec(line);
+    if(complete||independent)segment=(complete||independent)[1];
+  }
+  if(!segment)throw Error('HA current segment unavailable');
+  const parts=await Promise.all([read('init.mp4',512*1024),read(segment,12*1024*1024)]);
+  const job=runFile(ffmpeg,['-hide_banner','-loglevel','error','-f','mp4','-i','pipe:0','-map','0:v:0','-frames:v','1',
+    '-vf',"scale='min(960,iw)':-2",'-c:v','mjpeg','-threads','1','-f','image2pipe','pipe:1'],
+    {encoding:'buffer',maxBuffer:2*1024*1024,timeout:7000,windowsHide:true});
+  job.child.stdin.on('error',()=>{});
+  job.child.stdin.end(Buffer.concat(parts));
+  const {stdout}=await job;
+  if(stdout.length<4||stdout[0]!==0xff||stdout[1]!==0xd8)throw Error('Missing live image');
+  return stdout;
 }

@@ -178,7 +178,7 @@ export function createPetkitAlbum(db,{root,source,deviceRows,command='ffmpeg',cl
   function overview(entry){
     const today=localDay(clock()),from=localDay(clock()-(reviewDays-1)*dayMs);
     const {started=today,scanned=0,state='waiting'}=db.prepare('SELECT * FROM petkit_media_status WHERE device=?').get(entry.device)||{};
-    const assets=db.prepare('SELECT day,name,stamp,event_type AS eventType FROM petkit_media WHERE device=? AND day>=? ORDER BY day DESC,stamp,name').all(entry.device,from);
+    const assets=db.prepare('SELECT day,name,stamp,event_type AS eventType FROM petkit_media WHERE device=? AND day>=? ORDER BY day DESC,stamp DESC,name').all(entry.device,from);
     const days=new Map([[today,[]]]);
     for(const item of assets){
       if(!days.has(item.day))days.set(item.day,[]);

@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
-import {spawn} from 'node:child_process';
+import {execFileSync,spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -41,7 +41,7 @@ function websocket(server,token,getResponse){
           authenticated=msg.access_token===token;send({type:authenticated?'auth_ok':'auth_invalid'});continue;
         }
         if(authenticated){
-          const result=getResponse(msg.type);
+          const result=getResponse(msg.type,msg);
           send({id:msg.id,type:'result',success:result!==undefined,result,error:result===undefined?{code:'unknown_command'}:undefined});
         }
       }
@@ -289,7 +289,7 @@ test('PETKIT routes validate both hoppers, the feeding schedule, camera and foun
    entities.push({device_id,entity_id,translation_key,platform:'petkit'});
    const item={entity_id,state,attributes};states.set(entity_id,item);return item;
  };
- const plan=add('feeder','switch.plan','feeding_schedule','on',{device_id:123456,schedule:[]});
+ const plan=add('feeder','switch.plan','feeding_schedule','on',{device_id:123456,schedule:[],capabilities:{today_skip:true}});
  const camera=add('feeder','switch.camera','camera','on');
  add('feeder','camera.preview','camera','idle');
  const sensitivity=add('feeder','select.eat_sensitivity','eat_detection_sensitivity','Low',{options:['Low','Mid','High']});
@@ -307,7 +307,18 @@ test('PETKIT routes validate both hoppers, the feeding schedule, camera and foun
  const resetFilter=add('fountain','button.filter','reset_filter','unknown');
  const pause=add('fountain','button.pause','pause','unknown');
  const resume=add('fountain','button.resume','resume','unavailable');
- const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRZsAAAAASUVORK5CYII=','base64');
+ const ffmpeg=process.env.NEST_TEST_FFMPEG||'ffmpeg',streams=new Map();
+ try{execFileSync(ffmpeg,['-version'],{stdio:'ignore'});}catch{t.diagnostic('FFmpeg unavailable for live snapshot checks');}
+ for(const [id,color] of [['a','blue'],['b','red']]){
+   try{
+     const media=execFileSync(ffmpeg,['-hide_banner','-loglevel','error','-f','lavfi','-i',`color=c=${color}:size=160x90:rate=12`,
+       '-t','0.5','-c:v','libx264','-movflags','frag_keyframe+empty_moov','-f','mp4','pipe:1']);
+     const offset=media.indexOf('moof')-4;
+     assert.ok(offset>0);
+     streams.set(id,[media.subarray(0,offset),media.subarray(offset)]);
+   }catch(error){if(error.code!=='ENOENT')throw error;}
+ }
+ let activeStream='a';
  const ha=createServer(async(req,res)=>{
    const send=(status,value)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(value));};
    if(req.headers.authorization!=='Bearer '+token)return send(401,{});
@@ -315,7 +326,14 @@ test('PETKIT routes validate both hoppers, the feeding schedule, camera and foun
    if(req.url.startsWith('/api/states/')){
      const item=states.get(req.url.slice('/api/states/'.length));return send(item?200:404,item||{});
    }
-   if(req.url==='/api/camera_proxy/camera.preview'){res.writeHead(200,{'Content-Type':'image/png'});return res.end(png);}
+   const live=/^\/api\/hls\/([ab])\/((?:master_)?playlist\.m3u8|init\.mp4|segment\/4(?:\.0)?\.m4s)$/.exec(req.url);
+   if(live&&streams.has(live[1])){
+     const [init,segment]=streams.get(live[1]);
+     if(live[2]==='master_playlist.m3u8')return res.end('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=100000\nplaylist.m3u8\n');
+     if(live[2]==='playlist.m3u8')return res.end(live[1]==='a'?'#EXTM3U\n#EXTINF:0.5,\n./segment/4.m4s\n':
+       '#EXTM3U\n#EXT-X-PART:DURATION=0.5,URI="./segment/4.0.m4s",INDEPENDENT=YES\n');
+     return res.end(live[2]==='init.mp4'?init:segment);
+   }
    if(!req.url.startsWith('/api/services/'))return send(404,{});
    const chunks=[];for await(const chunk of req)chunks.push(chunk);
    const args=JSON.parse(Buffer.concat(chunks));commands.push([req.url,args]);
@@ -332,19 +350,23 @@ test('PETKIT routes validate both hoppers, the feeding schedule, camera and foun
      case 'add_feeding_schedule_entry':plan.attributes.schedule=[{...args,key:'breakfast',enabled:true}];break;
      case 'edit_feeding_schedule_entry':plan.attributes.schedule=[{...args,enabled:true}];break;
      case 'remove_feeding_schedule_entry':plan.attributes.schedule=[];break;
+     case 'skip_scheduled_feed':Object.assign(plan.attributes.schedule[0],{status:'skipped',native_status:'cancelled'});break;
    }
    return send(200,[]);
  });
- websocket(ha,token,type=>({
+ websocket(ha,token,(type,msg)=>({
    'config_entries/get':[{entry_id:'p',domain:'petkit',state:'loaded'}],
    'config/area_registry/list':[],
    'config/device_registry/list':[['feeder','D4SH'],['fountain','CTW3']].map(([id,model_id])=>({
      id,name:id,model_id,config_entries:['p'],identifiers:[['petkit',id]],
    })),
    'config/entity_registry/list':entities,
+   'camera/stream':msg.entity_id==='camera.preview'&&msg.format==='hls'?{url:`/api/hls/${activeStream}/master_playlist.m3u8`}:undefined,
  })[type]);
  ha.listen(0,'127.0.0.1');await once(ha,'listening');
- const child=spawn(process.execPath,[fileURLToPath(new URL('../server.mjs',import.meta.url))],{env:{...process.env,
+ const clock=Date.parse('2026-11-30T06:15:00+08:00');
+ const child=spawn(process.execPath,['--import',`data:text/javascript,${encodeURIComponent(`const read=Date.now,started=read();Date.now=()=>${clock}+read()-started`)}`,
+   fileURLToPath(new URL('../server.mjs',import.meta.url))],{env:{...process.env,
    PORT:'0',HUB_HOST:'127.0.0.1',NEST_USER:'pet-test',NEST_PASSWORD:password,DATA_DIR:folder},stdio:['ignore','pipe','pipe']});
  t.after(async()=>{
    if(child.exitCode===null){const ended=once(child,'exit');child.kill();await ended;}
@@ -374,9 +396,46 @@ test('PETKIT routes validate both hoppers, the feeding schedule, camera and foun
  const revision=result=>result.data.home.devices.find(d=>d.id===feeder.id).petkit.plan.revision;
  const changed=await action(feeder,{...meal,kind:'edit',revision:revision(added),key:'breakfast',values:[3,1]});
  assert.equal(changed.data.confirmed,true);
+ const timeline=changed.data.home.devices.find(d=>d.id===feeder.id).petkit.timeline;
+ assert.equal(timeline.upcoming.length,5);
+ assert.ok(timeline.past.at<clock);
+ const single=timeline.upcoming.find(row=>row.day!==localDay(clock)&&row.canSkip);
+ const occurrence={key:single.key,at:single.at};
+ const queued=await action(feeder,{action:'skip-meal',...occurrence});
+ assert.equal(queued.status,200);
+ assert.deepEqual(queued.data.home.devices.find(d=>d.id===feeder.id).petkit.timeline.upcoming.filter(row=>row.skip).map(row=>[row.at,row.skip]),[[single.at,'queued']]);
+ assert.equal(commands.some(([url])=>url.endsWith('/skip_scheduled_feed')),false);
+ const withdrawn=await action(feeder,{action:'undo-skip',...occurrence});
+ assert.equal(withdrawn.status,200);
+ assert.equal(withdrawn.data.home.devices.find(d=>d.id===feeder.id).petkit.timeline.upcoming.some(row=>row.skip),false);
+ Object.assign(plan.attributes.schedule[0],{today:true,status:'pending'});
+ ({data:home}=await call('sync',{}));
+ const today=home.devices.find(d=>d.id===feeder.id).petkit.timeline.upcoming[0];
+ assert.equal(today.canSkip,true);
+ assert.equal((await action(feeder,{action:'skip-meal',at:today.at,key:today.key})).status,200);
+ for(let attempt=0;attempt<30;attempt++){
+   const response=await fetch(`${base}/api/home`,{headers:{Authorization:`Bearer ${session}`}});
+   home=await response.json();
+   if(home.devices.find(d=>d.id===feeder.id).petkit.timeline.upcoming[0].nativeStatus==='cancelled')break;
+   await delay(30);
+ }
+ assert.deepEqual(commands.filter(([url])=>url.endsWith('/skip_scheduled_feed')),
+   [['/api/services/petkit/skip_scheduled_feed',{device_id:123456,time:'07:00'}]]);
+ const confirmed=home.devices.find(d=>d.id===feeder.id).petkit.timeline;
+ assert.equal(confirmed.upcoming[0].nativeStatus,'cancelled');
+ assert.equal(confirmed.upcoming[1].nativeStatus,'');
  assert.equal((await action(feeder,{...meal,kind:'remove',revision:revision(changed),key:'breakfast'})).data.confirmed,true);
- const image=await call('petkit-camera',{device:feeder.id});
- assert.equal(image.data.src,'data:image/png;base64,'+png.toString('base64'));
+ if(streams.size){
+   const image=await call('petkit-camera',{device:feeder.id});
+   assert.equal(image.status,200);
+   assert.match(image.data.src,/^data:image\/jpeg;base64,\/9j\//);
+   assert.ok(image.data.captured>0);
+   activeStream='b';
+   const refreshed=await call('petkit-camera',{device:feeder.id});
+   assert.equal(refreshed.status,200);
+   assert.notEqual(refreshed.data.src,image.data.src);
+   assert.ok(refreshed.data.captured>=image.data.captured);
+ }
  assert.equal((await action(feeder,{action:'switch',key:'camera',value:false})).data.confirmed,true);
  assert.equal(camera.state,'off');assert.equal((await call('petkit-camera',{device:feeder.id})).status,409);
  assert.equal((await action(feeder,{action:'switch',key:'indicatorLight',value:false})).data.confirmed,true);
