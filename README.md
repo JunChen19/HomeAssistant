@@ -1,6 +1,6 @@
 # 栖家 NestHub
 
-栖家把 Home Assistant 已接入的家庭设备、状态和告警汇总到一个界面。网页和 Android 客户端共用同一套家庭账号、设备清单和历史。当前源码版本为 **0.1.4**，已发布的 HAOS 应用和 Android 客户端安装版本为 **1.4.4**。
+栖家把 Home Assistant 已接入的家庭设备、状态和告警汇总到一个界面。网页和 Android 客户端共用同一套家庭账号、设备清单和历史。项目版本 **0.1.4** 对应 HAOS 应用和 Android 客户端安装版本 **1.4.5**。
 
 ## 最新页面预览
 
@@ -18,7 +18,7 @@
 | --- | --- | --- |
 | <img src="docs/previews/xiaomi.png" alt="米家设备状态与控制" width="234"> | <img src="docs/previews/neakasa.png" alt="猫砂盆状态和清洁操作" width="234"> | <img src="docs/previews/roborock-vacuum.png" alt="扫地机地图与控制" width="234"> |
 
-[查看石头 Z1 洗衣机预览](docs/previews/roborock-washer.png)
+[查看石头 Z1 洗护记录预览](docs/previews/roborock-washer.png)
 
 [查看小佩事件片段播放页](docs/previews/petkit-player.png)
 
@@ -100,7 +100,7 @@ Android 在 Windows 上使用 JDK 17、Android SDK Platform 35 和 Build Tools 3
 
 | 版本 | 新增与变更 |
 | --- | --- |
-| **项目 0.1.4** | 石头 Z1 增加逐次洗护记录，支持回填 Home Assistant 实体历史并在本地持续归档。 |
+| **项目 0.1.4 / 安装 1.4.5** | 石头 Z1 增加逐次洗护记录，支持回填 Home Assistant 实体历史并在本地持续归档。 |
 | 项目 0.1.3 / 安装 1.4.4 | 小佩相册每条事件片段显示视频缩略图。Android 保存视频到系统相册时显示传输进度。 |
 | 项目 0.1.2 / 安装 1.4.3 | 小佩喂食器显示上一次和未来五次计划，支持取消单次出粮。相机通过实时流刷新画面。影像片段从新到旧排列，可在播放页切换、保存或下载。 |
 | 项目 0.1.1 / 安装 1.4.2 | 设备列表将正常在线状态显示为「在线」。小佩相册兼容子目录和 AVI 事件素材，将已归档片段转为可播放的 MP4。Android 使用系统播放器，事件片段和每日回顾均可直接保存到手机系统相册。 |
