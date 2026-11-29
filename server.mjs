@@ -638,6 +638,7 @@ async function petkitCamera(uid,device){
 
 const mediaPath=/^\/api\/petkit-media\/(\d{1,16})\/(\d{4}-\d{2}-\d{2})\/(clip-\d{10}|thumb-\d{10}|original|review|cover)(\/download)?$/;
 const thumbnailScope=device=>`/api/petkit-media/${device}/thumbnails`;
+const albumDayScope=(device,day)=>`/api/petkit-media/${device}/${day}/album`;
 const mediaSignature=(prefix,path)=>createHmac('sha256',key).update('petkit-media|'+prefix+'|'+path).digest('hex');
 function issueMediaTicket(sessionHash,path){
   const prefix=sessionHash+'.'+(now()+30*60000);
@@ -685,7 +686,8 @@ const server=http.createServer(async(req,res)=>{
   const thumbnail=media&&petkitThumbnail.test(media[3]);
   if(thumbnail&&media[4])fail(404,'未找到文件。');
   const mediaBase=thumbnail?thumbnailScope(Number(media[1])):media?path.replace(/\/download$/,''):'';
-  const sessionHash=token?digest(token):media?ticketSession(url.searchParams.get('ticket'),mediaBase):'';
+  const mediaTicket=media?url.searchParams.get('ticket'):null;
+  const sessionHash=token?digest(token):media?(ticketSession(mediaTicket,mediaBase)||ticketSession(mediaTicket,albumDayScope(Number(media[1]),media[2]))):'';
   const session=one('SELECT uid FROM sessions WHERE token=? AND until>?',sessionHash,now());
   if(!session)fail(401,'请重新登录家庭账号。');const uid=session.uid;
   if(media&&!post){
@@ -723,6 +725,10 @@ const server=http.createServer(async(req,res)=>{
   if(post&&path==='/api/petkit-camera')return send(200,await petkitCamera(uid,p.device));
   if(post&&path==='/api/petkit-album'){
     const entry=petkitDevice(uid,p.device,'feeder');
+    if(p.calendar===true){
+      const result=album.overview(entry,{calendar:true,day:p.day});
+      return send(200,{...result,mediaTicket:issueMediaTicket(sessionHash,albumDayScope(entry.device,result.selected.day))});
+    }
     return send(200,{...album.overview(entry),thumbnailTicket:issueMediaTicket(sessionHash,thumbnailScope(entry.device))});
   }
   if(post&&path==='/api/petkit-ticket'){

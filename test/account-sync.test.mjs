@@ -393,6 +393,13 @@ test('PETKIT routes validate both hoppers, the feeding schedule, camera and foun
  assert.equal((await fetch(`${thumbPath}/thumb-1795822800`)).status,401);
  assert.equal((await fetch(`${thumbPath}/clip-1795822800?ticket=${albumTicket}`)).status,401);
  assert.equal((await fetch(`${base}/api/petkit-media/${fountain.id}/${album.today}/thumb-1795822800?ticket=${albumTicket}`)).status,401);
+ const {data:calendar}=await call('petkit-album',{device:feeder.id,calendar:true,day:'2026-11-29'});
+ assert.deepEqual(calendar.days,[calendar.today]);
+ assert.deepEqual(calendar.selected,{day:calendar.today,review:null,cover:false,clips:[]});
+ const dayTicket=encodeURIComponent(calendar.mediaTicket);
+ assert.equal((await fetch(`${thumbPath}/thumb-1795822800?ticket=${dayTicket}`)).status,404);
+ assert.equal((await fetch(`${thumbPath}/clip-1795822800?ticket=${dayTicket}`)).status,404);
+ assert.equal((await fetch(`${base}/api/petkit-media/${feeder.id}/2026-11-29/clip-1795822800?ticket=${dayTicket}`)).status,401);
  const feed={action:'feed',hopper:2,amount:3,nonce:'4a7da646-45fc-4ab6-9742-c544e81045f5'};
  assert.equal((await action(fountain,feed)).status,404);
  assert.equal((await action(feeder,feed)).data.recorded,true);

@@ -10,6 +10,13 @@
 .pet-box .pet-album-heading{flex-wrap:nowrap;align-items:flex-start}
 .pet-album-heading>div{min-width:0}
 .pet-album-heading button{flex:none}
+.pet-date-heading{margin:12px 0 5px}
+.pet-date-heading h2{margin:0}
+.pet-date-heading button{padding-block:5px}
+.pet-date-picker{display:grid;grid-template-columns:1.15fr 1fr 1fr;gap:8px}
+.pet-date-picker>div{min-width:0}
+.pet-date-picker label{margin:0 0 4px}
+.pet-date-picker select{min-height:44px;padding-inline:8px;font-variant-numeric:tabular-nums}
 .pet-box{min-width:0;padding:13px;background:#fff;border:1px solid #d9e6dd;border-radius:15px;margin:0}
 .pet-box h2{font-size:17px;margin:0 0 7px}
 .pet-box p:last-child{margin-bottom:0}

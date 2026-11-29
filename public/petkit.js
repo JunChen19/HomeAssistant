@@ -140,13 +140,23 @@ function petFountain(d){
   ${settings?`<details class="pet-box" data-pet-panel="settings"><summary>设备设置</summary>${settings}</details>`:''}`;
 }
 
+function petDatePicker(){
+ const [year,month,day]=petDate.split('-');
+ const days=petAlbum.days.filter(date=>date.startsWith(`${year}-${month}-`));
+ const years=[...new Set(petAlbum.days.map(date=>date.slice(0,4)))];
+ const months=[...new Set(petAlbum.days.filter(date=>date.startsWith(year+'-')).map(date=>date.slice(5,7)))];
+ const fields=[['year','年',years,year],['month','月',months,month],['day','日',days.map(date=>date.slice(8,10)),day]];
+ return `<div class="row between pet-date-heading"><h2>回顾日期</h2>${petButton('album-today','今天',{disabled:petDate===petAlbum.today})}</div>
+ <div class="pet-date-picker">${fields.map(([id,label,values,selected])=>`<div><label for="pet-date-${id}">${label}</label>
+ <select id="pet-date-${id}" data-pet-date="${id}">${values.map(value=>`<option value="${esc(value)}"${value===selected?' selected':''}>${Number(value)}${label}</option>`).join('')}</select></div>`).join('')}</div>`;
+}
 function petAlbumView(d){
- const selected=petAlbum?.days.find(day=>day.day===petDate);
- const status=petAlbumError||(!petAlbum?'正在读取相册…':petAlbum.state==='error'?'部分素材同步或合成失败，服务器会自动重试。':'');
+ const selected=petAlbum?.selected?.day===petDate?petAlbum.selected:null;
+ const status=petAlbumError||(!petAlbum?'正在读取相册…':!selected?'正在读取所选日期…':petAlbum.state==='error'?'部分新素材同步或合成失败，已归档的视频仍可播放。':'');
  const empty=selected?.day===petAlbum?.today?'今日素材收集中，回顾将在次日生成。':'当天暂无可以播放的回顾。';
  return `<section class="pet-box"><div class="row between pet-album-heading"><div><h1>影像相册</h1><p class="sub">${esc(d.name)} · 按上海日期归档</p></div>${petButton('reload-album','刷新')}</div>
   ${status?`<p class="sub" role="status">${esc(status)}</p>`:''}
-  ${petAlbum?`<label for="pet-date">回顾日期</label><select id="pet-date">${petAlbum.days.map(day=>`<option value="${day.day}"${day.day===petDate?' selected':''}>${day.day}${day.review?' · 已归档':day.day===petAlbum.today?' · 今日':''}</option>`).join('')}</select>`:''}</section>
+  ${petAlbum?petDatePicker():''}</section>
   ${selected?`<section class="pet-box pet-player">${selected.cover?'<img data-pet-cover alt="每日回顾封面" hidden>':''}
    <h2>${esc(selected.day)} · 每日回顾</h2>${selected.review?`<p class="sub">已归档 · ${selected.review==='original'?'小佩原版':'栖家合成'}</p><div class="actions">${petMediaButton('preview','预览视频',selected.review,true)}</div>`:
      `<p class="sub">${esc(petAlbum.state==='waiting'&&!selected.clips.length?'等待视频素材。请在 Home Assistant 的 Petkit 媒体设置中开启视频下载，并确认当前账号支持视频回放。':empty)}</p>`}</section>
@@ -154,7 +164,7 @@ function petAlbumView(d){
    const src=petThumbnailUrl(d,selected.day,clip.name);
    return `<div class="line pet-clip-row"><div class="pet-clip-thumb">${src?`<img src="${esc(src)}" alt="" loading="lazy" decoding="async" data-pet-thumb>`:''}</div><span>${esc(clip.label)}</span>${petMediaButton('preview','播放',clip.name)}</div>`;
   }).join('')}</details>`:''}`:''}
-  <details class="pet-box" data-pet-panel="album-settings"><summary>自动归档</summary><p class="sub">每日回顾保留 90 天，事件片段保留 30 天。相册仅供已登录的家庭账号访问。</p>${petAlbum?.scanned?`<p class="sub">最近处理 ${when(petAlbum.scanned)}</p>`:''}</details>`;
+  <details class="pet-box" data-pet-panel="album-settings"><summary>自动归档</summary><p class="sub">事件片段和每日回顾保存在家庭服务器。已归档视频可随时回看，并会占用本地存储空间。</p>${petAlbum?.scanned?`<p class="sub">最近处理 ${when(petAlbum.scanned)}</p>`:''}</details>`;
 }
 function petClipList(selected){
  return [...selected.clips].sort((a,b)=>b.stamp-a.stamp).map(clip=>({name:clip.name,
@@ -164,21 +174,32 @@ function petPlayerView(){
  const {items,index,url,error,day}=petVideo;
  const item=items[index],multiple=items.length>1;
  return `<section class="pet-box pet-player"><div class="row between"><div><h1>${esc(item.label)}</h1><p class="sub">${esc(day)}${multiple?` · ${index+1} / ${items.length}`:''}</p></div></div>
- <div class="pet-video-stage">${url?`<video src="${esc(url)}" controls preload="metadata" playsinline aria-label="${esc(item.label)}"></video>`:''}
+ <div class="pet-video-stage">${url?`<video src="${esc(url)}"${petVideo.poster?` poster="${esc(petVideo.poster)}"`:''} controls preload="metadata" playsinline aria-label="${esc(item.label)}"></video>`:''}
  <p class="sub" role="status" data-pet-video-error${url?' hidden':''}>${esc(error||'正在加载视频…')}</p></div>
  ${multiple?`<div class="pet-pair pet-actions">${petButton('previous-clip','较新片段',{disabled:index===0})}${petButton('next-clip','较旧片段',{disabled:index===items.length-1})}</div><p class="sub pet-swipe-hint">左右滑动切换片段</p>`:''}
  <div class="actions">${petMediaButton('download',native?'保存到相册':'下载 MP4',item.name,true)}</div></section>`;
 }
 function petMediaButton(action,label,name,primary=false){return petButton(action,label,{primary,attrs:`data-name="${name}"`});}
 function assetPath(d,day,name){return `petkit-media/${d.id}/${day}/${name}`;}
+function petDayTicket(day){
+ const ticket=petAlbum?.selected?.day===day?petAlbum.mediaTicket:'';
+ return Number(ticket?.split('.')[1])>Date.now()+10000?ticket:'';
+}
 function petThumbnailUrl(d,day,name){
  if(!/^clip-\d{10}$/.test(name))return '';
  const path='api/'+assetPath(d,day,'thumb-'+name.slice(5));
- return native?path:petAlbum?.thumbnailTicket?`${path}?ticket=${encodeURIComponent(petAlbum.thumbnailTicket)}`:'';
+ const ticket=petDayTicket(day)||petAlbum?.thumbnailTicket;
+ return native?path:ticket?`${path}?ticket=${encodeURIComponent(ticket)}`:'';
+}
+function petReadyMediaUrl(path,day){
+ if(native)return `api/${path}`;
+ const ticket=petDayTicket(day);
+ return ticket?`api/${path}?ticket=${encodeURIComponent(ticket)}`:'';
 }
 async function petMediaUrl(d,day,name,download){
  const path=assetPath(d,day,name)+(download?'/download':'');
- if(native)return `api/${path}`;
+ const ready=petReadyMediaUrl(path,day);
+ if(ready)return ready;
  const {ticket}=await api('petkit-ticket',{device:d.id,day,name});
  return `api/${path}?ticket=${encodeURIComponent(ticket)}`;
 }
@@ -192,21 +213,27 @@ async function showPetCover(d){
 }
 async function selectPetClip(d,index){
  if(!petVideo?.items[index]||index===petVideo.index&&petVideo.url)return;
- const state={...petVideo,index,url:'',error:''},item=state.items[index];
- petVideo=state;draw();
- try{state.url=await petMediaUrl(d,state.day,item.name,false);}
- catch(error){state.error=error.message;}
+ const state={...petVideo,index,error:''},item=state.items[index];
+ state.url=petReadyMediaUrl(assetPath(d,state.day,item.name),state.day);
+ state.poster=petThumbnailUrl(d,state.day,item.name);
+ petVideo=state;
+ if(!state.url){
+  draw();
+  try{state.url=await petMediaUrl(d,state.day,item.name,false);}
+  catch(error){state.error=error.message;}
+ }
  if(petVideo!==state||petPage!=='player'||detail!==d.id||!session)return;
  draw();app.querySelector('.pet-video-stage video')?.play().catch(()=>{});
 }
 function petOpenPlayer(d,name){
- const selected=petAlbum?.days.find(day=>day.day===petDate);
- if(!selected)return;
+ const selected=petAlbum?.selected;
+ if(selected?.day!==petDate)return;
  const items=name.startsWith('clip-')?petClipList(selected):name===selected.review?[{name,label:'每日回顾'}]:[];
  const index=items.findIndex(item=>item.name===name);
  if(index<0)return;
  if(native?.playPetkitPlaylist){
-  native.playPetkitPlaylist(JSON.stringify(items.map(item=>({...item,path:assetPath(d,petDate,item.name)}))),index);
+  const ticket=petDayTicket(petDate);
+  native.playPetkitPlaylist(JSON.stringify(items.map(item=>({...item,path:assetPath(d,petDate,item.name),ticket}))),index);
   return;
  }
  if(native?.playPetkitMedia){native.playPetkitMedia(assetPath(d,petDate,name));return;}
@@ -214,20 +241,30 @@ function petOpenPlayer(d,name){
  return selectPetClip(d,index);
 }
 function closePetPlayer(){petVideo=null;petPage='album';draw();}
-async function refreshPetAlbum(d,reset=false){
+function drawPetAlbum(){
+ const focused=document.activeElement?.matches('[data-pet-date]')?document.activeElement.id:'';
+ draw();
+ if(focused)document.getElementById(focused)?.focus({preventScroll:true});
+}
+async function refreshPetAlbum(d,day=petDate){
  const request={session,device:d.id};petAlbumRequest=request;
  const current=()=>petAlbumRequest===request&&request.session===session&&detail===request.device&&petPage==='album';
+ if(day!==petDate){petDate=day;petAlbumError='';drawPetAlbum();}
  try{
-  const result=await api('petkit-album',{device:d.id});
+  const result=await api('petkit-album',{device:d.id,calendar:true,day});
   if(!current())return;
+  if(!result.selected){
+   const available=result.days.filter(row=>row.day===result.today||row.review||row.clips.length);
+   result.selected=available.find(row=>row.day===day)||available.find(row=>row.review||row.clips.length)||available[0];
+   result.days=available.map(row=>row.day);
+  }
   petAlbum=result;petAlbumError='';
-  if(reset||!petAlbum.days.some(day=>day.day===petDate))
-   petDate=(petAlbum.days.find(day=>day.review||day.clips.length)||petAlbum.days[0])?.day||'';
+  petDate=result.selected?.day||result.today;
  }catch(error){
   if(!current())return;
   petAlbumError=error.message;
  }
- draw();
+ drawPetAlbum();
 }
 
 async function petSend(path,payload){
@@ -281,10 +318,11 @@ async function petHandleClick(button){
   const same=detail===d.id&&petPage==='album';
   if(same)return;
   resetPetkitDetail();detail=d.id;petPage='album';draw();window.scrollTo(0,0);
-  return refreshPetAlbum(d,true);
+  return refreshPetAlbum(d);
  }
  if(action==='device'){resetPetkitDetail();draw();return;}
  if(action==='reload-album'){petVideo=null;return refreshPetAlbum(current);}
+ if(action==='album-today')return refreshPetAlbum(current,petAlbum.today);
  if(action==='feed'||action==='cancel-feed'){petFeed=action==='feed';petFeedRequest=null;draw();return;}
  if(action==='add-meal'||action==='edit-meal'||action==='cancel-meal'){
   petMeal=action==='cancel-meal'?null:{row:current.petkit.plan.schedule[Number(button.dataset.index)],revision:current.petkit.plan.revision};draw();return;
@@ -364,7 +402,12 @@ function petContentReady(current){
    image.addEventListener('error',()=>{image.hidden=true;},{once:true});
    if(image.complete&&!image.naturalWidth)image.hidden=true;
   }
-  app.querySelector('#pet-date')?.addEventListener('change',event=>{petDate=event.target.value;petVideo=null;draw();});
+  for(const field of app.querySelectorAll('[data-pet-date]'))field.addEventListener('change',()=>{
+   const [year,month]=petDate.split('-'),value=field.value;
+   const prefix={year:value+'-',month:`${year}-${value}-`,day:`${year}-${month}-${value}`}[field.dataset.petDate];
+   const date=petAlbum.days.find(date=>date.startsWith(prefix));
+   if(date&&date!==petDate)void refreshPetAlbum(current,date);
+  });
   return;
  }
  if(petPage!=='player')return;

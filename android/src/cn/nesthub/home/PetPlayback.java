@@ -25,6 +25,7 @@ import org.json.JSONObject;
 
 final class PetPlayback {
     private static final Pattern PATH=Pattern.compile("petkit-media/(\\d{1,16})/(\\d{4}-\\d{2}-\\d{2})/(clip-\\d{10}|original|review)");
+    private static final Pattern TICKET=Pattern.compile("[a-f0-9]{64}\\.(\\d{13})\\.[a-f0-9]{64}");
     private static final String FAILED="暂时无法播放，可切换片段或返回相册重试。";
     private final Activity activity;
     private final Executor worker;
@@ -32,11 +33,12 @@ final class PetPlayback {
     private AlertDialog player;
 
     private static final class Clip {
-        final String path,label,device,day,name;
-        Clip(String path,String label){
+        final String path,label,device,day,name,ticket;
+        Clip(String path,String label,String ticket){
             Matcher asset=PATH.matcher(path);
             if(!asset.matches())throw new IllegalArgumentException();
             this.path=path;
+            this.ticket=ticket;
             device=asset.group(1);day=asset.group(2);name=asset.group(3);
             this.label=label.isEmpty()?(name.startsWith("clip-")?"事件片段":"每日回顾"):label;
         }
@@ -48,7 +50,7 @@ final class PetPlayback {
 
     void play(String path){
         if(path==null)return;
-        try{open(Collections.singletonList(new Clip(path,"")),0);}catch(IllegalArgumentException ignored){}
+        try{open(Collections.singletonList(new Clip(path,"","")),0);}catch(IllegalArgumentException ignored){}
     }
 
     void playlist(String raw,int index){
@@ -61,7 +63,7 @@ final class PetPlayback {
                 JSONObject input=inputs.getJSONObject(i);
                 String label=input.optString("label");
                 if(label.length()>80)return;
-                clips.add(new Clip(input.getString("path"),label));
+                clips.add(new Clip(input.getString("path"),label,input.optString("ticket")));
             }
             Clip first=clips.get(0);
             for(Clip clip:clips)if(!first.device.equals(clip.device)||!first.day.equals(clip.day))return;
@@ -146,10 +148,14 @@ final class PetPlayback {
         worker.execute(()->{
             try{
                 String server=Net.address(auth.getString("server")),token=auth.getString("token");
-                JSONObject payload=new JSONObject().put("device",Long.parseLong(clip.device)).put("day",clip.day).put("name",clip.name);
-                Net.Reply reply=Net.call(server,token,"petkit-ticket","POST",payload);
-                if(reply.status!=200)throw new IllegalStateException();
-                String ticket=new JSONObject(reply.text).getString("ticket");
+                String ticket=clip.ticket;
+                Matcher prefetched=TICKET.matcher(ticket);
+                if(!prefetched.matches()||Long.parseLong(prefetched.group(1))<=System.currentTimeMillis()+10000){
+                    JSONObject payload=new JSONObject().put("device",Long.parseLong(clip.device)).put("day",clip.day).put("name",clip.name);
+                    Net.Reply reply=Net.call(server,token,"petkit-ticket","POST",payload);
+                    if(reply.status!=200)throw new IllegalStateException();
+                    ticket=new JSONObject(reply.text).getString("ticket");
+                }
                 Uri source=Uri.parse(server+"/api/"+clip.path).buildUpon().appendQueryParameter("ticket",ticket).build();
                 activity.runOnUiThread(()->{
                     if(dialog.isShowing()&&selected.getAsBoolean()&&token.equals(Local.auth(activity).optString("token")))

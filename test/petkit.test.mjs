@@ -119,6 +119,7 @@ test('Petkit archive normalizes old and new clips, handles Shanghai midnight and
     assert.deepEqual(result.days[1].clips.map(clip=>clip.stamp),[aviStamp,Date.parse('2026-11-29T14:00:00Z'),oldStamp]);
     assert.equal(result.days[1].clips[0].eventType,'eat');
     const thumbName='thumb-'+aviStamp/1000;
+    assert.ok(db.prepare('SELECT 1 FROM petkit_media WHERE device=? AND day=? AND name=?').get(entry.device,'2026-11-29',thumbName));
     const [thumbnail,simultaneous]=await Promise.all([album.thumbnail(entry,'2026-11-29',thumbName),album.thumbnail(entry,'2026-11-29',thumbName)]);
     assert.deepEqual(thumbnail,simultaneous);
     const jpeg=await readFile(thumbnail.filename);
@@ -151,11 +152,17 @@ test('Petkit archive normalizes old and new clips, handles Shanghai midnight and
     await utimes(importPath,new Date('2026-11-29T13:00:00Z'),new Date('2026-11-29T13:00:00Z'));
     await album.refresh();
     assert.equal(album.overview(entry).days[1].review,'original');
-    clock=Date.parse('2026-12-30T01:00:00Z');
-    await album.refresh();
-    assert.equal(album.overview(entry).days.find(day=>day.day==='2026-11-29').clips.length,0);
-    assert.ok(await album.asset(entry,'2026-11-29','original'));
+    await rm(src,{recursive:true});
     clock=Date.parse('2027-03-01T01:00:00Z');
     await album.refresh();
-    assert.equal(await album.asset(entry,'2026-11-29','original'),null);
+    const calendar=album.overview(entry,{calendar:true});
+    assert.deepEqual(calendar.days,['2027-03-01','2026-11-30','2026-11-29']);
+    assert.equal(calendar.selected.day,'2026-11-30');
+    assert.equal(album.overview(entry,{calendar:true,day:'2026-12-30'}).selected.day,'2026-11-30');
+    assert.deepEqual(album.overview(entry,{calendar:true,day:calendar.today}).selected,
+      {day:calendar.today,review:null,cover:false,clips:[]});
+    assert.equal(album.overview(entry,{calendar:true,day:'2026-11-29'}).selected.clips.length,3);
+    assert.ok(await album.asset(entry,'2026-11-29','original'));
+    assert.ok(await album.asset(entry,'2026-11-29',oldClip));
+    assert.deepEqual(await album.thumbnail(entry,'2026-11-29',thumbName),thumbnail);
   });

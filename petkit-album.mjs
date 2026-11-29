@@ -7,7 +7,7 @@ import {promisify} from 'node:util';
 import {dayMs,localDay,validDay} from './petkit.mjs';
 
 const ffmpeg=promisify(execFile);
-const clipDays=30,reviewDays=90;
+const recentDays=30;
 const keys=/^(?:clip-\d{10}|original|review|cover)$/;
 const dayName=/^\d{8}$/;
 const eventTypes=['feed','eat','pet'];
@@ -34,6 +34,7 @@ export function createPetkitAlbum(db,{root,source,deviceRows,command='ffmpeg',cl
   const thumbnails=new Map();
   const rows=(device,day)=>db.prepare('SELECT day,name,stamp,version FROM petkit_media WHERE device=? AND day=? ORDER BY stamp,name').all(device,day);
   const file=(entry,name)=>join(dayPath(root,entry),name+'.'+extension(name));
+  const indexedVersion=db.prepare('SELECT version FROM petkit_media WHERE device=? AND day=? AND name=?');
   if(!db.prepare('PRAGMA table_info(petkit_media)').all().some(column=>column.name==='event_type'))
     db.exec("ALTER TABLE petkit_media ADD COLUMN event_type TEXT NOT NULL DEFAULT ''");
   const upsert=db.prepare(`INSERT INTO petkit_media VALUES(?,?,?,?,?,?)
@@ -43,7 +44,7 @@ export function createPetkitAlbum(db,{root,source,deviceRows,command='ffmpeg',cl
   async function archiveVideo(input,entry,name,stamp,observed,eventType=''){
     const existing=await info(input);
     if(!existing?.isFile()||existing.size<32||observed-existing.mtimeMs<15000)return false;
-    const saved=db.prepare('SELECT version FROM petkit_media WHERE device=? AND day=? AND name=?').get(entry.device,entry.day,name);
+    const saved=indexedVersion.get(entry.device,entry.day,name);
     const dest=file(entry,name);
     const version=playbackVersion+(input===dest?saved.version:`${existing.size}:${existing.mtimeMs}`);
     if(saved?.version===version&&(await info(dest))?.isFile()){
@@ -60,6 +61,7 @@ export function createPetkitAlbum(db,{root,source,deviceRows,command='ffmpeg',cl
       if(!after?.isFile()||after.size!==existing.size||after.mtimeMs!==existing.mtimeMs)return false;
       await rename(temp,dest);
       upsert.run(entry.device,entry.day,name,stamp,version,eventType);
+      if(name.startsWith('clip-'))await thumbnail(entry,entry.day,'thumb-'+name.slice(5)).catch(()=>null);
       return true;
     }finally{await rm(temp,{force:true});}
   }
@@ -98,22 +100,18 @@ export function createPetkitAlbum(db,{root,source,deviceRows,command='ffmpeg',cl
     }
   }
 
-  async function expire(entry,clipFrom,reviewFrom){
-    const expired=db.prepare(`SELECT day,name FROM petkit_media WHERE device=? AND (day<? OR (day<? AND name LIKE 'clip-%'))`)
-      .all(entry.device,reviewFrom,clipFrom);
-    for(const {day,name} of expired){
-      if(!keys.test(name)||!validDay(day))continue;
-      await rm(file({...entry,day},name),{force:true});
-      if(name.startsWith('clip-'))await rm(file({...entry,day},'thumb-'+name.slice(5)),{force:true});
-      db.prepare('DELETE FROM petkit_media WHERE device=? AND day=? AND name=?').run(entry.device,day,name);
-    }
+  async function warmThumbnails(entry){
+    const pending=db.prepare(`SELECT c.day, 'thumb-'||substr(c.name,6) AS name FROM petkit_media c
+      LEFT JOIN petkit_media t ON t.device=c.device AND t.day=c.day AND t.name='thumb-'||substr(c.name,6) AND t.version=c.version
+      WHERE c.device=? AND c.name LIKE 'clip-%' AND c.version LIKE ? AND t.name IS NULL
+      ORDER BY c.day DESC,c.stamp DESC LIMIT 24`).all(entry.device,playbackVersion+'%');
+    for(const {day,name} of pending)await thumbnail(entry,day,name).catch(()=>null);
   }
 
   async function scan(entry,now){
-    const today=localDay(now),clipFrom=localDay(now-(clipDays-1)*dayMs),reviewFrom=localDay(now-(reviewDays-1)*dayMs);
+    const today=localDay(now),recentFrom=localDay(now-(recentDays-1)*dayMs);
     let status='waiting';
     try{
-      await expire(entry,clipFrom,reviewFrom);
       const archive=(input,day,name,stamp,eventType)=>archiveVideo(input,{...entry,day},name,stamp,now,eventType).catch(()=>{
         status='error';return false;
       });
@@ -125,10 +123,10 @@ export function createPetkitAlbum(db,{root,source,deviceRows,command='ffmpeg',cl
         if((await info(petkitRoot))?.isDirectory())inputRoots.push(petkitRoot);
         for(const inputRoot of inputRoots){
           const input=join(inputRoot,entry.mediaId);
-          const days=(await info(input))?.isDirectory()?(await names(input,'dir')).filter(day=>dayName.test(day)).sort().slice(-35):[];
+          const days=(await info(input))?.isDirectory()?(await names(input,'dir')).filter(day=>dayName.test(day)).sort().slice(-35).reverse():[];
           for(const folder of days){
             const date=folder.replace(/^(\d{4})(\d{2})(\d{2})$/,'$1-$2-$3');
-            if(!validDay(date)||date<localDay(now-clipDays*dayMs)||date>localDay(now+dayMs))continue;
+            if(!validDay(date)||date<localDay(now-recentDays*dayMs)||date>localDay(now+dayMs))continue;
             for(const eventType of [...eventTypes,'']){
               const eventFolder=join(input,folder,eventType);
               const path=join(eventFolder,'video');
@@ -137,7 +135,7 @@ export function createPetkitAlbum(db,{root,source,deviceRows,command='ffmpeg',cl
                 const match=pattern.exec(name);
                 if(!match||collected.has(match[1]))continue;
                 const stamp=Number(match[1])*1000,day=localDay(stamp);
-                if(day<clipFrom||day>today)continue;
+                if(day<recentFrom||day>today)continue;
                 if(await archive(join(path,name),day,'clip-'+match[1],stamp,eventType))collected.add(match[1]);
               }
             }
@@ -148,7 +146,7 @@ export function createPetkitAlbum(db,{root,source,deviceRows,command='ffmpeg',cl
         if((await info(originalsRoot))?.isDirectory()&&(await info(originals))?.isDirectory()){
           for(const name of await names(originals,'file')){
             const day=name.slice(0,-4);
-            if(name.endsWith('.mp4')&&validDay(day)&&day>=reviewFrom&&day<=today)
+            if(name.endsWith('.mp4')&&validDay(day)&&day<=today)
               await archive(join(originals,name),day,'original',0);
           }
         }
@@ -158,8 +156,9 @@ export function createPetkitAlbum(db,{root,source,deviceRows,command='ffmpeg',cl
       for(const {day,name,stamp} of oldVideos){
         if(validDay(day)&&keys.test(name))await archive(file({...entry,day},name),day,name,stamp);
       }
+      await warmThumbnails(entry);
       const dates=db.prepare(`SELECT DISTINCT day FROM petkit_media WHERE device=? AND
-        ((day>=? AND day<? AND name LIKE 'clip-%') OR name='original') ORDER BY day DESC`).all(entry.device,clipFrom,today);
+        ((day>=? AND day<? AND name LIKE 'clip-%') OR name='original') ORDER BY day DESC`).all(entry.device,recentFrom,today);
       for(const {day} of dates){
         try{await renderDay({...entry,day});}catch{status='error';}
       }
@@ -179,24 +178,24 @@ export function createPetkitAlbum(db,{root,source,deviceRows,command='ffmpeg',cl
     return active;
   }
 
-  function overview(entry){
-    const today=localDay(clock()),from=localDay(clock()-(reviewDays-1)*dayMs);
-    const {started=today,scanned=0,state='waiting'}=db.prepare('SELECT * FROM petkit_media_status WHERE device=?').get(entry.device)||{};
-    const assets=db.prepare('SELECT day,name,stamp,event_type AS eventType FROM petkit_media WHERE device=? AND day>=? ORDER BY day DESC,stamp DESC,name').all(entry.device,from);
-    const days=new Map([[today,[]]]);
-    for(const item of assets){
-      if(!days.has(item.day))days.set(item.day,[]);
-      days.get(item.day).push(item);
-    }
-    const previous=day=>new Date(Date.parse(day)-dayMs).toISOString().slice(0,10);
-    for(let day=previous(today);day>=started&&day>=from;day=previous(day)){
-      if(!days.has(day))days.set(day,[]);
-    }
-    return {today,scanned,state,days:[...days].sort(([a],[b])=>b.localeCompare(a)).map(([day,items])=>{
+  function overview(entry,{calendar=false,day:requested}={}){
+    const today=localDay(clock());
+    const {scanned=0,state='waiting'}=db.prepare('SELECT scanned,state FROM petkit_media_status WHERE device=?').get(entry.device)||{};
+    const recorded=db.prepare(`SELECT DISTINCT day FROM petkit_media WHERE device=? AND day<=?
+      AND (name LIKE 'clip-%' OR name IN ('review','original')) ORDER BY day DESC`).all(entry.device,today)
+      .map(row=>row.day).filter(validDay);
+    const days=recorded[0]===today?recorded:[today,...recorded];
+    const details=db.prepare(`SELECT name,stamp,event_type AS eventType FROM petkit_media WHERE device=? AND day=?
+      AND name NOT LIKE 'thumb-%' ORDER BY stamp DESC,name`);
+    const dayDetails=day=>{
+      const items=details.all(entry.device,day);
       const has=name=>items.some(item=>item.name===name);
       const review=has('original')?'original':has('review')?'review':null;
-      return {day,review,cover:has('cover'),clips:items.filter(item=>item.name.startsWith('clip-')).map(({name,stamp,eventType})=>({name,stamp,eventType}))};
-    })};
+      return {day,review,cover:has('cover'),clips:items.filter(item=>item.name.startsWith('clip-'))};
+    };
+    if(!calendar)return {today,scanned,state,days:days.map(dayDetails)};
+    const selected=days.includes(requested)?requested:recorded[0]||today;
+    return {today,scanned,state,days,selected:dayDetails(selected)};
   }
 
   async function asset(entry,day,name){
@@ -208,13 +207,22 @@ export function createPetkitAlbum(db,{root,source,deviceRows,command='ffmpeg',cl
 
   async function thumbnail(entry,day,name){
     if(!petkitThumbnail.test(name))return null;
-    const clip=await asset(entry,day,'clip-'+name.slice(6));
+    const clipName='clip-'+name.slice(6),clip=await asset(entry,day,clipName);
     if(!clip)return null;
+    const indexed=indexedVersion.get(entry.device,day,clipName);
+    if(!indexed)return null;
     const filename=file({...entry,day},name);
     const original=await info(clip.filename);
     if(!original?.isFile())return null;
     const cached=await info(filename);
-    if(cached?.isFile()&&cached.size>0&&cached.mtimeMs>=original.mtimeMs)return {filename,size:cached.size,day,name};
+    const ready=size=>{
+      upsert.run(entry.device,day,name,0,indexed.version,'');
+      return {filename,size,day,name};
+    };
+    if(cached?.isFile()&&cached.size>0&&cached.mtimeMs>=original.mtimeMs){
+      if(indexedVersion.get(entry.device,day,name)?.version!==indexed.version)return ready(cached.size);
+      return {filename,size:cached.size,day,name};
+    }
     if(thumbnails.has(filename))return thumbnails.get(filename);
     const pending=thumbnailQueue.then(async()=>{
       const temporary=filename+'.'+randomUUID()+'.part.jpg';
@@ -229,7 +237,7 @@ export function createPetkitAlbum(db,{root,source,deviceRows,command='ffmpeg',cl
           const video=await info(clip.filename);
           if(!video?.isFile()||video.mtimeMs!==original.mtimeMs||video.size!==original.size)return null;
           await rename(temporary,filename);
-          return {filename,size:jpeg.size,day,name};
+          return ready(jpeg.size);
         }
         return null;
       }finally{await rm(temporary,{force:true});}
