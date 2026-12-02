@@ -22,17 +22,17 @@ $keys=Join-Path $env:LOCALAPPDATA 'NestHubSigning'
 foreach($folder in @($out,"$out\gen","$out\classes","$out\dex",$release,$keys)){[IO.Directory]::CreateDirectory($folder)|Out-Null}
 function Checked([string]$exe,[array]$arguments){& $exe @arguments; if($LASTEXITCODE -ne 0){throw "Failed: $exe ($LASTEXITCODE)"}}
 $androidJar=Join-Path $Platform 'android.jar'
+# Use jar to preserve the forward-slash paths required by Android AssetManager.
+Copy-Item -LiteralPath "$project\public" -Destination "$out\assets" -Recurse
+& "$PSScriptRoot\prepare-offline-voice.ps1" -OutputDirectory $out
 Checked "$BuildTools\aapt2.exe" @('compile','--dir',"$PSScriptRoot\res",'-o',"$out\res.zip")
 Checked "$BuildTools\aapt2.exe" @('link','-o',"$out\base.apk",'-I',$androidJar,'--manifest',"$PSScriptRoot\AndroidManifest.xml",'--java',"$out\gen","$out\res.zip")
 $sources=@(Get-ChildItem "$PSScriptRoot\src","$out\gen" -Recurse -Filter '*.java'|ForEach-Object FullName)
 Checked "$Jdk\bin\javac.exe" (@('-encoding','UTF-8','-source','8','-target','8','-classpath',$androidJar,'-d',"$out\classes")+$sources)
 Checked "$Jdk\bin\jar.exe" @('cf',"$out\classes.jar",'-C',"$out\classes",'.')
 Checked "$Jdk\bin\java.exe" @('-cp',"$BuildTools\lib\d8.jar",'com.android.tools.r8.D8','--min-api','26','--lib',$androidJar,'--output',"$out\dex","$out\classes.jar")
-# The Windows aapt2 asset packer writes backslashes in nested entry names.
-# Use jar so Android AssetManager can resolve the forward-slash paths.
-Copy-Item -LiteralPath "$project\public" -Destination "$out\assets" -Recurse
-Checked "$Jdk\bin\jar.exe" @('uf',"$out\base.apk",'-C',"$out\dex",'classes.dex','-C',$out,'assets')
-Checked "$BuildTools\zipalign.exe" @('-f','4',"$out\base.apk","$out\aligned.apk")
+Checked "$Jdk\bin\jar.exe" @('uf',"$out\base.apk",'-C',"$out\dex",'classes.dex','-C',$out,'assets','-C',$out,'lib')
+Checked "$BuildTools\zipalign.exe" @('-P','16','-f','4',"$out\base.apk","$out\aligned.apk")
 $keystore=Join-Path $keys 'nesthub.p12'
 $vault=Join-Path $keys 'password.dpapi'
 if(!(Test-Path -LiteralPath $vault)){
@@ -52,11 +52,12 @@ try {
  $signed=Join-Path $out "NestHub-$version.apk"
  Checked "$Jdk\bin\java.exe" @('-jar',"$BuildTools\lib\apksigner.jar",'sign','--ks',$keystore,'--ks-key-alias','nesthub','--ks-pass','env:NEST_SIGNING_PASS','--v4-signing-enabled','false','--out',$signed,"$out\aligned.apk")
  Checked "$Jdk\bin\java.exe" @('-jar',"$BuildTools\lib\apksigner.jar",'verify','--verbose','--print-certs',$signed)
- Checked "$BuildTools\zipalign.exe" @('-c','4',$signed)
+ Checked "$BuildTools\zipalign.exe" @('-P','16','-c','4',$signed)
 }finally{Remove-Item Env:NEST_SIGNING_PASS -ErrorAction SilentlyContinue}
 
 $hash=(Get-FileHash -LiteralPath $signed -Algorithm SHA256).Hash.ToLowerInvariant()
 $metadata=[ordered]@{version=$version;versionCode=$versionCode;size=(Get-Item -LiteralPath $signed).Length;sha256=$hash}
+if($metadata.size -gt 32MB){throw 'Android APK exceeds the 32 MiB update limit.'}
 $manifestPath=Join-Path $release 'android-update.json'
 $pendingPath=Join-Path $release ('android-update-'+[Guid]::NewGuid().ToString('N')+'.tmp')
 Copy-Item -LiteralPath $signed -Destination $release

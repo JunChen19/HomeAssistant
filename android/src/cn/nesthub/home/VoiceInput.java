@@ -25,7 +25,6 @@ import org.json.JSONObject;
 final class VoiceInput {
     static final int RECORD_PERMISSION = 62;
     private static final long LOCAL_START_MILLIS = 3500;
-    private static final long SYSTEM_START_MILLIS = 5500;
     private static final long LISTEN_MILLIS = 12000;
     private static final long RESULT_MILLIS = 5000;
     private static final int MAX_COMMAND = 240;
@@ -33,6 +32,7 @@ final class VoiceInput {
     private final Activity activity;
     private final Runnable changed;
     private final Handler ui = new Handler(Looper.getMainLooper());
+    private final OfflineSpeech offline;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private volatile String snapshot = "{\"phase\":\"idle\"}";
     private volatile int request;
@@ -42,8 +42,8 @@ final class VoiceInput {
     private boolean lastFollowUp;
     private boolean holding;
     private boolean waitingForPermission;
-    private boolean preferSystem;
     private boolean closed;
+    private OfflineCapture offlineCapture;
     private Capture capture;
     private TextToSpeech speaker;
     private boolean canSpeak;
@@ -52,12 +52,13 @@ final class VoiceInput {
     VoiceInput(Activity activity, Runnable changed) {
         this.activity = activity;
         this.changed = changed;
+        offline = new OfflineSpeech(activity, ui);
     }
 
     String info() { return snapshot; }
 
     void press() {
-        if (closed || holding || waitingForPermission || phase.equals("sending")) return;
+        if (closed || holding || waitingForPermission || phase.equals("recognizing") || phase.equals("sending")) return;
         if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             waitingForPermission = true;
             status("idle", "授权后请重新按住说话。", "", "", false);
@@ -71,6 +72,19 @@ final class VoiceInput {
     void release() {
         if (!holding) return;
         holding = false;
+        OfflineCapture recording = offlineCapture;
+        if (recording != null) {
+            if (!recording.session.hasStarted()) {
+                recording.session.cancel();
+                offlineCapture = null;
+                status("error", "离线语音还未就绪，请重新按住，等提示开始后再说。", "", "", false);
+                return;
+            }
+            recording.sendWhenReady = true;
+            recording.session.finish();
+            status("recognizing", "正在手机上识别…", "", "", false);
+            return;
+        }
         Capture current = capture;
         if (current != null) {
             if (!current.ready) {
@@ -78,7 +92,7 @@ final class VoiceInput {
                 return;
             }
             current.sendWhenReady = true;
-            if (current.finishing) status("sending", "正在识别…", current.partial, "", false);
+            if (current.finishing) status("recognizing", "正在识别…", current.partial, "", false);
             else finish(current, true);
         } else if (phase.equals("ready") && !draft.isEmpty()) {
             send(draft, draftFollowUp);
@@ -95,33 +109,62 @@ final class VoiceInput {
 
     private void listen() {
         stopSpeaking();
-        boolean local = false;
-        if (!preferSystem && Build.VERSION.SDK_INT >= 31) {
-            try { local = SpeechRecognizer.isOnDeviceRecognitionAvailable(activity); }
-            catch (RuntimeException ignored) {}
+        OfflineCapture next = new OfflineCapture(phase.equals("result") && lastFollowUp);
+        offlineCapture = next;
+        status("starting", "正在准备离线普通话识别…", "", "", false);
+        next.session = offline.start(next);
+    }
+
+    private final class OfflineCapture implements OfflineSpeech.Listener {
+        final boolean followUp;
+        OfflineSpeech.Session session;
+        boolean sendWhenReady;
+
+        OfflineCapture(boolean followUp) { this.followUp = followUp; }
+
+        @Override public void started() {
+            if (offlineCapture == this && holding) {
+                status("recording", "正在手机上收音，松开发送。", "", "", false);
+            }
         }
-        startRecognizer(local, phase.equals("result") && lastFollowUp, false);
+
+        @Override public void decoding() {
+            if (offlineCapture == this) {
+                status("recognizing", "正在手机上识别…", "", "", false);
+            }
+        }
+
+        @Override public void result(String text) {
+            if (offlineCapture != this) return;
+            offlineCapture = null;
+            completeRecognition(text, followUp, sendWhenReady);
+        }
+
+        @Override public void failed(String reason) {
+            if (offlineCapture != this) return;
+            offlineCapture = null;
+            status("error", reason, "", "", false);
+        }
+
+        @Override public void unavailable() {
+            if (offlineCapture != this) return;
+            offlineCapture = null;
+            startOnDeviceRecognizer(followUp);
+        }
     }
 
-    private boolean systemRecognizerAvailable() {
-        try { return SpeechRecognizer.isRecognitionAvailable(activity); }
-        catch (RuntimeException ignored) { return false; }
-    }
-
-    private void startRecognizer(boolean local, boolean followUp, boolean fallback) {
+    private void startOnDeviceRecognizer(boolean followUp) {
         if (closed || !holding) return;
-        if (!local && !systemRecognizerAvailable()) {
-            status("error", "找不到系统语音识别服务，请在手机设置中启用语音识别。", "", "", false);
-            return;
-        }
-        String message = local ? "正在连接手机端语音识别…" : "正在连接系统语音识别…";
-        if (fallback) message = "手机端语音识别未就绪，正在连接系统语音识别…";
-        status("starting", message, "", "", false);
         SpeechRecognizer recognizer = null;
         try {
-            recognizer = local ? SpeechRecognizer.createOnDeviceSpeechRecognizer(activity)
-                : SpeechRecognizer.createSpeechRecognizer(activity);
-            Capture next = new Capture(recognizer, local, followUp);
+            // Only Android's on-device service is a valid fallback. Default services may upload audio.
+            if (Build.VERSION.SDK_INT < 31 || !SpeechRecognizer.isOnDeviceRecognitionAvailable(activity)) {
+                status("error", "无法载入离线普通话模型，手机也没有可用的端侧识别服务。", "", "", false);
+                return;
+            }
+            status("starting", "正在连接 Android 端侧语音识别…", "", "", false);
+            recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(activity);
+            Capture next = new Capture(recognizer, followUp);
             capture = next;
             recognizer.setRecognitionListener(next);
             Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
@@ -129,7 +172,7 @@ final class VoiceInput {
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
                 .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
-            ui.postDelayed(next.startingLimit, local ? LOCAL_START_MILLIS : SYSTEM_START_MILLIS);
+            ui.postDelayed(next.startingLimit, LOCAL_START_MILLIS);
             recognizer.startListening(intent);
         } catch (RuntimeException error) {
             int code = error instanceof SecurityException ? SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS
@@ -137,10 +180,8 @@ final class VoiceInput {
             Capture current = capture;
             if (current != null && current.recognizer == recognizer) {
                 current.onError(code);
-            } else if (recognizer == null && local && code == SpeechRecognizer.ERROR_CLIENT && systemRecognizerAvailable()) {
-                startRecognizer(false, followUp, true);
             } else {
-                status("error", errorHint(local, code), "", "", false);
+                status("error", errorHint(code), "", "", false);
             }
         }
     }
@@ -153,30 +194,16 @@ final class VoiceInput {
         status("recording", current.caption, current.partial, "", false);
     }
 
-    private boolean retryWithSystem(Capture current, boolean unsupportedLanguage) {
-        if (capture != current || !holding || !current.local || current.speechDetected || !systemRecognizerAvailable()) {
-            return false;
-        }
-        closeCapture(current);
-        if (unsupportedLanguage) preferSystem = true;
-        startRecognizer(false, current.followUp, true);
-        return true;
-    }
-
     private void finish(Capture current, boolean stopRecognizer) {
         if (capture != current || current.finishing) return;
         current.finishing = true;
         ui.removeCallbacks(current.startingLimit);
         ui.removeCallbacks(current.listeningLimit);
         ui.postDelayed(current.resultLimit, RESULT_MILLIS);
-        if (holding) {
-            status(current.ready ? "recording" : "starting", "正在等待手机语音识别结果…", current.partial, "", false);
-        } else {
-            status("sending", "正在识别…", current.partial, "", false);
-        }
+        status("recognizing", "正在等待手机语音识别结果…", current.partial, "", false);
         if (stopRecognizer && current.ready) {
             try { current.recognizer.stopListening(); }
-            catch (RuntimeException error) { failCapture(current, errorHint(current.local, SpeechRecognizer.ERROR_CLIENT)); }
+            catch (RuntimeException error) { failCapture(current, errorHint(SpeechRecognizer.ERROR_CLIENT)); }
         }
     }
 
@@ -199,8 +226,8 @@ final class VoiceInput {
         return words == null || words.isEmpty() || words.get(0) == null ? "" : words.get(0).trim();
     }
 
-    private static String errorHint(boolean local, int code) {
-        String engine = local ? "手机端语音识别" : "系统语音识别";
+    private static String errorHint(int code) {
+        String engine = "手机端语音识别";
         String detail;
         switch (code) {
             case SpeechRecognizer.ERROR_NETWORK_TIMEOUT:
@@ -240,34 +267,29 @@ final class VoiceInput {
 
     private final class Capture implements RecognitionListener {
         final SpeechRecognizer recognizer;
-        final boolean local;
         final boolean followUp;
-        final String caption;
+        final String caption = "正在手机上识别，松开发送。";
         final Runnable startingLimit = this::startupTimeout;
         final Runnable listeningLimit = () -> finish(this, true);
         final Runnable resultLimit = () -> failCapture(this, "识别未返回结果，请重试。");
         boolean finishing;
         boolean ready;
-        boolean speechDetected;
         boolean sendWhenReady;
         String partial = "";
 
-        Capture(SpeechRecognizer recognizer, boolean local, boolean followUp) {
+        Capture(SpeechRecognizer recognizer, boolean followUp) {
             this.recognizer = recognizer;
-            this.local = local;
             this.followUp = followUp;
-            caption = local ? "正在手机上识别，松开发送。" : "正在使用系统语音识别，松开发送。";
         }
 
         private void startupTimeout() {
-            if (capture == this && !ready && !finishing && !retryWithSystem(this, false)) {
-                failCapture(this, (local ? "手机端语音识别" : "系统语音识别") + "连接超时，请松开后重试。");
+            if (capture == this && !ready && !finishing) {
+                failCapture(this, "手机端语音识别连接超时，请松开后重试。");
             }
         }
 
         @Override public void onBeginningOfSpeech() {
             if (capture != this) return;
-            speechDetected = true;
             markReady(this);
         }
         @Override public void onReadyForSpeech(Bundle params) { markReady(this); }
@@ -276,7 +298,6 @@ final class VoiceInput {
         @Override public void onEvent(int eventType, Bundle params) {}
         @Override public void onEndOfSpeech() {
             if (capture != this) return;
-            speechDetected = true;
             markReady(this);
             finish(this, false);
         }
@@ -287,7 +308,6 @@ final class VoiceInput {
             if (next.length() > MAX_COMMAND) next = next.substring(0, MAX_COMMAND);
             if (next.isEmpty() || next.equals(partial)) return;
             partial = next;
-            speechDetected = true;
             if (ready) status("recording", caption, partial, "", false);
             else markReady(this);
         }
@@ -295,28 +315,26 @@ final class VoiceInput {
         @Override public void onResults(Bundle results) {
             if (capture != this) return;
             String text = recognized(results);
-            if (text.isEmpty() || text.length() > MAX_COMMAND) {
-                failCapture(this, text.isEmpty() ? "没有听清，请重新按住说话。" : "指令过长，请分开说。");
-                return;
-            }
             closeCapture(this);
-            if (sendWhenReady) send(text, followUp);
-            else {
-                draft = text;
-                draftFollowUp = followUp;
-                status("ready", "松开发送这条指令。", draft, "", false);
-            }
+            completeRecognition(text, followUp, sendWhenReady);
         }
 
         @Override public void onError(int error) {
             if (capture != this) return;
-            boolean languageError = error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED
-                || error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE;
-            boolean disconnected = error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED;
-            boolean beforeReady = !ready && (error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_SERVER
-                || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY);
-            if ((languageError || disconnected || beforeReady) && retryWithSystem(this, languageError)) return;
-            failCapture(this, errorHint(local, error));
+            failCapture(this, errorHint(error));
+        }
+    }
+
+    private void completeRecognition(String text, boolean followUp, boolean sendWhenReady) {
+        if (text.isEmpty() || text.length() > MAX_COMMAND) {
+            String message = text.isEmpty() ? "没有听清，请重新按住说话。" : "指令过长，请分开说。";
+            status("error", message, "", "", false);
+        } else if (sendWhenReady) {
+            send(text, followUp);
+        } else if (holding) {
+            draft = text;
+            draftFollowUp = followUp;
+            status("ready", "松开发送这条指令。", draft, "", false);
         }
     }
 
@@ -404,6 +422,10 @@ final class VoiceInput {
     void cancel() {
         ++request;
         holding = false;
+        if (offlineCapture != null) {
+            offlineCapture.session.cancel();
+            offlineCapture = null;
+        }
         if (capture != null) closeCapture(capture);
         stopSpeaking();
         draft = "";
@@ -414,6 +436,7 @@ final class VoiceInput {
     void close() {
         closed = true;
         cancel();
+        offline.close();
         worker.shutdownNow();
         if (speaker != null) speaker.shutdown();
         speaker = null;

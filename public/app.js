@@ -1,6 +1,6 @@
 'use strict';
 const app=document.querySelector('#app'),nav=document.querySelector('nav'),native=window.NestAndroid;
-const appVersion='0.1.9';
+const appVersion='0.1.10';
 const nativeVoice=['voiceInfo','voicePress','voiceRelease','voiceCancel'].every(name=>typeof native?.[name]==='function');
 let session=native?native.account():sessionStorage.getItem('nest.name'),data=null,tab='总览',detail=0,filter='',timer,seq=0,working=false;
 let controlPending=false, autoRefreshing=false, refreshFailed=false, lastRefresh=0;
@@ -135,11 +135,18 @@ function showVoiceControls(show){
 }
 function syncVoiceOverview(state=nativeVoiceStatus()){
  if(!voiceControls||voiceControls.hidden)return;
- const phase=state.phase,recording=phase==='recording'||phase==='ready';
- const title=recording?'正在听':({starting:'正在开启麦克风',recognizing:'正在识别',sending:'正在处理',
+ // Older Android clients reported the wait for recognition as recording or sending.
+ const legacyRecognizing=state.message==='正在等待手机语音识别结果…'||
+   (state.phase==='sending'&&['正在识别…','正在手机上识别…'].includes(state.message));
+ const released=!voiceHold&&(state.phase==='recording'||state.phase==='ready');
+ const phase=legacyRecognizing||released?'recognizing':state.phase;
+ const recording=phase==='recording',ready=phase==='ready';
+ const title=({starting:'正在开启麦克风',recording:'正在听',ready:'识别完成',recognizing:'正在识别',sending:'正在处理',
    result:state.followUp?'长按继续说':'指令回复',error:'语音助手'})[phase]||(state.message?'语音助手':'');
- const message=recording?'松开即可发送':state.reply||state.message||'';
- const transcript=phase==='result'&&state.text?'你：'+state.text:'';
+ const detail=state.reply||state.message||'';
+ const holdHint={recording:'松开即可发送',ready:'松开发送'}[phase];
+ const message=holdHint??(phase==='recognizing'&&detail==='正在识别…'?'':detail);
+ const transcript=(phase==='result'||ready)&&state.text?'你：'+state.text:'';
  voiceControls.classList.toggle('is-recording',recording);
  voiceControls.querySelector('.voice-hint').hidden=Boolean(title);
  voiceControls.querySelector('.voice-feedback').hidden=!title;

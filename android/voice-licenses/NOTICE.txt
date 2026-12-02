@@ -1,0 +1,14 @@
+NestHub offline voice includes the following components.
+
+sherpa-ncnn v2.1.15 and its kaldi-native-fbank frontend, by the k2-fsa contributors
+Apache License 2.0
+https://github.com/k2-fsa/sherpa-ncnn/tree/v2.1.15
+https://github.com/csukuangfj/kaldi-native-fbank
+
+ncnn, by Tencent and contributors
+BSD 3-Clause License and bundled notices
+https://github.com/Tencent/ncnn/tree/c4193aadbbb56582aa87b1850dd3d98fb8fd936d
+
+Streaming Zipformer Mandarin 14M model (2023-02-23), by Marcoyang and contributors
+Apache License 2.0
+https://huggingface.co/marcoyang/sherpa-ncnn-streaming-zipformer-zh-14M-2023-02-23
