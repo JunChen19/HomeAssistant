@@ -1,6 +1,6 @@
 'use strict';
 const app=document.querySelector('#app'),nav=document.querySelector('nav'),native=window.NestAndroid;
-const appVersion='0.1.12';
+const appVersion='0.1.13';
 const nativeVoice=['voiceInfo','voicePress','voiceRelease','voiceCancel'].every(name=>typeof native?.[name]==='function');
 const voiceSwipeDistance=56;
 let session=native?native.account():sessionStorage.getItem('nest.name'),data=null,tab='总览',detail=0,filter='',timer,seq=0,working=false;
@@ -8,6 +8,7 @@ let controlPending=false, autoRefreshing=false, refreshFailed=false, lastRefresh
 let voiceHold=null;
 const voiceControls=nativeVoice?createVoiceControls():null;
 let voiceSettings=null, voiceSettingsPending=false, voiceSettingsError='', voiceSettingsRequest=0;
+let voiceSettingsDialog=null;
 const pending=new Map(), tabs=['总览','设备','记录','设置'];
 const sourceInfo=[
  {id:'xiaomi_home',name:'米家',integration:'Xiaomi Home',icon:'xiaomi.svg'},
@@ -33,6 +34,7 @@ async function api(path,body){
 }
 function navBar(){nav.hidden=!session;nav.innerHTML=tabs.map(t=>'<button data-tab="'+t+'" class="'+(t===tab?'selected':'')+'">'+t+'</button>').join('');}
 function loginPage(){
+ closeVoiceSettings(false);
  nav.hidden=true;
  showVoiceControls(false);
  app.innerHTML='<div class="login"><div class="hero"><strong>我的家庭</strong><h1>登录栖家</h1></div><form id="login" class="card">'+
@@ -281,7 +283,7 @@ function settings(){
  const b=data.bridge;
  return '<h1>家庭设置</h1><div class="card"><strong>当前账号 · '+esc(session)+'</strong><div class="sub">同一家庭账号的设备、授权和记录由家庭服务器统一管理。</div></div>'+
  (native?.updateInfo?'<section class="card" id="app-update"><h3>应用更新</h3><div class="sub" data-update-version></div><p class="info" role="status"></p><button data-update>检查更新</button></section>':'')+
- (!native||nativeVoice?'<section class="card voice-settings" id="voice-settings"><h3>语音助手</h3><div data-voice-settings-content></div><div class="voice-learning" data-voice-learning></div></section>':'')+
+ (!native||nativeVoice?'<section class="card row between"><h3>语音助手</h3><button type="button" data-open-voice-settings aria-haspopup="dialog" aria-label="语音助手设置">设置</button></section>':'')+
  (native?'<section class="card"><h3>手机通知</h3><p class="info">'+esc(native.pushStatus())+'</p><div class="pushrow"><button data-push>开启接收</button><button data-stop>暂停接收</button><button data-test>测试通知</button></div></section>':'')+
  '<div class="card"><h3>品牌授权</h3><p class="info">在 Home Assistant 添加对应集成并完成授权，返回栖家同步设备。</p><button data-tab="设备" data-brands>查看品牌</button></div>'+
  (b?.url==='http://supervisor/core'?'<div class="card"><strong>Home Assistant</strong><div class="sub">使用 HAOS 内置连接 · 最近读取 '+when(b.last_ok)+'</div></div>':
@@ -289,8 +291,34 @@ function settings(){
  '<section class="card"><h3>关于栖家</h3><div class="sub">项目版本 '+appVersion+'</div></section>'+
  '<div class="actions"><button data-logout>退出登录</button></div>';
 }
+function openVoiceSettings(openReview=false){
+ if(!app.querySelector('[data-open-voice-settings]')||voiceSettingsDialog)return;
+ const dialog=document.createElement('dialog');
+ dialog.className='voice-settings';
+ dialog.setAttribute('aria-labelledby','voice-settings-title');
+ dialog.innerHTML='<div class="row between voice-settings-header"><h2 id="voice-settings-title">语音助手设置</h2>'+
+   '<button type="button" data-close-voice-settings autofocus>返回</button></div>'+
+   '<div class="voice-settings-body"><div data-voice-settings-content></div><div class="voice-learning" data-voice-learning></div></div>';
+ dialog.addEventListener('cancel',event=>{event.preventDefault();closeVoiceSettings();});
+ voiceSettingsDialog=dialog;
+ document.body.append(dialog);
+ dialog.showModal();
+ if(!voiceSettingsPending){voiceSettings=null;void loadVoiceSettings();}
+ else renderVoiceSettings();
+ const learning=dialog.querySelector('[data-voice-learning]');
+ if(openReview)learning.dataset.openVoiceReview='true';
+ initVoiceLearning(learning);
+}
+function closeVoiceSettings(restoreFocus=true){
+ if(!voiceSettingsDialog)return false;
+ voiceSettingsDialog.close();
+ voiceSettingsDialog.remove();
+ voiceSettingsDialog=null;
+ if(restoreFocus)app.querySelector('[data-open-voice-settings]')?.focus({preventScroll:true});
+ return true;
+}
 function renderVoiceSettings(){
- const section=app.querySelector('[data-voice-settings-content]');
+ const section=voiceSettingsDialog?.querySelector('[data-voice-settings-content]');
  if(!section)return;
  if(!voiceSettings){
    section.innerHTML='<p class="info" role="status">'+esc(voiceSettingsError||'正在读取语音设置…')+'</p>'+
@@ -340,11 +368,11 @@ async function saveVoiceSettings(form, removeKey=false){
    const next=await api('voice/settings',payload);
    if(request!==voiceSettingsRequest)return;
    voiceSettings=next;voiceSettingsPending=false;renderVoiceSettings();
-   voiceSettingsMessage(app.querySelector('[data-voice-settings-form]'),removeKey?'已移除 DeepSeek Key。':'已保存语音设置。');
+   voiceSettingsMessage(voiceSettingsDialog?.querySelector('[data-voice-settings-form]'),removeKey?'已移除 DeepSeek Key。':'已保存语音设置。');
  }catch(error){
    if(request!==voiceSettingsRequest)return;
    voiceSettingsPending=false;
-   const current=app.querySelector('[data-voice-settings-form]');
+   const current=voiceSettingsDialog?.querySelector('[data-voice-settings-form]');
    if(current){current.querySelector('fieldset').disabled=false;voiceSettingsMessage(current,error.message);}
  }
 }
@@ -352,7 +380,6 @@ function draw(){if(!session)return loginPage();navBar();if(!data)return;
  const errors=[data.bridge?.error,data.sync?.error,refreshFailed?'家庭服务刷新失败，当前显示上次数据。':''];
  const current=tab==='设备'&&device(detail);
  const wasFocused=document.activeElement;
- const previousVoiceSettings=tab==='设置'?app.querySelector('#voice-settings'):null;
  const open=current?.roborock?new Set(Array.from(app.querySelectorAll('[data-roborock-panel][open]'),node=>node.dataset.roborockPanel)):null;
  const openHome=new Set(Array.from(app.querySelectorAll('[data-home-device-panel][open]'),node=>node.dataset.homeDevicePanel));
  const previousPet=app.querySelector('.pet-detail');
@@ -361,17 +388,7 @@ function draw(){if(!session)return loginPage();navBar();if(!data)return;
  app.innerHTML=errors.filter(Boolean).map(e=>'<p class="error">'+esc(e)+'</p>').join('')+
   (tab==='总览'?overview():tab==='设备'?devicesView(open,openHome):tab==='记录'?'<h1>告警记录</h1>'+historyRows(data.events):settings());
  showVoiceControls(tab==='总览');
- if(tab==='设置'){
-   window.nestUpdateChanged();
-   if(previousVoiceSettings){
-     app.querySelector('#voice-settings').replaceWith(previousVoiceSettings);
-     if(previousVoiceSettings.contains(wasFocused))wasFocused.focus({preventScroll:true});
-   }else if(app.querySelector('#voice-settings')){
-     renderVoiceSettings();
-     if(!voiceSettings&&!voiceSettingsPending&&!voiceSettingsError)void loadVoiceSettings();
-     initVoiceLearning(app.querySelector('[data-voice-learning]'));
-   }
- }
+ if(tab==='设置')window.nestUpdateChanged();
  updateRoborockMap(current);
  if(current?.petkit){
    const panel=app.querySelector('.pet-detail');
@@ -469,6 +486,8 @@ document.addEventListener('submit',async e=>{
 document.addEventListener('click',async e=>{
  const b=e.target.closest('button');if(!b||b.type==='submit'&&b.closest('form'))return;
  try{
+  if(b.hasAttribute('data-open-voice-settings'))return openVoiceSettings();
+  if(b.hasAttribute('data-close-voice-settings'))return closeVoiceSettings();
   if(b.hasAttribute('data-voice-settings-retry'))return await loadVoiceSettings();
   if(b.hasAttribute('data-voice-key-remove')){
     if(confirm('移除 DeepSeek API Key？已匹配的本地指令仍可使用。'))await saveVoiceSettings(b.closest('form'),true);
@@ -479,12 +498,10 @@ document.addEventListener('click',async e=>{
   if(b.hasAttribute('data-control'))return await sendControl(b,b.hasAttribute('data-value')?b.dataset.value==='true':undefined);
   if(b.dataset.tab){
     if(tab==='总览'&&b.dataset.tab!=='总览')resetVoice();
-    if(tab==='设置'&&b.dataset.tab!=='设置'&&!voiceSettingsPending){voiceSettings=null;voiceSettingsError='';}
     tab=b.dataset.tab;detail=0;resetPetkitDetail();draw();
     const heading=b.hasAttribute('data-brands')&&document.getElementById('brand-authorization');
-    const review=b.hasAttribute('data-open-voice-review')&&app.querySelector('[data-voice-learning]');
-    if(review){review.dataset.openVoiceReview='true';review.scrollIntoView();}
-    else if(heading)heading.scrollIntoView();else window.scrollTo(0,0);
+    if(heading)heading.scrollIntoView();else window.scrollTo(0,0);
+    if(b.hasAttribute('data-open-voice-review'))openVoiceSettings(true);
     return;
   }
   if(b.dataset.device){if(tab==='总览')resetVoice();tab='设备';detail=Number(b.dataset.device);resetPetkitDetail();draw();window.scrollTo(0,0);return;}
@@ -527,7 +544,7 @@ window.nestVoiceChanged=()=>{
  if(state.phase==='result'&&!state.followUp)void refreshVisible();
 };
 window.nestResume=()=>{void refreshVisible();};
-window.nestBack=()=>{if(petPage==='player'){closePetPlayer();return true;}if(petPage==='album'){resetPetkitDetail();draw();return true;}if(detail){detail=0;resetPetkitDetail();draw();return true;}if(session&&tab!=='总览'){tab='总览';draw();return true;}if(session&&nativeVoice&&(voiceHold||voiceBusy(nativeVoiceStatus().phase))){resetVoice();syncVoiceOverview();return true;}return false;};
+window.nestBack=()=>{if(closeVoiceSettings())return true;if(petPage==='player'){closePetPlayer();return true;}if(petPage==='album'){resetPetkitDetail();draw();return true;}if(detail){detail=0;resetPetkitDetail();draw();return true;}if(session&&tab!=='总览'){tab='总览';draw();return true;}if(session&&nativeVoice&&(voiceHold||voiceBusy(nativeVoiceStatus().phase))){resetVoice();syncVoiceOverview();return true;}return false;};
 async function loadHome(){try{await refresh();}catch(e){if(!session)return failure(e);resetVoice();showVoiceControls(false);app.innerHTML='<div class="card"><h2>家庭服务暂时不可达</h2><p>'+esc(e.message)+'</p><button data-retry>重试</button> <button data-localexit>退出本机并更换地址</button></div>';nav.hidden=true;}}
 if(session)loadHome();else loginPage();
 document.addEventListener('visibilitychange',()=>{if(document.hidden)finishVoiceHold(true);else void refreshVisible();});

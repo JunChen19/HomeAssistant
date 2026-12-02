@@ -100,7 +100,8 @@ function initVoiceLearning(panel) {
     if (!button || busy) return;
     if (button.hasAttribute('data-refresh-learning')) void load();
     if (button.hasAttribute('data-export-review')) {
-      try { downloadVoiceReview(records.unsupported); } catch (error) { toast(error.message); }
+      try { downloadVoiceReview(records.unsupported); }
+      catch (error) { panel.querySelector('[role="status"]').textContent = error.message; }
     }
     if (button.hasAttribute('data-forget-rule')) {
       const rule = records.learned.find(row => row.id === Number(button.dataset.forgetRule));

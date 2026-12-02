@@ -28,6 +28,19 @@ main.has-voice-controls{padding-bottom:calc(181px + env(safe-area-inset-bottom))
 .voice-controls.is-canceling .voice-feedback small{color:#8c4244}
 @keyframes waves{from{transform:scaleY(.65)}to{transform:scaleY(1)}}
 @media(prefers-reduced-motion:reduce){.voice-controls.is-recording .voice-wave i{animation:none}}
+html:has(.voice-settings[open]){overflow:hidden}
+.voice-settings{width:min(640px,calc(100% - 32px));max-width:none;max-height:calc(100dvh - 32px);padding:0;border:1px solid #dae4dd;border-radius:15px;background:#fff;color:inherit;overflow:hidden}
+.voice-settings[open]{display:flex;flex-direction:column}
+.voice-settings::backdrop{background:#17372c66}
+.voice-settings-header{flex:none;padding:12px 16px;border-bottom:1px solid #dbe5de}
+.voice-settings-header h2{margin:0}
+.voice-settings-header button{flex:none}
+.voice-settings-body{min-height:0;overflow:auto;overscroll-behavior:contain;padding:4px 16px 16px}
+@media(max-width:600px){
+  .voice-settings{position:fixed;inset:0;width:100%;height:100dvh;max-height:none;margin:0;border:0;border-radius:0}
+  .voice-settings-header{padding-top:max(12px,env(safe-area-inset-top))}
+  .voice-settings-body{padding-bottom:max(16px,env(safe-area-inset-bottom))}
+}
 .voice-settings :is(.voice-config,.voice-device-list){border:0;padding:0;margin:0;min-width:0}
 .voice-settings .voice-config>.sub{margin:5px 0 12px}
 .voice-device-list legend{font-weight:650;font-size:14px;margin-bottom:4px;padding:0}
