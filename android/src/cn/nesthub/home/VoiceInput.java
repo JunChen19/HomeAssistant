@@ -24,6 +24,8 @@ import org.json.JSONObject;
 
 final class VoiceInput {
     static final int RECORD_PERMISSION = 62;
+    private static final long LOCAL_START_MILLIS = 3500;
+    private static final long SYSTEM_START_MILLIS = 5500;
     private static final long LISTEN_MILLIS = 12000;
     private static final long RESULT_MILLIS = 5000;
     private static final int MAX_COMMAND = 240;
@@ -71,6 +73,10 @@ final class VoiceInput {
         holding = false;
         Capture current = capture;
         if (current != null) {
+            if (!current.ready) {
+                failCapture(current, "手机语音服务尚未就绪。请重新按住，等提示开始后再说。");
+                return;
+            }
             current.sendWhenReady = true;
             if (current.finishing) status("sending", "正在识别…", current.partial, "", false);
             else finish(current, true);
@@ -89,23 +95,32 @@ final class VoiceInput {
 
     private void listen() {
         stopSpeaking();
-        final boolean followUp = phase.equals("result") && lastFollowUp;
+        boolean local = false;
+        if (!preferSystem && Build.VERSION.SDK_INT >= 31) {
+            try { local = SpeechRecognizer.isOnDeviceRecognitionAvailable(activity); }
+            catch (RuntimeException ignored) {}
+        }
+        startRecognizer(local, phase.equals("result") && lastFollowUp, false);
+    }
+
+    private boolean systemRecognizerAvailable() {
+        try { return SpeechRecognizer.isRecognitionAvailable(activity); }
+        catch (RuntimeException ignored) { return false; }
+    }
+
+    private void startRecognizer(boolean local, boolean followUp, boolean fallback) {
+        if (closed || !holding) return;
+        if (!local && !systemRecognizerAvailable()) {
+            status("error", "找不到系统语音识别服务，请在手机设置中启用语音识别。", "", "", false);
+            return;
+        }
+        String message = local ? "正在连接手机端语音识别…" : "正在连接系统语音识别…";
+        if (fallback) message = "手机端语音识别未就绪，正在连接系统语音识别…";
+        status("starting", message, "", "", false);
         SpeechRecognizer recognizer = null;
         try {
-            boolean local = !preferSystem && Build.VERSION.SDK_INT >= 31
-                && SpeechRecognizer.isOnDeviceRecognitionAvailable(activity);
-            if (local) {
-                try { recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(activity); }
-                catch (UnsupportedOperationException ignored) { local = false; }
-            }
-            if (!local && SpeechRecognizer.isRecognitionAvailable(activity)) {
-                recognizer = SpeechRecognizer.createSpeechRecognizer(activity);
-            }
-            if (recognizer == null) {
-                status("error", "系统语音识别不可用，请检查手机的语音识别服务。", "", "", false);
-                return;
-            }
-
+            recognizer = local ? SpeechRecognizer.createOnDeviceSpeechRecognizer(activity)
+                : SpeechRecognizer.createSpeechRecognizer(activity);
             Capture next = new Capture(recognizer, local, followUp);
             capture = next;
             recognizer.setRecognitionListener(next);
@@ -114,31 +129,60 @@ final class VoiceInput {
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
                 .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
-            status("recording", next.caption, "", "", false);
-            ui.postDelayed(next.listeningLimit, LISTEN_MILLIS);
+            ui.postDelayed(next.startingLimit, local ? LOCAL_START_MILLIS : SYSTEM_START_MILLIS);
             recognizer.startListening(intent);
         } catch (RuntimeException error) {
-            if (capture != null) closeCapture(capture);
-            else if (recognizer != null) recognizer.destroy();
-            status("error", "无法启动语音识别，请重试。", "", "", false);
+            int code = error instanceof SecurityException ? SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS
+                : SpeechRecognizer.ERROR_CLIENT;
+            Capture current = capture;
+            if (current != null && current.recognizer == recognizer) {
+                current.onError(code);
+            } else if (recognizer == null && local && code == SpeechRecognizer.ERROR_CLIENT && systemRecognizerAvailable()) {
+                startRecognizer(false, followUp, true);
+            } else {
+                status("error", errorHint(local, code), "", "", false);
+            }
         }
+    }
+
+    private void markReady(Capture current) {
+        if (capture != current || current.ready || current.finishing) return;
+        current.ready = true;
+        ui.removeCallbacks(current.startingLimit);
+        ui.postDelayed(current.listeningLimit, LISTEN_MILLIS);
+        status("recording", current.caption, current.partial, "", false);
+    }
+
+    private boolean retryWithSystem(Capture current, boolean unsupportedLanguage) {
+        if (capture != current || !holding || !current.local || current.speechDetected || !systemRecognizerAvailable()) {
+            return false;
+        }
+        closeCapture(current);
+        if (unsupportedLanguage) preferSystem = true;
+        startRecognizer(false, current.followUp, true);
+        return true;
     }
 
     private void finish(Capture current, boolean stopRecognizer) {
         if (capture != current || current.finishing) return;
         current.finishing = true;
+        ui.removeCallbacks(current.startingLimit);
         ui.removeCallbacks(current.listeningLimit);
         ui.postDelayed(current.resultLimit, RESULT_MILLIS);
-        status(holding ? "recording" : "sending", holding ? "正在识别，松开后发送。" : "正在识别…",
-            current.partial, "", false);
-        if (stopRecognizer) {
+        if (holding) {
+            status(current.ready ? "recording" : "starting", "正在等待手机语音识别结果…", current.partial, "", false);
+        } else {
+            status("sending", "正在识别…", current.partial, "", false);
+        }
+        if (stopRecognizer && current.ready) {
             try { current.recognizer.stopListening(); }
-            catch (RuntimeException error) { failCapture(current, "无法完成语音识别，请重试。"); }
+            catch (RuntimeException error) { failCapture(current, errorHint(current.local, SpeechRecognizer.ERROR_CLIENT)); }
         }
     }
 
     private void closeCapture(Capture current) {
         capture = null;
+        ui.removeCallbacks(current.startingLimit);
         ui.removeCallbacks(current.listeningLimit);
         ui.removeCallbacks(current.resultLimit);
         current.recognizer.destroy();
@@ -155,14 +199,56 @@ final class VoiceInput {
         return words == null || words.isEmpty() || words.get(0) == null ? "" : words.get(0).trim();
     }
 
+    private static String errorHint(boolean local, int code) {
+        String engine = local ? "手机端语音识别" : "系统语音识别";
+        String detail;
+        switch (code) {
+            case SpeechRecognizer.ERROR_NETWORK_TIMEOUT:
+            case SpeechRecognizer.ERROR_NETWORK:
+                detail = engine + "连接超时或网络不可用，请检查手机网络。";
+                break;
+            case SpeechRecognizer.ERROR_AUDIO:
+                detail = "手机无法采集声音，请检查系统麦克风开关及其他正在录音的应用。";
+                break;
+            case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS:
+                detail = "麦克风权限未开启，请在系统设置中允许后重试。";
+                break;
+            case SpeechRecognizer.ERROR_SPEECH_TIMEOUT:
+            case SpeechRecognizer.ERROR_NO_MATCH:
+                detail = "没有听清，请等语音服务就绪后再说。";
+                break;
+            case SpeechRecognizer.ERROR_RECOGNIZER_BUSY:
+            case SpeechRecognizer.ERROR_TOO_MANY_REQUESTS:
+                detail = engine + "当前忙，请松开后稍等再重试。";
+                break;
+            case SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED:
+            case SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE:
+                detail = engine + "的普通话模型不可用，请在手机系统中启用中文识别。";
+                break;
+            case SpeechRecognizer.ERROR_SERVER:
+            case SpeechRecognizer.ERROR_SERVER_DISCONNECTED:
+                detail = engine + "服务连接中断，请松开后重试。";
+                break;
+            case SpeechRecognizer.ERROR_CLIENT:
+                detail = engine + "调用失败，请检查手机的语音识别服务后重试。";
+                break;
+            default:
+                detail = engine + "未完成，请松开后重试。";
+        }
+        return detail + "（Android 错误码 " + code + "）";
+    }
+
     private final class Capture implements RecognitionListener {
         final SpeechRecognizer recognizer;
         final boolean local;
         final boolean followUp;
         final String caption;
+        final Runnable startingLimit = this::startupTimeout;
         final Runnable listeningLimit = () -> finish(this, true);
         final Runnable resultLimit = () -> failCapture(this, "识别未返回结果，请重试。");
         boolean finishing;
+        boolean ready;
+        boolean speechDetected;
         boolean sendWhenReady;
         String partial = "";
 
@@ -173,12 +259,27 @@ final class VoiceInput {
             caption = local ? "正在手机上识别，松开发送。" : "正在使用系统语音识别，松开发送。";
         }
 
-        @Override public void onBeginningOfSpeech() {}
-        @Override public void onReadyForSpeech(Bundle params) {}
+        private void startupTimeout() {
+            if (capture == this && !ready && !finishing && !retryWithSystem(this, false)) {
+                failCapture(this, (local ? "手机端语音识别" : "系统语音识别") + "连接超时，请松开后重试。");
+            }
+        }
+
+        @Override public void onBeginningOfSpeech() {
+            if (capture != this) return;
+            speechDetected = true;
+            markReady(this);
+        }
+        @Override public void onReadyForSpeech(Bundle params) { markReady(this); }
         @Override public void onRmsChanged(float rmsdB) {}
         @Override public void onBufferReceived(byte[] buffer) {}
         @Override public void onEvent(int eventType, Bundle params) {}
-        @Override public void onEndOfSpeech() { finish(this, false); }
+        @Override public void onEndOfSpeech() {
+            if (capture != this) return;
+            speechDetected = true;
+            markReady(this);
+            finish(this, false);
+        }
 
         @Override public void onPartialResults(Bundle results) {
             if (capture != this || finishing) return;
@@ -186,7 +287,9 @@ final class VoiceInput {
             if (next.length() > MAX_COMMAND) next = next.substring(0, MAX_COMMAND);
             if (next.isEmpty() || next.equals(partial)) return;
             partial = next;
-            status("recording", caption, partial, "", false);
+            speechDetected = true;
+            if (ready) status("recording", caption, partial, "", false);
+            else markReady(this);
         }
 
         @Override public void onResults(Bundle results) {
@@ -207,17 +310,13 @@ final class VoiceInput {
 
         @Override public void onError(int error) {
             if (capture != this) return;
-            if (local && (error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED || error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE)
-                && SpeechRecognizer.isRecognitionAvailable(activity)) {
-                preferSystem = true;
-                failCapture(this, "手机未安装中文识别模型。重新按住可使用系统语音识别。");
-            } else if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
-                failCapture(this, "麦克风权限未开启，请在系统设置中允许后重试。");
-            } else if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-                failCapture(this, "没有听清，请重新按住说话。");
-            } else {
-                failCapture(this, "语音识别未完成，请重试。");
-            }
+            boolean languageError = error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED
+                || error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE;
+            boolean disconnected = error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED;
+            boolean beforeReady = !ready && (error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_SERVER
+                || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY);
+            if ((languageError || disconnected || beforeReady) && retryWithSystem(this, languageError)) return;
+            failCapture(this, errorHint(local, error));
         }
     }
 
