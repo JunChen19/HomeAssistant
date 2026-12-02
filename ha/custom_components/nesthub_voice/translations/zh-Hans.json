@@ -1,0 +1,49 @@
+{
+  "title": "栖家 · DeepSeek 语音",
+  "config": {
+    "step": {
+      "user": {
+        "title": "连接 DeepSeek",
+        "description": "填写在 DeepSeek 开放平台创建的 API Key。Home Assistant 会将它保存在此集成的配置中。",
+        "data": {
+          "api_key": "DeepSeek API Key"
+        }
+      },
+      "reconfigure": {
+        "title": "更换 DeepSeek API Key",
+        "description": "输入新的 API Key。Home Assistant 会先连接 DeepSeek 验证，再替换当前密钥。",
+        "data": {
+          "api_key": "新的 DeepSeek API Key"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "无法连接 DeepSeek API。请检查网络连接后重试。",
+      "invalid_auth": "DeepSeek 认证失败，请检查 API Key。"
+    },
+    "abort": {
+      "already_configured": "栖家 · DeepSeek 语音已添加。请通过现有集成的「重新配置」更换 API Key。",
+      "already_in_progress": "栖家 · DeepSeek 语音正在配置中。",
+      "reconfigure_successful": "DeepSeek API Key 已更新。"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "设置 DeepSeek 可以使用的项目",
+        "description": "选择 Assist 转入云端处理时可用的脚本和传感器。语音转写文本和工具返回的结果可能会发送给 DeepSeek。",
+        "data": {
+          "scripts": "允许执行的脚本",
+          "read_entities": "允许读取的传感器"
+        },
+        "data_description": {
+          "scripts": "选择无需传入参数就能执行的脚本。",
+          "read_entities": "仅选择你愿意向 DeepSeek 提供状态的传感器。"
+        }
+      }
+    },
+    "error": {
+      "invalid_entities": "请从列表中选择支持的实体。"
+    }
+  }
+}

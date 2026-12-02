@@ -64,6 +64,26 @@
 
 米家云端清单为可选项。将 `ha/custom_components/nesthub_inventory` 放入 Home Assistant 的 `custom_components/`，重启后添加「栖家 · 米家设备清单」。组件沿用 Xiaomi Home 的授权读取该账号可见的设备，令牌保存在 Home Assistant。已发现但缺少可控实体的设备依然可以列在清单里。
 
+### DeepSeek 语音助手
+
+「栖家 · DeepSeek 语音」作为 Home Assistant 自定义集成运行。Assist 可以先在本地匹配内置指令和自定义口令，未匹配的表达交给官方 DeepSeek API。DeepSeek 可以查询你选中的实体，并通过你选中的脚本执行预设动作。HA 原生 Assist 的实体开放设置与 DeepSeek 的脚本和查询清单分别配置。
+
+1. 将 `ha/custom_components/nesthub_voice` 复制到 Home Assistant 的 `/config/custom_components/nesthub_voice`。重启 Home Assistant，在「设置 → 设备与服务 → 添加集成」搜索「栖家 · DeepSeek 语音」。
+2. 在集成表单填写为此助手单独创建的 DeepSeek API Key。凭据保存在 Home Assistant 的集成配置和相应备份中。请通过平时受信任的 HA 登录入口填写，并妥善保管备份。触发云端兜底时，DeepSeek 会收到转写后的指令、最近的对话文本，以及可用脚本和传感器的名称及实体 ID。最近的对话可能包含此前本地回复的状态信息。
+3. 需要示例动作时，将 [语音示例包](ha/examples/nesthub_voice.yaml) 中的 `nesthub_demo_*` 实体 ID 替换成自己的实体，再保存到 `/config/packages/nesthub_voice.yaml`。可在「开发者工具 → 状态」查找实体 ID。按 [HA 配置包说明](https://www.home-assistant.io/docs/configuration/packages/) 在现有 `homeassistant:` 下启用 `packages: !include_dir_named packages`，或沿用已有的配置包目录。只安装所需设备的脚本和引用它们的口令自动化。先检查 HA 配置，再按需重载脚本和自动化或重启。
+4. 在该集成的配置选项里勾选 DeepSeek 可以调用的脚本和可以读取的实体。动作脚本预先绑定目标，不接收模型参数。状态查询可选择实机可用的洗衣机剩余时间、喂食器缺粮、饮水机缺水、猫砂盆集便仓等实体。传感器缺失或不可用时，以助手提示为准。
+5. 在「设置 → 语音助手」新增中文助手，会话代理选「栖家 · DeepSeek 语音」，启用「优先在本地处理命令」。给需要原生本地控制的实体启用 Assist，并配置中文别名。先在 Assist 对话框用文字测试，再配置中文语音识别和播报，在 Home Assistant Companion 手机端按键说话。
+
+| 试说口令 | 预期行为 |
+| --- | --- |
+| 客厅空调设为二十六度制冷 | 示例的本地口令调用制冷脚本。 |
+| 扫地机回去充电 | 示例的本地口令调用回充脚本。 |
+| 能帮我把卧室风扇的风力放轻一档吗 | 本地未匹配时，DeepSeek 可调用已选中的降档脚本。脚本要求风扇正在运行。 |
+| 洗衣机还要多久才结束 | 已选中洗衣机剩余时间实体时，可查询该实体的当前值。 |
+| 把那个关了 | 目标不足以确定时应先追问。 |
+
+自定义脚本可用 `stop` 和 `response_variable` 返回含 `status` 与 `message` 的映射，分别表示实际回读已确认（`confirmed`）、请求已提交（`accepted`）或操作被阻止（`blocked`）。单向红外等无法验证实际状态的动作可返回 `accepted`，并说明结果暂未确认。每个脚本应先验证设备状态与能力。喂食、猫砂盆清洁、洗护启动等动作首批建议保留在页面操作。
+
 ### Android
 
 支持 Android 8.0 及以上。安装构建出的 APK，输入能访问的栖家服务地址并使用同一家庭账号登录。开启手机通知权限后，可在「设置」内测试通知。客户端需要能连接家庭服务才能接收告警。
