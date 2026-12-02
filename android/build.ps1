@@ -67,7 +67,7 @@ else{[IO.File]::Move($pendingPath,$manifestPath)}
 if($Haos){
  $addon=Join-Path $out 'nesthub_monitor'
  [IO.Directory]::CreateDirectory("$addon\release") | Out-Null
- foreach($name in @('config.yaml','Dockerfile','.dockerignore','server.mjs','discovery.mjs','controls.mjs','petkit.mjs','petkit-album.mjs','roborock.mjs','washer-history.mjs','xiaomi.mjs','neakasa.mjs')){
+ foreach($name in @('config.yaml','Dockerfile','.dockerignore','server.mjs','discovery.mjs','controls.mjs','petkit.mjs','petkit-album.mjs','roborock.mjs','washer-history.mjs','xiaomi.mjs','neakasa.mjs','voice.mjs','voice-deepseek.mjs','haos-entrypoint.mjs','voice-component-retire.mjs')){
   Copy-Item -LiteralPath (Join-Path $project $name) -Destination $addon
  }
  Copy-Item -LiteralPath "$project\public" -Destination "$addon\public" -Recurse

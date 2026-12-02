@@ -8,7 +8,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash,randomBytes} from 'node:crypto';
 import {setImmediate,setTimeout as delay} from 'node:timers/promises';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {createContext,runInContext} from 'node:vm';
 import {controlRequest,listControls} from '../controls.mjs';
@@ -53,6 +53,20 @@ function websocket(server,token,getResponse){
 
 test('authorized brands are discovered automatically and alerts survive cross-phone logins and server restarts',async t=>{
  const folder=mkdtempSync(join(tmpdir(),'nesthub-test-')),password=randomBytes(18).toString('hex'),secret=randomBytes(24).toString('hex');
+ const voiceKey=randomBytes(16).toString('hex');
+ const voiceProvider=join(folder,'voice-provider.mjs');
+ writeFileSync(voiceProvider,`const original=globalThis.fetch;
+ globalThis.fetch=(url,options)=>{
+   if(!String(url).startsWith('https://api.deepseek.com/'))return original(url,options);
+   if(options.headers.Authorization!=='Bearer '+${JSON.stringify(voiceKey)})return Promise.resolve(Response.json({}, {status:401}));
+   if(String(url).endsWith('/models'))return Promise.resolve(Response.json({data:[{id:'deepseek-flash'}]}));
+   const {messages}=JSON.parse(options.body), last=messages.at(-1).content;
+   if(last!=='帮我让客厅接台灯的那个通一下电')throw Error('Unexpected cloud request');
+   const catalog=JSON.parse(messages[0].content.split('本次动作清单：').at(-1));
+   const selected=catalog.find(row=>row.device==='智能插座'&&row.action==='打开电源');
+   return Promise.resolve(Response.json({choices:[{finish_reason:'tool_calls',message:{tool_calls:[{type:'function',
+     function:{name:'select_action',arguments:JSON.stringify({id:selected.id})}}]}}]}));
+ };`);
  let food='off',bin='off',haOnline=true,cloudAvailable=true,feederName='双子星',removed=false;
  let feederId='binary_sensor.dual_food_1', plugState='off', brightness=128, publishImmediately=true, allowControl=true, commandGate,manual=0;
  let litterActivity='idle',litterLock='off',television=false;
@@ -139,7 +153,7 @@ test('authorized brands are discovered automatically and alerts survive cross-ph
  ha.listen(0,'127.0.0.1');await once(ha,'listening');t.after(()=>{ha.closeAllConnections();ha.close();});
  let child,base;
  async function start(name='owner'){
-   child=spawn(process.execPath,[fileURLToPath(new URL('../server.mjs',import.meta.url))],{env:{...process.env,PORT:'0',HUB_HOST:'127.0.0.1',NEST_USER:name,NEST_PASSWORD:password,DATA_DIR:folder,POLL_MS:'1000',DISCOVERY_MS:'1000'},stdio:['ignore','pipe','pipe']});
+   child=spawn(process.execPath,['--import',pathToFileURL(voiceProvider).href,fileURLToPath(new URL('../server.mjs',import.meta.url))],{env:{...process.env,PORT:'0',HUB_HOST:'127.0.0.1',NEST_USER:name,NEST_PASSWORD:password,DATA_DIR:folder,POLL_MS:'1000',DISCOVERY_MS:'1000'},stdio:['ignore','pipe','pipe']});
    child.stderr.on('data',()=>{});
    const [line]=await once(child.stdout,'data');base='http://127.0.0.1:'+line.toString().trim().split(' ').pop();
  }
@@ -270,6 +284,21 @@ test('authorized brands are discovered automatically and alerts survive cross-ph
  assert.equal(home.devices.find(d=>d.id===devId).hidden,true);
  assert.equal((await call('device-visibility',second,{...visibility,hidden:false})).data.devices.find(d=>d.id===devId).hidden,false);
  assert.equal((await get(first)).devices.find(d=>d.id===devId).hidden,false);
+ assert.equal((await call('voice/settings')).status,401);
+ assert.equal((await call('voice/settings',first,{devices:[-1]})).status,400);
+ assert.equal((await call('voice/settings',first,{devices:[plug.id],apiKey:'rejected-test-key'})).status,422);
+ assert.equal((await call('voice/settings',first)).data.configured,false);
+ const voiceConfig=(await call('voice/settings',first,{devices:[plug.id,litter.id],apiKey:voiceKey})).data;
+ assert.equal(voiceConfig.configured,true);assert.ok(!JSON.stringify(voiceConfig).includes(voiceKey));
+ assert.deepEqual((await call('voice/settings',second)).data.devices,[plug.id,litter.id]);
+ const beforeVoice=commands.length;
+ assert.equal((await call('voice/command',second,{text:'关闭客厅插座'})).data.reply,'智能插座已执行关闭电源。');
+ assert.deepEqual(commands[beforeVoice],['/api/services/switch/turn_off',{entity_id:'switch.xiaomi_plug'}]);
+ assert.equal((await call('voice/command',second,{text:'帮我让客厅接台灯的那个通一下电'})).data.reply,'智能插座已执行打开电源。');
+ assert.deepEqual(commands[beforeVoice+1],['/api/services/switch/turn_on',{entity_id:'switch.xiaomi_plug'}]);
+ assert.equal((await call('voice/command',second,{text:'不要打开客厅插座'})).status,200);
+ assert.equal(commands.length,beforeVoice+2);
+ assert.match((await call('voice/command',second,{text:'猫砂盆集便仓满了吗'})).data.reply,/未满/);
  removed=true;await until(async()=>!(await get(second)).devices.some(d=>d.id===devId));
  await call('logout',first,{});assert.equal((await call('home',first)).status,401);assert.equal((await call('home',second)).status,200);
  await stop();await start('another');const other=await enter('another');assert.equal((await get(other)).devices.length,0);
@@ -279,6 +308,8 @@ test('authorized brands are discovered automatically and alerts survive cross-ph
  await stop();
  const db=new DatabaseSync(join(folder,'nesthub.sqlite'));assert.notEqual(db.prepare('SELECT secret FROM bridge').get().secret,secret);
  assert.notEqual(db.prepare('SELECT hash FROM users').get().hash,password);
+ assert.ok(db.prepare('SELECT secret FROM voice_settings').get().secret);
+ assert.notEqual(db.prepare('SELECT secret FROM voice_settings').get().secret,voiceKey);
  assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check,'ok');db.close();
 });
 

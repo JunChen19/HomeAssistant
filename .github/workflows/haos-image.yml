@@ -56,7 +56,14 @@ jobs:
           done
           docker logs "$smoke_container"
           test "$ready" = true
-          cmp ha/custom_components/nesthub_voice/manifest.json "$smoke_dir/homeassistant/custom_components/nesthub_voice/manifest.json"
+          docker exec "$smoke_container" node --input-type=module -e '
+            const base = "http://127.0.0.1:8787/api";
+            const auth = await fetch(`${base}/login`, {method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({name:"smoke",password:"local-smoke-password"})});
+            if (!auth.ok) throw Error("login failed");
+            const {token} = await auth.json();
+            const voice = await fetch(`${base}/voice/settings`, {headers:{authorization:`Bearer ${token}`}});
+            if (!voice.ok || (await voice.json()).configured !== false) throw Error("voice settings unavailable");'
+          test ! -e "$smoke_dir/homeassistant/custom_components/nesthub_voice"
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
       - name: Publish versioned image to GHCR
         shell: bash

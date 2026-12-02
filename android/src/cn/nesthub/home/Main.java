@@ -19,6 +19,7 @@ public class Main extends Activity {
     private AppUpdate updates;
     private PetMedia petMedia;
     private PetPlayback petPlayback;
+    private VoiceInput voice;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private String permissionAction="";
     private void message(String value){Toast.makeText(this,value,Toast.LENGTH_LONG).show();}
@@ -55,6 +56,7 @@ public class Main extends Activity {
             }
         });
         updates=new AppUpdate(this,()->web.evaluateJavascript("window.nestUpdateChanged && window.nestUpdateChanged()",null));
+        voice=new VoiceInput(this,()->web.evaluateJavascript("window.nestVoiceChanged && window.nestVoiceChanged()",null));
         web.addJavascriptInterface(new Bridge(),"NestAndroid");setContentView(container);
         web.loadUrl("https://appassets.androidplatform.net/index.html");
         if(Local.prefs(this).getBoolean("enabled",false)&&Listener.permitted(this))
@@ -65,6 +67,9 @@ public class Main extends Activity {
         @JavascriptInterface public String address(){return Local.prefs(Main.this).getString("address","");}
         @JavascriptInterface public String updateInfo(){return updates.info();}
         @JavascriptInterface public void updateAction(){runOnUiThread(updates::action);}
+        @JavascriptInterface public String voiceInfo(){return voice.info();}
+        @JavascriptInterface public void voiceAction(){runOnUiThread(voice::action);}
+        @JavascriptInterface public void voiceCancel(){runOnUiThread(voice::cancel);}
         @JavascriptInterface public String pushStatus(){
             boolean enabled=Local.prefs(Main.this).getBoolean("enabled",false);
             if(!Listener.permitted(Main.this))return "通知权限或告警通知类别未开启";
@@ -73,7 +78,7 @@ public class Main extends Activity {
         @JavascriptInterface public void signOut(){
             Local.clear(Main.this);stopService(new Intent(Main.this,Listener.class));
             getSystemService(NotificationManager.class).cancelAll();
-            runOnUiThread(()->{petPlayback.close();updates.signedOut();});
+            runOnUiThread(()->{voice.cancel();petPlayback.close();updates.signedOut();});
         }
         @JavascriptInterface public void notificationAction(String action){runOnUiThread(()->notifications(action));}
         @JavascriptInterface public void playPetkitMedia(String path){runOnUiThread(()->{if(!isDestroyed()&&!isFinishing())petPlayback.play(path);});}
@@ -108,7 +113,7 @@ public class Main extends Activity {
             worker.execute(()->{
                 int status=503;String body="{\"error\":\"无法连接家庭服务器，请检查地址、网络和证书。\"}";boolean start=false;
                 try{
-                    if(!(method.equals("GET")&&path.equals("home")||method.equals("POST")&&path.matches("login|logout|bridge|sync|control|device-map|device-visibility|petkit-action|petkit-care|petkit-camera|petkit-album|washer-history")))throw new IOException();
+                    if(!(method.equals("GET")&&path.matches("home|voice/settings")||method.equals("POST")&&path.matches("login|logout|bridge|sync|control|device-map|device-visibility|petkit-action|petkit-care|petkit-camera|petkit-album|washer-history|voice/settings|voice/command")))throw new IOException();
                     JSONObject payload=new JSONObject(raw),auth=Local.auth(Main.this);
                     String server=path.equals("login")?Net.address(payload.getString("server")):auth.getString("server");
                     payload.remove("server");
@@ -150,6 +155,7 @@ public class Main extends Activity {
         super.onRequestPermissionsResult(code,perms,results);
         boolean granted=results.length>0&&results[0]==PackageManager.PERMISSION_GRANTED;
         if(code==PetMedia.SAVE_PERMISSION)petMedia.galleryPermissionReturned(granted);
+        if(code==VoiceInput.RECORD_PERMISSION)voice.permissionReturned(granted);
         if(code==61){
             if(granted)notifications(permissionAction);
             else message("通知权限未开启，可在设置页重新启用。");
@@ -165,6 +171,6 @@ public class Main extends Activity {
         if(web!=null)web.evaluateJavascript("window.nestResume && window.nestResume()",null);
         if(updates!=null)updates.check(false);
     }
-    @Override protected void onStop(){petPlayback.close();super.onStop();}
-    @Override public void onDestroy(){updates.close();petMedia.close();worker.shutdownNow();web.removeJavascriptInterface("NestAndroid");web.destroy();super.onDestroy();}
+    @Override protected void onStop(){voice.cancel();petPlayback.close();super.onStop();}
+    @Override public void onDestroy(){voice.close();updates.close();petMedia.close();worker.shutdownNow();web.removeJavascriptInterface("NestAndroid");web.destroy();super.onDestroy();}
 }

@@ -1,0 +1,201 @@
+const controlsByDomain = {
+  light: ['power', 'brightness'], switch: ['power'],
+  fan: ['power', 'speed', 'oscillation'], humidifier: ['power', 'humidity'],
+  climate: ['power', 'temperature', 'humidity', 'mode'],
+  vacuum: ['start', 'pause', 'dock'],
+  media_player: ['play', 'pause', 'next_track', 'previous_track', 'volume', 'volume_up', 'volume_down', 'mute'],
+};
+const actionLabels = {
+  power: '电源开关', brightness: '设置亮度', speed: '设置风速', oscillation: '设置摇头',
+  temperature: '设置温度', humidity: '设置湿度', mode: '设置运行模式',
+  start: '开始清扫', pause: '暂停', dock: '返回基座充电',
+  play: '继续播放', next_track: '下一首', previous_track: '上一首', volume: '设置音量',
+  volume_up: '提高音量', volume_down: '降低音量', mute: '设置静音',
+};
+const types = {
+  feeder: '喂食器', fountain: '饮水机', litter: '猫砂盆', washer: '洗衣机', vacuum: '扫地机', dock: '扫地机基座',
+  light: '灯', fan: '风扇', plug: '插座', dryer: '除湿机', speaker: '音箱',
+};
+const xiaomiDomains={plug:['switch'],fan:['fan'],heater:['climate'],dryer:['humidifier','climate','switch'],
+  speaker:['media_player'],tv:['media_player'],vacuum:['vacuum'],camera:[],doorbell:[]};
+
+const normalize = value => String(value??'').normalize('NFKC').toLowerCase().replace(/[\s，,。！？!?、]/gu,'');
+const has = (map, key) => Object.hasOwn(map,key);
+const yesNo = (value, yes='是', no='否') => value===true?yes:value===false?no:null;
+const metricText = item => item?.value!=null?[item.value,item.unit].filter(Boolean).join(' '):null;
+
+function readouts(device) {
+  const {petkit, neakasa, roborock, xiaomi} = device;
+  const state={online:'在线',offline:'离线',unknown:'状态未知',inventory:'暂未同步状态'}[device.status]??null;
+  const rows=[['status','设备状态',state]];
+  if(petkit?.kind==='feeder') {
+    const [first,second]=petkit.hoppers??[];
+    const next=petkit.next;
+    rows.push(['food','两仓余粮',[first,second].map((row,index)=>`${index+1} 号仓${yesNo(row?.low,'缺粮','余粮正常')??'状态未知'}`).join('，')],
+      ['next','下一餐时间',next?`${next.at} ${String(next.hour).padStart(2,'0')}:${String(next.minute).padStart(2,'0')}`:null]);
+  }
+  if(petkit?.kind==='fountain') rows.push(['water','饮水机缺水',yesNo(petkit.waterLow,'缺水','水量正常')],
+    ['filter','滤芯剩余天数',petkit.filterDays==null?null:`${petkit.filterDays} 天`],
+    ['pump','水泵状态',yesNo(petkit.pump,'正在运行','未运行')]);
+  if(neakasa) rows.push(['bin','集便仓状态',yesNo(neakasa.binFull,'已满','未满')],
+    ['litter','猫砂余量',neakasa.litterLevel==null?null:`${neakasa.litterLevel} %`],
+    ['activity','猫砂盆运行状态',({idle:'空闲',cleaning:'正在清洁',leveling:'正在平整',occupied:'使用中'})[neakasa.activity]??neakasa.activity]);
+  if(roborock?.kind==='vacuum') rows.push(['battery','扫地机电量',metricText(roborock.battery)],['activity','当前清扫状态',roborock.status||roborock.activity]);
+  if(roborock?.kind==='washer') rows.push(['remaining','洗衣剩余时间',metricText(roborock.remaining)],['activity','当前洗护阶段',roborock.activity]);
+  if(roborock?.kind==='dock') rows.push(['fault','基座故障',roborock.dockFault]);
+  for(const [key,label] of [['room_temperature','当前温度'],['room_humidity','当前湿度'],['battery','电量']]) {
+    const metric=xiaomi?.metrics?.find(item=>item.label===label);
+    if(metric) rows.push([key,label,metricText(metric)]);
+  }
+  return rows;
+}
+
+function safeOperations(device, group) {
+  if(!['xiaomi_home','roborock'].includes(device.source)||group.remote) return [];
+  const domain=group.entity.split('.')[0];
+  if(device.source==='roborock'&&!(device.roborock?.kind==='vacuum'&&domain==='vacuum')) return [];
+  if(/门锁|门禁|阀门|报警|防盗|断路器|总闸|燃气|lock|valve|alarm|breaker/i.test(`${device.name} ${group.name??''}`))return [];
+  const primary=xiaomiDomains[device.xiaomi?.kind];
+  if(primary&&!primary.includes(domain))return [];
+  const riskyHeat=/取暖|热水器|电暖|暖风|heater|kettle/i.test(`${device.name} ${device.model}`)&&!/空调|aircondition|\.airc\./i.test(`${device.name} ${device.model}`);
+  if(riskyHeat&&domain!=='climate') return [];
+  return group.operations.flatMap(op=>{
+    if(!controlsByDomain[domain]?.includes(op.key)||op.confirm) return [];
+    if(op.kind==='power')return [
+      ...(op.canTurnOn&&!riskyHeat?[{...op,key:'power',fixed:true,label:'打开电源'}]:[]),
+      ...(op.canTurnOff?[{...op,key:'power',fixed:false,label:'关闭电源'}]:[]),
+    ];
+    if(riskyHeat)return [];
+    if(op.kind==='choice'&&op.key==='mode'&&domain==='climate') {
+      const options=op.options.filter(value=>['cool','dry','fan_only','off'].includes(value));
+      return options.length?[{...op,options}]:[];
+    }
+    return [op];
+  });
+}
+
+export function voiceDevice(row) {
+  const device={...JSON.parse(row.snapshot),id:row.id,source:row.source,name:row.name,brand:row.brand};
+  const kind=device.roborock?.kind||device.petkit?.kind||(device.neakasa?'litter':device.xiaomi?.kind);
+  const type=kind==='heater'&&/空调|aircondition|\.airc\./i.test(`${device.name} ${device.model}`)?'空调':types[kind];
+  const controls=(device.controls??[]).flatMap(group=>safeOperations(device,group).map(operation=>({entity:group.entity,operation})));
+  const aliases=[device.name,type,...(device.area?[device.area+device.name,type&&device.area+type]:[])].filter(Boolean).map(normalize);
+  return {...device,aliases:[...new Set(aliases)],reads:readouts(device),voiceControls:controls};
+}
+
+export function voiceTargets(devices) {
+  const targets=[];
+  const add=(device, action, handle, value)=>{
+    const {name:deviceName,area}=device;
+    targets.push({id:`a${targets.length+1}`,device,action,handle,option:{deviceName,area,action,...(value&&{value})}});
+  };
+  for(const device of devices) {
+    for(const [key,label] of device.reads)add(device,`查询${label}`,{read:key});
+    for(const {entity,operation:op} of device.voiceControls) {
+      const value=op.kind==='number'?{kind:'number',min:op.min,max:op.max,step:op.step}:
+        op.kind==='choice'?{kind:'choice',options:op.options}:undefined;
+      const action=has(op,'fixed')?op.label:actionLabels[op.key];
+      add(device,action,{entity,key:op.key,...(has(op,'fixed')&&{fixed:op.fixed})},value);
+    }
+  }
+  return targets;
+}
+
+const readPhrases = {
+  status:/^(?:状态|状态如何|在线吗|离线了吗|在线不在线)$/,
+  food:/^(?:缺粮吗|缺不缺粮|还有粮吗|两仓都有粮吗|粮还够吗)$/,
+  next:/^(?:下[一]?餐几点|什么时候喂粮|下顿几点)$/,
+  water:/^(?:缺水吗|缺不缺水|水还够吗)$/,
+  filter:/^(?:滤芯还剩几天|滤芯剩余天数)$/,
+  pump:/^(?:水泵在运行吗|水泵开了吗)$/,
+  bin:/^(?:集便仓满了吗|垃圾仓满了吗)$/,
+  litter:/^(?:猫砂还剩多少|猫砂还有多少)$/,
+  remaining:/^(?:还剩多久|还有多久洗完|多久洗完|什么时候洗完)$/,
+  activity:/^(?:现在洗到哪一步了|现在在做什么|正在干什么|现在空闲吗|洗完了吗)$/,
+  battery:/^(?:还有多少电|电量多少|电量还剩多少)$/,
+  room_temperature:/^(?:现在多少度|当前温度是多少|当前温度)$/,
+  room_humidity:/^(?:当前湿度是多少|当前湿度)$/,
+};
+const commands = {
+  start:/^(?:开始清扫|开始扫地|开始|启动清扫)$/,
+  dock:/^(?:回去充电|回基座|返回基座|回充|回充电座)$/,
+  pause:/^(?:暂停|暂停清扫|暂停播放)$/,
+  play:/^(?:继续播放|开始播放|播放)$/,
+  next_track:/^下一首$/,
+  previous_track:/^上一首$/,
+  volume_up:/^(?:音量调大|音量加大|提高音量)$/,
+  volume_down:/^(?:音量调小|音量降低|降低音量)$/,
+};
+const numeric = {
+  temperature:/^(?:把)?(?:温度)?(?:调到|设为|设置到|设到)([\d.〇零一二两三四五六七八九十百]+)(?:摄氏)?度$/,
+  humidity:/^(?:把)?(?:目标)?湿度(?:调到|设到|设为|设置到)(?:百分之)?([\d〇零一二两三四五六七八九十百]+)%?$/,
+  speed:/^(?:把)?(?:风速|风力)?(?:调到|设到|设为)(百分之)?([\d〇零一二两三四五六七八九十百]+)(%)?$/,
+  volume:/^(?:把)?音量(?:调到|设到|设为)(?:百分之)?([\d〇零一二两三四五六七八九十百]+)%?$/,
+  brightness:/^(?:把)?亮度(?:调到|设到|设为)(?:百分之)?([\d〇零一二两三四五六七八九十百]+)%?$/,
+};
+const digits={〇:0,零:0,一:1,二:2,两:2,三:3,四:4,五:5,六:6,七:7,八:8,九:9};
+function amount(text) {
+  if(/^\d+(?:\.\d+)?$/.test(text))return Number(text);
+  if(text==='一百')return 100;
+  if(has(digits,text))return digits[text];
+  const tens=/^([一二两三四五六七八九])?十([一二两三四五六七八九])?$/.exec(text);
+  return tens?(digits[tens[1]]??1)*10+(digits[tens[2]]??0):NaN;
+}
+
+function phraseValue(target, phrase) {
+  const {handle,option}=target;
+  if(handle.read)return readPhrases[handle.read]?.test(phrase)?{}:null;
+  if(has(handle,'fixed')) {
+    const pattern=handle.fixed?/^(?:把)?(?:打开|开启|开一下|启动|开)$/ : /^(?:把)?(?:关闭|关掉|关一下|关|停掉)$/;
+    return pattern.test(phrase)?{}:null;
+  }
+  if(option.value?.kind==='number') {
+    const part=numeric[handle.key]?.exec(phrase);
+    if(!part)return null;
+    if(handle.key==='speed'&&!part[1]&&!part[3])return null;
+    return {value:amount(handle.key==='speed'?part[2]:part[1])};
+  }
+  if(handle.key==='mode') {
+    const mode=/^(?:切到|设置为|开)?(制冷|除湿|送风)(?:模式)?$/.exec(phrase)?.[1];
+    return mode?{value:{制冷:'cool',除湿:'dry',送风:'fan_only'}[mode]}:null;
+  }
+  if(handle.key==='oscillation'||handle.key==='mute') {
+    const pairs=handle.key==='oscillation'?['打开摇头','关闭摇头']:['静音','取消静音'];
+    return pairs.includes(phrase)?{value:pairs[0]===phrase?'on':'off'}:null;
+  }
+  return commands[handle.key]?.test(phrase)?{}:null;
+}
+
+export function localVoice(text, targets) {
+  const phrase=normalize(text).replace(/^(?:请|帮我)/u,'').replace(/(?:一下|吧)$/u,'');
+  const matches=[];
+  for(const target of targets) {
+    for(const alias of target.device.aliases) {
+      if(!alias||!phrase.includes(alias))continue;
+      const offset=phrase.indexOf(alias);
+      const value=phraseValue(target,phrase.slice(0,offset)+phrase.slice(offset+alias.length));
+      if(value)matches.push({targetId:target.id,...value,device:target.device,score:alias.length});
+    }
+  }
+  if(!matches.length)return null;
+  const best=Math.max(...matches.map(match=>match.score));
+  const distinct=[...new Map(matches.filter(match=>match.score===best).map(match=>[match.targetId,match])).values()];
+  if(distinct.length===1)return {targetId:distinct[0].targetId,value:distinct[0].value};
+  const labels=[...new Set(distinct.map(({device})=>`${device.area?device.area+'的':''}${device.name}`))].slice(0,4);
+  return {question:labels.length>1?`你指的是${labels.join('，还是')}？`:'这台设备有多个同类控制，请说得更具体一些？'};
+}
+
+export function voiceValue(target, provided) {
+  const {value}=target.option;
+  if(!value)return provided===undefined?{valid:true,value:target.handle.fixed}:{valid:false};
+  const valid=value.kind==='choice'?value.options.includes(provided):
+    Number.isFinite(provided)&&provided>=value.min&&provided<=value.max&&
+    Math.abs((provided-value.min)/value.step-Math.round((provided-value.min)/value.step))<0.00001;
+  return {valid,value:provided};
+}
+
+export function readVoiceTarget(device, key) {
+  if(key!=='status'&&['offline','unknown','inventory'].includes(device?.status))return '当前状态未知。';
+  const value=device?.reads.find(row=>row[0]===key)?.[2];
+  return value==null||value===''?'当前状态未知。':`${device.name}，${value}。`;
+}

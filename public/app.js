@@ -1,8 +1,11 @@
 'use strict';
 const app=document.querySelector('#app'),nav=document.querySelector('nav'),native=window.NestAndroid;
-const appVersion='0.1.6';
+const appVersion='0.1.7';
+const nativeVoice=typeof native?.voiceInfo==='function'&&typeof native.voiceAction==='function'&&typeof native.voiceCancel==='function';
 let session=native?native.account():sessionStorage.getItem('nest.name'),data=null,tab='总览',detail=0,filter='',timer,seq=0,working=false;
 let controlPending=false, autoRefreshing=false, refreshFailed=false, lastRefresh=0;
+let voiceComposerOpen=false, voiceTextDraft='', voiceTextState=null, voiceRequest=0;
+let voiceSettings=null, voiceSettingsPending=false, voiceSettingsError='', voiceSettingsRequest=0;
 const pending=new Map(), tabs=['总览','设备','记录','设置'];
 const sourceInfo=[
  {id:'xiaomi_home',name:'米家',integration:'Xiaomi Home',icon:'xiaomi.svg'},
@@ -19,7 +22,7 @@ function finish(status,payload,ok,no){
  if(status===401&&session){clearLogin();loginPage();}
  no(Error(payload.error||'请求失败，请稍后再试。'));
 }
-function clearLogin(){if(native)native.signOut();else{sessionStorage.removeItem('nest.token');sessionStorage.removeItem('nest.name');}session='';data=null;detail=0;tab='总览';filter='';refreshFailed=false;lastRefresh=0;robotMapRequest=null;washerOlder=null;resetPetkitDetail();}
+function clearLogin(){resetVoice();voiceSettings=null;voiceSettingsPending=false;voiceSettingsError='';voiceSettingsRequest++;if(native)native.signOut();else{sessionStorage.removeItem('nest.token');sessionStorage.removeItem('nest.name');}session='';data=null;detail=0;tab='总览';filter='';refreshFailed=false;lastRefresh=0;robotMapRequest=null;washerOlder=null;resetPetkitDetail();}
 async function api(path,body){
  const method=body===undefined?'GET':'POST';
  if(native)return new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});native.request(id,path,method,JSON.stringify(body||{}));});
@@ -59,10 +62,70 @@ function hiddenDevices(){
 }
 function overview(){
  const active=data.rules.filter(r=>r.active);
- return '<section class="hero"><strong>家庭设备监控</strong><h1>'+active.length+' 项待处理</h1><small>'+data.devices.length+' 台设备 · '+data.rules.length+' 项监控</small></section>'+
+ const heading='<strong>家庭设备监控</strong><h1>'+active.length+' 项待处理</h1><small>'+data.devices.length+' 台设备 · '+data.rules.length+' 项监控</small>';
+ return (nativeVoice?'<section class="hero overview-hero"><div class="overview-hero-copy">'+heading+'</div>'+
+   '<div class="overview-voice-actions"><button type="button" class="primary voice-mic" data-voice><img src="assets/microphone.svg" alt=""><span>开始语音</span></button>'+
+   '<button type="button" class="voice-type" data-voice-toggle aria-expanded="false" aria-controls="voice-composer">输入指令</button></div></section>'+voicePanel():
+   '<section class="hero">'+heading+'</section>')+
  (!data.devices.length?'<div class="card"><h3>连接你的品牌账号</h3><p class="info">在 Home Assistant 授权一次，设备和支持的告警会自动同步到这个家庭账号。</p><button data-tab="设备" data-brands>连接品牌</button></div>':'')+
  '<h2>需要关注</h2>'+(active.map(r=>'<button class="card" data-device="'+r.device+'"><b>'+esc(device(r.device)?.name)+' · '+esc(r.label)+'</b><br><small>'+(r.available?'请检查设备':'上次异常仍未确认恢复')+'</small></button>').join('')||'<div class="card">'+(data.rules.length?'当前没有待处理的异常。':'目前没有可自动监控的告警。')+'</div>')+
  '<div class="row between"><h2>最近动态</h2><button class="link" data-tab="记录">全部记录</button></div>'+historyRows(data.events.slice(0,3));
+}
+function voicePanel(){
+ return '<div id="voice-panel"><section class="card voice-card" data-voice-status hidden aria-label="语音助手">'+
+   '<div role="status" aria-atomic="true"><p data-voice-message hidden></p><p data-voice-text hidden></p><p data-voice-reply hidden></p></div>'+
+   '<button type="button" data-voice-cancel hidden>取消</button></section>'+
+   '<form id="voice-composer" class="card voice-card" data-voice-composer hidden><label for="voice-command">输入家庭指令</label>'+
+   '<div class="row voice-compose-row"><input id="voice-command" name="command" maxlength="240" required autocomplete="off" value="'+esc(voiceTextDraft)+'">'+
+   '<button type="submit" class="primary">发送</button></div></form></div>';
+}
+function nativeVoiceStatus(){
+ try{return JSON.parse(native.voiceInfo())||{};}catch{return {phase:'error',message:'语音助手暂时无法使用。'};}
+}
+const voiceBusy=phase=>phase==='starting'||phase==='recording'||phase==='recognizing'||phase==='ready'||phase==='sending';
+function resetVoice(){
+ voiceComposerOpen=false;voiceTextDraft='';voiceTextState=null;voiceRequest++;
+ if(nativeVoice)native.voiceCancel();
+}
+function syncVoiceOverview(){
+ const panel=app.querySelector('#voice-panel');
+ if(!panel)return;
+ const state=voiceTextState||nativeVoiceStatus(),phase=state.phase||'idle';
+ const mic=app.querySelector('[data-voice]'),toggle=app.querySelector('[data-voice-toggle]');
+ const labels={starting:'正在开启',recording:'结束录音',recognizing:'识别中…',ready:'发送语音',sending:'处理中…'};
+ mic.querySelector('span').textContent=labels[phase]||(!voiceTextState&&state.followUp?'继续说':'开始语音');
+ mic.disabled=['starting','recognizing','sending'].includes(phase);
+ mic.classList.toggle('recording',phase==='recording');
+ const composer=panel.querySelector('[data-voice-composer]');
+ composer.hidden=!voiceComposerOpen;
+ toggle.setAttribute('aria-expanded',String(voiceComposerOpen));
+ toggle.disabled=voiceBusy(phase)&&!voiceTextState;
+ composer.elements.command.disabled=mic.disabled||voiceBusy(phase);
+ composer.querySelector('button').disabled=composer.elements.command.disabled;
+ const message=state.message||({starting:'正在开启麦克风…',recording:'正在录音，再点一次结束。',recognizing:'正在识别…',ready:'请核对识别结果后发送。',sending:'正在处理指令…'})[phase]||'';
+ for(const [selector,value] of [['message',message],['text',state.text?'你：'+state.text:''],['reply',state.reply||'']]){
+   const line=panel.querySelector('[data-voice-'+selector+']');
+   if(line.textContent!==value)line.textContent=value;
+   line.hidden=!value;
+ }
+ panel.querySelector('[data-voice-status]').hidden=phase==='idle'&&!message;
+ panel.querySelector('[data-voice-cancel]').hidden=!['starting','recording','recognizing','ready'].includes(phase);
+}
+async function submitVoiceText(form){
+ const state=voiceTextState||nativeVoiceStatus();
+ if(voiceBusy(state.phase))return;
+ const text=form.elements.command.value.trim();
+ if(!text)return;
+ const request=++voiceRequest;
+ voiceTextState={phase:'sending',text};syncVoiceOverview();
+ try{
+   const result=await api('voice/command',{text,followUp:state.followUp===true});
+   if(request!==voiceRequest)return;
+   voiceTextState={...result,phase:'result'};voiceTextDraft='';
+   app.querySelector('[data-voice-composer]').elements.command.value='';
+   if(!result.followUp)void refreshVisible();
+ }catch(error){if(request===voiceRequest)voiceTextState={phase:'error',message:error.message};}
+ if(request===voiceRequest)syncVoiceOverview();
 }
 function historyRows(rows){return rows.length?rows.map(e=>'<article class="card">'+badge(({alarm:'异常',offline:'连接中断',recovery:'恢复'})[e.kind]||'记录',e.kind==='recovery'?'':'bad')+'<h3>'+esc(e.title)+'</h3><div>'+esc(e.message)+'</div><small>'+when(e.time)+'</small></article>').join(''):'<div class="card">暂无告警记录</div>';}
 function picture(d){return '<img src="assets/'+(d.image==='generic'?'mark.svg':esc(d.image)+'.jpg')+'" alt="">';}
@@ -159,6 +222,7 @@ function settings(){
  const b=data.bridge;
  return '<h1>家庭设置</h1><div class="card"><strong>当前账号 · '+esc(session)+'</strong><div class="sub">同一家庭账号的设备、授权和记录由家庭服务器统一管理。</div></div>'+
  (native?.updateInfo?'<section class="card" id="app-update"><h3>应用更新</h3><div class="sub" data-update-version></div><p class="info" role="status"></p><button data-update>检查更新</button></section>':'')+
+ (!native||nativeVoice?'<section class="card voice-settings" id="voice-settings"><h3>语音助手</h3><div data-voice-settings-content></div></section>':'')+
  (native?'<section class="card"><h3>手机通知</h3><p class="info">'+esc(native.pushStatus())+'</p><div class="pushrow"><button data-push>开启接收</button><button data-stop>暂停接收</button><button data-test>测试通知</button></div></section>':'')+
  '<div class="card"><h3>品牌授权</h3><p class="info">在 Home Assistant 添加对应集成并完成授权，返回栖家同步设备。</p><button data-tab="设备" data-brands>查看品牌</button></div>'+
  (b?.url==='http://supervisor/core'?'<div class="card"><strong>Home Assistant</strong><div class="sub">使用 HAOS 内置连接 · 最近读取 '+when(b.last_ok)+'</div></div>':
@@ -166,10 +230,70 @@ function settings(){
  '<section class="card"><h3>关于栖家</h3><div class="sub">项目版本 '+appVersion+'</div></section>'+
  '<div class="actions"><button data-logout>退出登录</button></div>';
 }
+function renderVoiceSettings(){
+ const section=app.querySelector('[data-voice-settings-content]');
+ if(!section)return;
+ if(!voiceSettings){
+   section.innerHTML='<p class="info" role="status">'+esc(voiceSettingsError||'正在读取语音设置…')+'</p>'+
+     (voiceSettingsError?'<button type="button" data-voice-settings-retry>重试</button>':'');
+   return;
+ }
+ const selected=new Set(voiceSettings.devices),devices=voiceSettings.candidates;
+ const choices=devices.map(item=>{
+   const subtitle=[item.area,item.brand,item.summary].filter(Boolean).join(' · ');
+   return '<label class="voice-choice"><input type="checkbox" name="device" value="'+esc(item.id)+'"'+(selected.has(item.id)?' checked':'')+'>'+
+     '<span><strong>'+esc(item.name)+'</strong>'+(subtitle?'<span class="sub">'+esc(subtitle)+'</span>':'')+'</span></label>';
+ }).join('');
+ section.innerHTML='<form data-voice-settings-form><fieldset class="voice-config"'+(voiceSettingsPending?' disabled':'')+'>'+
+   '<label for="voice-api-key">DeepSeek API Key</label><input id="voice-api-key" name="apiKey" type="password" maxlength="256" autocomplete="off" spellcheck="false" aria-describedby="voice-key-status">'+
+   '<p class="sub" id="voice-key-status">'+(voiceSettings.configured?'已保存 Key。留空可保留现有 Key。':'可选，用于补充无法直接匹配的指令。')+'</p>'+
+   '<fieldset class="voice-device-list"><legend>允许语音控制的设备</legend>'+
+     (choices||'<p class="sub">还没有支持语音控制的设备。请先同步设备。</p>')+'</fieldset>'+
+   '<div class="actions"><button type="submit" class="primary">保存语音设置</button>'+
+     (voiceSettings.configured?'<button type="button" data-voice-key-remove>移除 Key</button>':'')+'</div></fieldset>'+
+   '<p class="info" role="status" data-voice-settings-message hidden></p></form>';
+}
+async function loadVoiceSettings(){
+ if(voiceSettingsPending)return;
+ const request=++voiceSettingsRequest;
+ voiceSettingsPending=true;voiceSettingsError='';renderVoiceSettings();
+ try{
+   const next=await api('voice/settings');
+   if(request===voiceSettingsRequest)voiceSettings=next;
+ }catch(error){if(request===voiceSettingsRequest)voiceSettingsError=error.message;}
+ if(request===voiceSettingsRequest){voiceSettingsPending=false;renderVoiceSettings();}
+}
+function voiceSettingsMessage(form, text){
+ const status=form?.querySelector('[data-voice-settings-message]');
+ if(status){status.textContent=text;status.hidden=!text;}
+}
+async function saveVoiceSettings(form, removeKey=false){
+ if(voiceSettingsPending)return;
+ const fields=new FormData(form),devices=fields.getAll('device').map(Number);
+ const key=form.elements.apiKey.value.trim(),payload={devices};
+ if(removeKey)payload.apiKey=null;
+ else if(key)payload.apiKey=key;
+ form.elements.apiKey.value='';
+ const request=++voiceSettingsRequest;
+ voiceSettingsPending=true;form.querySelector('fieldset').disabled=true;
+ voiceSettingsMessage(form,'正在保存…');
+ try{
+   const next=await api('voice/settings',payload);
+   if(request!==voiceSettingsRequest)return;
+   voiceSettings=next;voiceSettingsPending=false;renderVoiceSettings();
+   voiceSettingsMessage(app.querySelector('[data-voice-settings-form]'),removeKey?'已移除 DeepSeek Key。':'已保存语音设置。');
+ }catch(error){
+   if(request!==voiceSettingsRequest)return;
+   voiceSettingsPending=false;
+   const current=app.querySelector('[data-voice-settings-form]');
+   if(current){current.querySelector('fieldset').disabled=false;voiceSettingsMessage(current,error.message);}
+ }
+}
 function draw(){if(!session)return loginPage();navBar();if(!data)return;
  const errors=[data.bridge?.error,data.sync?.error,refreshFailed?'家庭服务刷新失败，当前显示上次数据。':''];
  const current=tab==='设备'&&device(detail);
  const wasFocused=document.activeElement;
+ const previousVoiceSettings=tab==='设置'?app.querySelector('#voice-settings'):null;
  const open=current?.roborock?new Set(Array.from(app.querySelectorAll('[data-roborock-panel][open]'),node=>node.dataset.roborockPanel)):null;
  const openHome=new Set(Array.from(app.querySelectorAll('[data-home-device-panel][open]'),node=>node.dataset.homeDevicePanel));
  const previousPet=app.querySelector('.pet-detail');
@@ -177,7 +301,17 @@ function draw(){if(!session)return loginPage();navBar();if(!data)return;
    new Set(Array.from(previousPet.querySelectorAll('[data-pet-panel][open]'),node=>node.dataset.petPanel)):null;
  app.innerHTML=errors.filter(Boolean).map(e=>'<p class="error">'+esc(e)+'</p>').join('')+
   (tab==='总览'?overview():tab==='设备'?devicesView(open,openHome):tab==='记录'?'<h1>告警记录</h1>'+historyRows(data.events):settings());
- if(tab==='设置')window.nestUpdateChanged();
+ if(tab==='总览')syncVoiceOverview();
+ if(tab==='设置'){
+   window.nestUpdateChanged();
+   if(previousVoiceSettings){
+     app.querySelector('#voice-settings').replaceWith(previousVoiceSettings);
+     if(previousVoiceSettings.contains(wasFocused))wasFocused.focus({preventScroll:true});
+   }else if(app.querySelector('#voice-settings')){
+     renderVoiceSettings();
+     if(!voiceSettings&&!voiceSettingsPending&&!voiceSettingsError)void loadVoiceSettings();
+   }
+ }
  updateRoborockMap(current);
  if(current?.petkit){
    const panel=app.querySelector('.pet-detail');
@@ -192,7 +326,7 @@ function draw(){if(!session)return loginPage();navBar();if(!data)return;
    next?.focus({preventScroll:true});
  }
 }
-const editingControl=()=>editingPetkit()||document.activeElement?.matches('.control-editor input, .control-editor select');
+const editingControl=()=>editingPetkit()||document.activeElement?.matches('.control-editor input, .control-editor select, [data-voice-composer] input');
 async function refresh(automatic=false){
  const before=session,previous=data;
  const next=await api('home');
@@ -250,6 +384,8 @@ function authorize(id){
 }
 document.addEventListener('submit',async e=>{
  e.preventDefault();
+ if(e.target.matches('[data-voice-composer]'))return submitVoiceText(e.target);
+ if(e.target.matches('[data-voice-settings-form]'))return saveVoiceSettings(e.target);
  if(e.target.matches('form[data-pet-form]'))return petHandleForm(e.target);
  if(e.target.matches('form[data-control]')){
    const field=e.target.elements.namedItem('value');
@@ -271,19 +407,34 @@ document.addEventListener('submit',async e=>{
   await refresh();
  }catch(error){failure(error);}finally{working=false;btn.disabled=false;}
 });
+document.addEventListener('input',e=>{if(e.target.id==='voice-command')voiceTextDraft=e.target.value;});
 document.addEventListener('click',async e=>{
  const b=e.target.closest('button');if(!b||b.type==='submit'&&b.closest('form'))return;
  try{
+  if(b.hasAttribute('data-voice')){voiceTextState=null;native.voiceAction();syncVoiceOverview();return;}
+  if(b.hasAttribute('data-voice-cancel')){resetVoice();syncVoiceOverview();return;}
+  if(b.hasAttribute('data-voice-toggle')){
+    voiceComposerOpen=!voiceComposerOpen;syncVoiceOverview();
+    if(voiceComposerOpen)document.getElementById('voice-command').focus();
+    return;
+  }
+  if(b.hasAttribute('data-voice-settings-retry'))return await loadVoiceSettings();
+  if(b.hasAttribute('data-voice-key-remove')){
+    if(confirm('移除 DeepSeek API Key？已匹配的本地指令仍可使用。'))await saveVoiceSettings(b.closest('form'),true);
+    return;
+  }
   if(b.dataset.pet)return await petHandleClick(b);
   if(b.dataset.washerOlder)return await loadOlderWasherHistory(Number(b.dataset.washerOlder));
   if(b.hasAttribute('data-control'))return await sendControl(b,b.hasAttribute('data-value')?b.dataset.value==='true':undefined);
   if(b.dataset.tab){
+    if(tab==='总览'&&b.dataset.tab!=='总览')resetVoice();
+    if(tab==='设置'&&b.dataset.tab!=='设置'&&!voiceSettingsPending){voiceSettings=null;voiceSettingsError='';}
     tab=b.dataset.tab;detail=0;resetPetkitDetail();draw();
     const heading=b.hasAttribute('data-brands')&&document.getElementById('brand-authorization');
     if(heading)heading.scrollIntoView();else window.scrollTo(0,0);
     return;
   }
-  if(b.dataset.device){tab='设备';detail=Number(b.dataset.device);resetPetkitDetail();draw();window.scrollTo(0,0);return;}
+  if(b.dataset.device){if(tab==='总览')resetVoice();tab='设备';detail=Number(b.dataset.device);resetPetkitDetail();draw();window.scrollTo(0,0);return;}
   if(Object.hasOwn(b.dataset,'filter')){filter=b.dataset.filter;draw();return;}
   if(b.dataset.visibility)return await changeDeviceVisibility(b);
   if(b.dataset.authorize){authorize(b.dataset.authorize);return;}
@@ -316,8 +467,14 @@ window.nestUpdateChanged=()=>{
  button.classList.toggle('primary',phase==='ready');
 };
 window.nestPushChanged=()=>{if(session&&tab==='设置')draw();};
+window.nestVoiceChanged=()=>{
+ if(!session||tab!=='总览'||!nativeVoice)return;
+ syncVoiceOverview();
+ const state=nativeVoiceStatus();
+ if(!voiceTextState&&state.phase==='result'&&!state.followUp)void refreshVisible();
+};
 window.nestResume=()=>{void refreshVisible();};
-window.nestBack=()=>{if(petPage==='player'){closePetPlayer();return true;}if(petPage==='album'){resetPetkitDetail();draw();return true;}if(detail){detail=0;resetPetkitDetail();draw();return true;}if(session&&tab!=='总览'){tab='总览';draw();return true;}return false;};
+window.nestBack=()=>{if(petPage==='player'){closePetPlayer();return true;}if(petPage==='album'){resetPetkitDetail();draw();return true;}if(detail){detail=0;resetPetkitDetail();draw();return true;}if(session&&tab!=='总览'){tab='总览';draw();return true;}if(session&&nativeVoice&&(voiceComposerOpen||voiceBusy(nativeVoiceStatus().phase))){resetVoice();syncVoiceOverview();return true;}return false;};
 async function loadHome(){try{await refresh();}catch(e){if(!session)return failure(e);app.innerHTML='<div class="card"><h2>家庭服务暂时不可达</h2><p>'+esc(e.message)+'</p><button data-retry>重试</button> <button data-localexit>退出本机并更换地址</button></div>';nav.hidden=true;}}
 if(session)loadHome();else loginPage();
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)void refreshVisible();});

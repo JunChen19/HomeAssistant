@@ -14,6 +14,8 @@ import {neakasaControlRequest,neakasaMotionEntries,neakasaProfile} from './neaka
 import {xiaomiIsInfraredTv,xiaomiRemoteRequest} from './xiaomi.mjs';
 import {cameraLiveFrame,dayMs,dayOffset,feedingPlan,localDay,mealRequest,mealTimeline,petkitControlAvailable} from './petkit.mjs';
 import {createPetkitAlbum,petkitThumbnail,servePetkitAsset} from './petkit-album.mjs';
+import {chooseVoiceAction,validateDeepSeekKey} from './voice-deepseek.mjs';
+import {localVoice,readVoiceTarget,voiceDevice,voiceTargets,voiceValue} from './voice.mjs';
 
 const root=dirname(fileURLToPath(import.meta.url));
 const data=resolve(process.env.DATA_DIR||resolve(root,'data'));
@@ -28,6 +30,7 @@ db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=50
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, name TEXT UNIQUE, salt TEXT, hash TEXT);
 CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, uid INTEGER REFERENCES users, until INTEGER);
 CREATE TABLE IF NOT EXISTS bridge(uid INTEGER PRIMARY KEY REFERENCES users, url TEXT, secret TEXT, last_ok INTEGER DEFAULT 0, error TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS voice_settings(uid INTEGER PRIMARY KEY REFERENCES users, devices TEXT NOT NULL, secret TEXT);
 CREATE TABLE IF NOT EXISTS devices(id INTEGER PRIMARY KEY, uid INTEGER REFERENCES users, name TEXT, brand TEXT, image TEXT);
 CREATE TABLE IF NOT EXISTS hidden_devices(device INTEGER PRIMARY KEY REFERENCES devices ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS rules(id INTEGER PRIMARY KEY, uid INTEGER REFERENCES users, device INTEGER REFERENCES devices, label TEXT, entity TEXT, bad TEXT, good TEXT, state TEXT DEFAULT '', active INTEGER DEFAULT 0, available INTEGER DEFAULT 0, seen INTEGER DEFAULT 0, UNIQUE(device,entity));
@@ -253,6 +256,104 @@ async function body(req){
   if(!req.headers['content-type']?.startsWith('application/json'))fail(415,'请求格式无效。');
   let parts=[],n=0;for await(const b of req){n+=b.length;if(n>24000)fail(413,'内容过大。');parts.push(b);}
   try{const v=JSON.parse(Buffer.concat(parts));if(!v||typeof v!=='object'||Array.isArray(v))throw Error();return v;}catch{fail(400,'无效 JSON。');}
+}
+const activeVoice=new Set(), savingVoice=new Set(), voiceFollowUps=new Map();
+function voiceInventory(uid){
+  return query(`SELECT d.id,d.name,d.brand,s.source,s.snapshot FROM discovered s JOIN devices d ON d.id=s.device
+    WHERE s.uid=? AND s.listed=1 AND NOT EXISTS (SELECT 1 FROM hidden_devices h WHERE h.device=d.id)
+    ORDER BY d.brand,d.name,d.id`,uid).map(voiceDevice);
+}
+function voicePreferences(uid){
+  const row=one('SELECT devices,secret FROM voice_settings WHERE uid=?',uid);
+  return {devices:row?JSON.parse(row.devices):[],secret:row?.secret??null};
+}
+function voiceSettings(uid){
+  const {devices,secret}=voicePreferences(uid);
+  const candidates=voiceInventory(uid).map(({id,name,area,brand,voiceControls})=>({id,name,area,brand,
+    summary:voiceControls.length?'控制与状态查询':'状态查询'}));
+  const available=new Set(candidates.map(candidate=>candidate.id));
+  return {configured:Boolean(secret),devices:devices.filter(id=>available.has(id)),candidates};
+}
+async function saveVoiceSettings(uid,{devices,apiKey}){
+  if(!Array.isArray(devices)||devices.length>32||devices.some(id=>!Number.isSafeInteger(id)||id<=0))
+    fail(400,'请选择最多 32 台语音设备。');
+  if(apiKey!==undefined&&apiKey!==null&&(!str(apiKey,256)||!/^[a-zA-Z0-9._-]{8,256}$/.test(apiKey.trim())))
+    fail(400,'请输入有效的 DeepSeek API Key。');
+  if(savingVoice.has(uid))fail(409,'语音设置正在保存，请稍后再试。');
+  savingVoice.add(uid);
+  try{
+    let {secret}=voicePreferences(uid);
+    if(apiKey===null)secret=null;
+    else if(typeof apiKey==='string'){
+      const key=apiKey.trim();
+      await validateDeepSeekKey(key);
+      secret=encrypt(key);
+    }
+    const available=new Set(voiceInventory(uid).map(device=>device.id));
+    if(devices.some(id=>!available.has(id)))fail(400,'设备清单已变化，请重新选择语音设备。');
+    run(`INSERT INTO voice_settings VALUES(?,?,?) ON CONFLICT(uid) DO UPDATE
+      SET devices=excluded.devices,secret=excluded.secret`,uid,JSON.stringify([...new Set(devices)]),secret);
+    return voiceSettings(uid);
+  }finally{savingVoice.delete(uid);}
+}
+
+async function voiceCommand(res,uid,sessionHash,{text,followUp}){
+  if(!str(text,240)||followUp!==undefined&&typeof followUp!=='boolean')fail(400,'请输入一条简短的中文指令。');
+  text=text.trim();
+  if(activeVoice.has(uid))fail(409,'语音助手正在处理另一条指令，请稍后再试。');
+  const controller=new AbortController();
+  const abort=()=>controller.abort();
+  res.once('close',abort);
+  activeVoice.add(uid);
+  try{
+    const {devices,secret}=voicePreferences(uid);
+    const targets=voiceTargets(voiceInventory(uid).filter(device=>devices.includes(device.id)));
+    if(!targets.length)return {text,reply:'请先在栖家设置中选择语音设备。',followUp:false};
+    const nowTime=now();
+    for(const [key,value] of voiceFollowUps){if(value.until<=nowTime)voiceFollowUps.delete(key);}
+    const previous=followUp?voiceFollowUps.get(sessionHash)?.history:undefined;
+    voiceFollowUps.delete(sessionHash);
+    let decision=localVoice(text,targets);
+    if(!decision){
+      if(/不要|别[开关动调启停扫]|(?:明|后)天|以后|如果|预约|定时|等到|之后/.test(text))
+        return {text,reply:'语音支持明确的即时指令，请直接说要查询或控制的设备。',followUp:false};
+      if(secret)decision=await chooseVoiceAction({apiKey:decrypt(secret),text,previous,signal:controller.signal,
+        targets:targets.slice(0,200).map(({id,option})=>({id,...option}))});
+      else return {text,reply:'没有匹配到常用口令。可以在设置中填写 DeepSeek API Key 来理解灵活表达。',followUp:false};
+    }
+    if(controller.signal.aborted)return;
+    if(decision?.question){
+      const history=[...(previous??[]),{role:'user',content:text},{role:'assistant',content:decision.question}].slice(-6);
+      voiceFollowUps.set(sessionHash,{history,until:now()+60000});
+      return {text,reply:decision.question,followUp:true};
+    }
+    const target=targets.find(item=>item.id===decision?.targetId);
+    if(!target)return {text,reply:'没有找到相符的语音操作，请说出设备和想做的事。',followUp:false};
+    const {valid,value}=voiceValue(target,decision.value);
+    if(!valid)return {text,reply:'该设备不支持这个设定值。',followUp:false};
+
+    const id=target.device.id;
+    const approved=()=>voicePreferences(uid).devices.includes(id)&&voiceInventory(uid).some(device=>device.id===id);
+    if(!approved())fail(409,'这台设备的语音授权已变化，请重新选择。');
+    let reply;
+    if(target.handle.read){
+      await poll(uid);
+      const bridge=one('SELECT error,last_ok FROM bridge WHERE uid=?',uid);
+      const discovery=one('SELECT error FROM discovery_state WHERE uid=?',uid);
+      if(!approved())fail(409,'这台设备的语音授权已变化，请重新选择。');
+      const current=!bridge?.error&&bridge?.last_ok&&now()-bridge.last_ok<interval+30000&&!discovery?.error?
+        voiceInventory(uid).find(device=>device.id===id):null;
+      reply=readVoiceTarget(current,target.handle.read);
+    }else{
+      if(controller.signal.aborted)return;
+      const {confirmed}=await controlDevice(uid,{device:id,entity:target.handle.entity,control:target.handle.key,value});
+      reply=confirmed?`${target.device.name}已执行${target.action}。`:`已向${target.device.name}发送指令，设备状态待确认。`;
+    }
+    return {text,reply,followUp:false};
+  }finally{
+    activeVoice.delete(uid);
+    res.off('close',abort);
+  }
 }
 function home(uid){
   const state=one('SELECT * FROM discovery_state WHERE uid=?',uid);
@@ -680,7 +781,8 @@ const server=http.createServer(async(req,res)=>{
   }
   const media=mediaPath.exec(path);
   if(!post&&req.method!=='GET'&&!(media&&req.method==='HEAD'))fail(405,'不支持此方法。');
-  const p=post?await body(req):{};
+  const voiceRequest=path==='/api/voice/settings'||path==='/api/voice/command';
+  let p=post&&!voiceRequest?await body(req):{};
   if(post&&path==='/api/login')return send(200,await login(p,req.socket.remoteAddress));
   const token=(req.headers.authorization||'').replace(/^Bearer /,'');
   const thumbnail=media&&petkitThumbnail.test(media[3]);
@@ -690,6 +792,10 @@ const server=http.createServer(async(req,res)=>{
   const sessionHash=token?digest(token):media?(ticketSession(mediaTicket,mediaBase)||ticketSession(mediaTicket,albumDayScope(Number(media[1]),media[2]))):'';
   const session=one('SELECT uid FROM sessions WHERE token=? AND until>?',sessionHash,now());
   if(!session)fail(401,'请重新登录家庭账号。');const uid=session.uid;
+  if(voiceRequest&&post)p=await body(req);
+  if(!post&&path==='/api/voice/settings')return send(200,voiceSettings(uid));
+  if(post&&path==='/api/voice/settings')return send(200,await saveVoiceSettings(uid,p));
+  if(post&&path==='/api/voice/command')return send(200,await voiceCommand(res,uid,sessionHash,p));
   if(media&&!post){
     const entry=petkitDevice(uid,Number(media[1]),'feeder');
     const asset=await (thumbnail?album.thumbnail(entry,media[2],media[3]):album.asset(entry,media[2],media[3]));
@@ -743,7 +849,7 @@ const server=http.createServer(async(req,res)=>{
     if((snapshots.get(uid)?.checked||0)<started)await poll(uid,true);
     return send(200,home(uid));
   }
-  if(post&&path==='/api/logout'){run('DELETE FROM sessions WHERE token=?',digest(token));return send(200,{ok:true});}
+  if(post&&path==='/api/logout'){voiceFollowUps.delete(sessionHash);run('DELETE FROM sessions WHERE token=?',digest(token));return send(200,{ok:true});}
   if(post&&path==='/api/bridge'){
     if(!str(p.url,500)||!str(p.token,4096))fail(400,'请填写地址和长期访问令牌。');
     let dest;try{dest=new URL(p.url);}catch{fail(400,'地址无效。');}
