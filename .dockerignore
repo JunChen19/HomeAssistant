@@ -9,6 +9,8 @@ node_modules
 **/*.p12
 **/*.jks
 **/*.dpapi
+**/__pycache__
+**/*.pyc
 **/*.tar
 **/*.tar.gz
 release/*

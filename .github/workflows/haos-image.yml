@@ -38,6 +38,25 @@ jobs:
           docker run --rm --entrypoint ffmpeg "$ref" -version
           timeout 90s docker run --rm --entrypoint node -e NEST_HA_APP=0 --mount "type=bind,src=$PWD/test,dst=/app/test,readonly" \
             "$ref" --test
+          smoke_dir=$(mktemp -d)
+          smoke_container="nesthub-haos-smoke-$GITHUB_RUN_ID"
+          trap 'docker rm -f "$smoke_container" >/dev/null 2>&1 || true; rm -rf -- "$smoke_dir"' EXIT
+          mkdir "$smoke_dir/data" "$smoke_dir/homeassistant"
+          printf '%s\n' '{"username":"smoke","initial_password":"local-smoke-password"}' > "$smoke_dir/data/options.json"
+          docker run -d --name "$smoke_container" --user "$(id -u):$(id -g)" -e SUPERVISOR_TOKEN=local-smoke-token \
+            --mount "type=bind,src=$smoke_dir/data,dst=/data" \
+            --mount "type=bind,src=$smoke_dir/homeassistant,dst=/homeassistant" "$ref"
+          ready=false
+          for attempt in {1..15}; do
+            if docker exec "$smoke_container" node -e 'fetch("http://127.0.0.1:8787/").then(r => {if (!r.ok) process.exitCode = 1}).catch(() => {process.exitCode = 1})'; then
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          docker logs "$smoke_container"
+          test "$ready" = true
+          cmp ha/custom_components/nesthub_voice/manifest.json "$smoke_dir/homeassistant/custom_components/nesthub_voice/manifest.json"
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
       - name: Publish versioned image to GHCR
         shell: bash

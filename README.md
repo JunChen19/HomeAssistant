@@ -1,6 +1,6 @@
 # 栖家 NestHub
 
-栖家把 Home Assistant 已接入的家庭设备、状态和告警汇总到一个界面。网页和 Android 客户端共用同一套家庭账号、设备清单和历史。项目版本 **0.1.5** 对应 HAOS 应用和 Android 客户端安装版本 **1.4.6**。
+栖家把 Home Assistant 已接入的家庭设备、状态和告警汇总到一个界面。网页和 Android 客户端共用同一套家庭账号、设备清单和历史。项目版本 **0.1.6** 对应 HAOS 应用安装版本 **1.4.7**。Android 客户端安装版本为 **1.4.6**。
 
 ## 最新页面预览
 
@@ -68,7 +68,7 @@
 
 「栖家 · DeepSeek 语音」作为 Home Assistant 自定义集成运行。Assist 可以先在本地匹配内置指令和自定义口令，未匹配的表达交给官方 DeepSeek API。DeepSeek 可以查询你选中的实体，并通过你选中的脚本执行预设动作。HA 原生 Assist 的实体开放设置与 DeepSeek 的脚本和查询清单分别配置。
 
-1. 将 `ha/custom_components/nesthub_voice` 复制到 Home Assistant 的 `/config/custom_components/nesthub_voice`。重启 Home Assistant，在「设置 → 设备与服务 → 添加集成」搜索「栖家 · DeepSeek 语音」。
+1. 在 HAOS 中更新或安装「栖家设备监控」1.4.7 并启动应用。栖家会将随镜像提供的语音集成安装到 Home Assistant 的 `/config/custom_components/nesthub_voice`。确认栖家启动后，重启一次 Home Assistant Core，再到「设置 → 设备与服务 → 添加集成」搜索「栖家 · DeepSeek 语音」。独立安装时可以把 `ha/custom_components/nesthub_voice` 复制到同一目录。已有手动修改的同名集成时，以栖家应用日志里的安装提示为准。
 2. 在集成表单填写为此助手单独创建的 DeepSeek API Key。凭据保存在 Home Assistant 的集成配置和相应备份中。请通过平时受信任的 HA 登录入口填写，并妥善保管备份。触发云端兜底时，DeepSeek 会收到转写后的指令、最近的对话文本，以及可用脚本和传感器的名称及实体 ID。最近的对话可能包含此前本地回复的状态信息。
 3. 需要示例动作时，将 [语音示例包](ha/examples/nesthub_voice.yaml) 中的 `nesthub_demo_*` 实体 ID 替换成自己的实体，再保存到 `/config/packages/nesthub_voice.yaml`。可在「开发者工具 → 状态」查找实体 ID。按 [HA 配置包说明](https://www.home-assistant.io/docs/configuration/packages/) 在现有 `homeassistant:` 下启用 `packages: !include_dir_named packages`，或沿用已有的配置包目录。只安装所需设备的脚本和引用它们的口令自动化。先检查 HA 配置，再按需重载脚本和自动化或重启。
 4. 在该集成的配置选项里勾选 DeepSeek 可以调用的脚本和可以读取的实体。动作脚本预先绑定目标，不接收模型参数。状态查询可选择实机可用的洗衣机剩余时间、喂食器缺粮、饮水机缺水、猫砂盆集便仓等实体。传感器缺失或不可用时，以助手提示为准。
@@ -120,7 +120,8 @@ Android 在 Windows 上使用 JDK 17、Android SDK Platform 35 和 Build Tools 3
 
 | 版本 | 新增与变更 |
 | --- | --- |
-| **项目 0.1.5 / 安装 1.4.6** | 小佩相册长期保留本地视频，提前生成缩略图，按有数据的年、月、日筛选，支持快速回到今天。 |
+| **项目 0.1.6 / HAOS 1.4.7** | 随栖家 HAOS 应用安装 DeepSeek 中文语音集成。Assist 优先在本地匹配常用口令，未匹配时可调用选定脚本并查询选定传感器。 |
+| 项目 0.1.5 / 安装 1.4.6 | 小佩相册长期保留本地视频，提前生成缩略图，按有数据的年、月、日筛选，支持快速回到今天。 |
 | 项目 0.1.4 / 安装 1.4.5 | 石头 Z1 增加逐次洗护记录，支持回填 Home Assistant 实体历史并在本地持续归档。 |
 | 项目 0.1.3 / 安装 1.4.4 | 小佩相册每条事件片段显示视频缩略图。Android 保存视频到系统相册时显示传输进度。 |
 | 项目 0.1.2 / 安装 1.4.3 | 小佩喂食器显示上一次和未来五次计划，支持取消单次出粮。相机通过实时流刷新画面。影像片段从新到旧排列，可在播放页切换、保存或下载。 |
