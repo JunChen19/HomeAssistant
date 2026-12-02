@@ -83,3 +83,6 @@ jobs:
             exit 1
           fi
           docker push "$IMAGE_REF"
+      - name: Verify the anonymously available GHCR image
+        shell: bash
+        run: node scripts/check-haos-release.mjs --version "${GITHUB_REF_NAME#haos-v}"
