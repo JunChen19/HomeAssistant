@@ -22,6 +22,9 @@ main.has-voice-controls{padding-bottom:calc(181px + env(safe-area-inset-bottom))
 .voice-controls.is-recording .voice-mic{background:#195940;box-shadow:0 0 0 5px #a0c9ad8c,0 0 0 10px #d4e5d9a8,0 8px 18px #245a4350}
 .voice-controls.is-recording .voice-wave{display:flex}
 .voice-controls.is-recording .voice-wave i{animation:waves .84s ease-in-out infinite alternate}
+.voice-controls.is-canceling .voice-mic{background:#a52e32;box-shadow:0 0 0 5px #f1c0c18c,0 8px 18px #77252840}
+.voice-controls.is-canceling .voice-feedback{background:#fff5f5;color:#8c2529;border-color:#efc4c6}
+.voice-controls.is-canceling .voice-feedback small{color:#8c4244}
 @keyframes waves{from{transform:scaleY(.65)}to{transform:scaleY(1)}}
 @media(prefers-reduced-motion:reduce){.voice-controls.is-recording .voice-wave i{animation:none}}
 .voice-settings :is(.voice-config,.voice-device-list){border:0;padding:0;margin:0;min-width:0}

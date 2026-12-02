@@ -1,7 +1,8 @@
 'use strict';
 const app=document.querySelector('#app'),nav=document.querySelector('nav'),native=window.NestAndroid;
-const appVersion='0.1.10';
+const appVersion='0.1.11';
 const nativeVoice=['voiceInfo','voicePress','voiceRelease','voiceCancel'].every(name=>typeof native?.[name]==='function');
+const voiceSwipeDistance=56;
 let session=native?native.account():sessionStorage.getItem('nest.name'),data=null,tab='总览',detail=0,filter='',timer,seq=0,working=false;
 let controlPending=false, autoRefreshing=false, refreshFailed=false, lastRefresh=0;
 let voiceHold=null;
@@ -78,9 +79,24 @@ function createVoiceControls(){
    '<button type="button" class="voice-mic" aria-label="长按说话" aria-pressed="false" data-voice><img src="assets/microphone.svg" alt=""></button>';
  const button=controls.querySelector('button');
  button.addEventListener('pointerdown',event=>{
-   if(event.isPrimary&&event.button===0&&startVoiceHold({pointerId:event.pointerId,button}))button.setPointerCapture(event.pointerId);
+   if(event.isPrimary&&event.button===0&&startVoiceHold({pointerId:event.pointerId,startY:event.clientY,button}))button.setPointerCapture(event.pointerId);
  });
- button.addEventListener('pointerup',event=>{if(voiceHold?.pointerId===event.pointerId)finishVoiceHold();});
+ button.addEventListener('pointermove',event=>{
+   if(voiceHold?.pointerId!==event.pointerId)return;
+   const cancel=voiceSwipeCancels(event);
+   if(!voiceHold.started){
+     if(cancel)clearTimeout(voiceHold.timeout);
+     return;
+   }
+   if(Boolean(voiceHold.swipingToCancel)===cancel)return;
+   voiceHold.swipingToCancel=cancel;
+   syncVoiceOverview();
+ });
+ button.addEventListener('pointerup',event=>{
+   if(voiceHold?.pointerId!==event.pointerId)return;
+   const cancel=voiceSwipeCancels(event);
+   if(finishVoiceHold(cancel)&&cancel)toast('已取消语音输入');
+ });
  for(const name of ['pointercancel','lostpointercapture'])button.addEventListener(name,event=>{
    if(voiceHold?.pointerId===event.pointerId)finishVoiceHold(true);
  });
@@ -104,6 +120,7 @@ function nativeVoiceStatus(){
  try{return JSON.parse(native.voiceInfo())||{};}catch{return {phase:'error',message:'语音助手暂时无法使用。'};}
 }
 const voiceBusy=phase=>['starting','recording','ready','recognizing','sending'].includes(phase);
+function voiceSwipeCancels(event){return voiceHold.startY-event.clientY>=voiceSwipeDistance;}
 function startVoiceHold(gesture){
  if(voiceHold||voiceControls.hidden||voiceBusy(nativeVoiceStatus().phase))return false;
  gesture.timeout=setTimeout(()=>{
@@ -141,13 +158,21 @@ function syncVoiceOverview(state=nativeVoiceStatus()){
  const released=!voiceHold&&(state.phase==='recording'||state.phase==='ready');
  const phase=legacyRecognizing||released?'recognizing':state.phase;
  const recording=phase==='recording',ready=phase==='ready';
- const title=({starting:'正在开启麦克风',recording:'正在听',ready:'识别完成',recognizing:'正在识别',sending:'正在处理',
+ const pointerHolding=voiceHold?.started&&voiceHold.pointerId!==undefined;
+ const canceling=pointerHolding&&voiceHold.swipingToCancel;
+ const title=canceling?'松开取消':({starting:'正在开启麦克风',recording:'正在听',ready:'识别完成',recognizing:'正在识别',sending:'正在处理',
    result:state.followUp?'长按继续说':'指令回复',error:'语音助手'})[phase]||(state.message?'语音助手':'');
- const detail=state.reply||state.message||'';
- const holdHint={recording:'松开即可发送',ready:'松开发送'}[phase];
- const message=holdHint??(phase==='recognizing'&&detail==='正在识别…'?'':detail);
- const transcript=(phase==='result'||ready)&&state.text?'你：'+state.text:'';
- voiceControls.classList.toggle('is-recording',recording);
+ let message=state.reply||state.message||'';
+ if(phase==='recognizing'&&message==='正在识别…')message='';
+ if(recording||ready)message=recording?'松开即可发送':'松开发送';
+ if(canceling)message='下滑返回';
+ else if(pointerHolding){
+   if(recording||ready)message='松开发送 · 上划取消';
+   else if(phase==='starting'||phase==='recognizing')message=[message,'上划取消'].filter(Boolean).join(' · ');
+ }
+ const transcript=!canceling&&(phase==='result'||ready)&&state.text?'你：'+state.text:'';
+ voiceControls.classList.toggle('is-recording',recording&&!canceling);
+ voiceControls.classList.toggle('is-canceling',Boolean(canceling));
  voiceControls.querySelector('.voice-hint').hidden=Boolean(title);
  voiceControls.querySelector('.voice-feedback').hidden=!title;
  const button=voiceControls.querySelector('button');
