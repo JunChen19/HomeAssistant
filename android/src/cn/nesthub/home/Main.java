@@ -11,6 +11,7 @@ import android.webkit.*;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 import java.io.*;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.*;
 import org.json.*;
 
@@ -20,11 +21,14 @@ public class Main extends Activity {
     private PetMedia petMedia;
     private PetPlayback petPlayback;
     private VoiceInput voice;
+    private static final int EXPORT_VOICE_REVIEW = 73;
+    private String pendingVoiceCsv;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private String permissionAction="";
     private void message(String value){Toast.makeText(this,value,Toast.LENGTH_LONG).show();}
     @Override public void onCreate(Bundle state){
         super.onCreate(state);Listener.channels(this);
+        pendingVoiceCsv=(String)getLastNonConfigurationInstance();
         web=new WebView(this);web.setBackgroundColor(Color.rgb(244,247,244));
         FrameLayout container=new FrameLayout(this);
         container.setBackgroundColor(Color.rgb(244,247,244));
@@ -79,12 +83,23 @@ public class Main extends Activity {
         @JavascriptInterface public void signOut(){
             Local.clear(Main.this);stopService(new Intent(Main.this,Listener.class));
             getSystemService(NotificationManager.class).cancelAll();
-            runOnUiThread(()->{voice.cancel();petPlayback.close();updates.signedOut();});
+            runOnUiThread(()->{voice.cancel();voice.refreshVocabulary();pendingVoiceCsv=null;petPlayback.close();updates.signedOut();});
         }
         @JavascriptInterface public void notificationAction(String action){runOnUiThread(()->notifications(action));}
         @JavascriptInterface public void playPetkitMedia(String path){runOnUiThread(()->{if(!isDestroyed()&&!isFinishing())petPlayback.play(path);});}
         @JavascriptInterface public void playPetkitPlaylist(String raw,int index){runOnUiThread(()->{if(!isDestroyed()&&!isFinishing())petPlayback.playlist(raw,index);});}
         @JavascriptInterface public void savePetkitToGallery(String path,String name){runOnUiThread(()->petMedia.saveToGallery(path,name));}
+        @JavascriptInterface public void saveVoiceReviewCsv(String csv){
+            runOnUiThread(()->{
+                if(!Local.auth(Main.this).has("token") || pendingVoiceCsv!=null) return;
+                if(csv==null||csv.isEmpty()||csv.length()>4*1024*1024){message("表格无法导出，请刷新后重试。");return;}
+                Intent picker=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("text/csv").putExtra(Intent.EXTRA_TITLE,"栖家语音待确认功能.csv");
+                pendingVoiceCsv=csv;
+                try{startActivityForResult(picker,EXPORT_VOICE_REVIEW);}
+                catch(ActivityNotFoundException error){pendingVoiceCsv=null;message("未找到可保存文件的应用。");}
+            });
+        }
         @JavascriptInterface public void viewPetkitCamera(String server,String id){
             if(!id.matches("[a-f0-9]{32}"))return;
             runOnUiThread(()->{
@@ -114,7 +129,7 @@ public class Main extends Activity {
             worker.execute(()->{
                 int status=503;String body="{\"error\":\"无法连接家庭服务器，请检查地址、网络和证书。\"}";boolean start=false;
                 try{
-                    if(!(method.equals("GET")&&path.matches("home|voice/settings")||method.equals("POST")&&path.matches("login|logout|bridge|sync|control|device-map|device-visibility|petkit-action|petkit-care|petkit-camera|petkit-album|washer-history|voice/settings")))throw new IOException();
+                    if(!(method.equals("GET")&&path.matches("home|voice/settings|voice/learning")||method.equals("POST")&&path.matches("login|logout|bridge|sync|control|device-map|device-visibility|petkit-action|petkit-care|petkit-camera|petkit-album|washer-history|voice/settings|voice/learning/remove|voice/unsupported/status")))throw new IOException();
                     JSONObject payload=new JSONObject(raw),auth=Local.auth(Main.this);
                     String server=path.equals("login")?Net.address(payload.getString("server")):auth.getString("server");
                     payload.remove("server");
@@ -129,9 +144,12 @@ public class Main extends Activity {
                 }catch(Exception ex){status=503;}
                 final String script="window.nestReply("+id+","+status+",JSON.parse("+JSONObject.quote(body)+"))";
                 final boolean enable=start;
+                final boolean refreshWords=status==200&&method.equals("POST")&&
+                    (enable||path.equals("voice/settings")||path.equals("voice/learning/remove"));
                 runOnUiThread(()->{
                     if(isDestroyed())return;
                     web.evaluateJavascript(script,null);
+                    if(refreshWords)voice.refreshVocabulary();
                     if(enable){notifications("start");updates.check(false);}
                 });
             });
@@ -166,9 +184,25 @@ public class Main extends Activity {
     @Override protected void onActivityResult(int request,int result,Intent payload){
         super.onActivityResult(request,result,payload);
         if(request==AppUpdate.INSTALL_PERMISSION)updates.permissionReturned();
+        if(request==EXPORT_VOICE_REVIEW){
+            String csv=pendingVoiceCsv;
+            pendingVoiceCsv=null;
+            if(result!=RESULT_OK||payload==null||payload.getData()==null)return;
+            if(csv==null){message("请重新导出语音表格。");return;}
+            Uri destination=payload.getData();
+            worker.execute(()->{
+                try(OutputStream out=getContentResolver().openOutputStream(destination,"wt")){
+                    if(out==null)throw new IOException();
+                    out.write(csv.getBytes(StandardCharsets.UTF_8));
+                }catch(Exception error){runOnUiThread(()->message("表格保存失败，请重试。"));return;}
+                runOnUiThread(()->message("语音功能表已保存。"));
+            });
+        }
     }
+    @Override public Object onRetainNonConfigurationInstance(){return pendingVoiceCsv;}
     @Override public void onResume(){
         super.onResume();
+        if(voice!=null)voice.refreshVocabulary();
         if(web!=null)web.evaluateJavascript("window.nestResume && window.nestResume()",null);
         if(updates!=null)updates.check(false);
     }

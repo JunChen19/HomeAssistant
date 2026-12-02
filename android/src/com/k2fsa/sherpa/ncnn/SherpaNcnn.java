@@ -11,6 +11,11 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 
 /** Java binding for the upstream sherpa-ncnn v2.1.15 Android JNI interface. */
 public final class SherpaNcnn implements AutoCloseable {
@@ -20,10 +25,47 @@ public final class SherpaNcnn implements AutoCloseable {
     private static final String MODEL_VERSION = "nesthub-voice-zh-14m-20230223";
     private long handle;
 
-    public SherpaNcnn(Context context) throws IOException {
+    public SherpaNcnn(Context context, List<String> words) throws IOException {
         Path model = prepareModel(context);
-        handle = newFromFile(new RecognizerConfig(model));
+        Path vocabulary = prepareHotwords(model, words);
+        try {
+            handle = newFromFile(new RecognizerConfig(model, vocabulary == null ? "" : vocabulary.toString()));
+        } finally {
+            // The native recognizer reads the entire file during construction.
+            if (vocabulary != null) vocabulary.toFile().delete();
+        }
         if (handle == 0) throw new IOException("Could not load the offline voice model.");
+    }
+
+    private static Path prepareHotwords(Path model, List<String> words) throws IOException {
+        if (words.isEmpty()) return null;
+        Set<String> tokens = new HashSet<>();
+        for (String line : Files.readAllLines(model.resolve("tokens.txt"), StandardCharsets.UTF_8)) {
+            int space = line.lastIndexOf(' ');
+            if (space > 0) tokens.add(line.substring(0, space));
+        }
+        List<String> lines = new ArrayList<>();
+        for (String word : words) {
+            if (word.length() < 2 || word.length() > 32) continue;
+            List<String> pieces = new ArrayList<>();
+            for (int i = 0; i < word.length();) {
+                int cp = word.codePointAt(i);
+                String piece = new String(Character.toChars(cp));
+                // sherpa-ncnn expects space-separated, in-vocabulary tokens and exits on unknowns.
+                if (!Character.isLetterOrDigit(cp) || !tokens.contains(piece)) break;
+                pieces.add(piece);
+                i += Character.charCount(cp);
+                if (i == word.length()) lines.add(String.join(" ", pieces));
+            }
+        }
+        if (lines.isEmpty()) return null;
+        Path file = Files.createTempFile(model, "hotwords-", ".txt");
+        try {
+            return Files.write(file, lines, StandardCharsets.UTF_8);
+        } catch (IOException error) {
+            Files.deleteIfExists(file);
+            throw error;
+        }
     }
 
     private static Path prepareModel(Context context) throws IOException {
@@ -111,10 +153,13 @@ final class RecognizerConfig {
     final float rule1MinTrailingSilence = 2.4f;
     final float rule2MinTrailingSilence = 1.0f;
     final float rule3MinUtteranceLength = 30.0f;
-    final String hotwordsFile = "";
+    final String hotwordsFile;
     final float hotwordsScore = 1.5f;
 
-    RecognizerConfig(Path model) { modelConfig = new ModelConfig(model); }
+    RecognizerConfig(Path model, String hotwordsFile) {
+        modelConfig = new ModelConfig(model);
+        this.hotwordsFile = hotwordsFile;
+    }
 }
 
 final class FeatureExtractorConfig {

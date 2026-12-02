@@ -72,6 +72,9 @@ test('DeepSeek sees typed display choices and recent text but no private target 
 
 test('only one complete allowlisted tool action is accepted', async () => {
   assert.deepEqual(await choose(modelResult(tool('select_action', {id: '2'}))), {targetId: targets[1].id});
+  assert.deepEqual(await choose(modelResult(tool('select_action', {id: '2', contextual:true}))),
+    {targetId: targets[1].id, contextual:true});
+  assert.deepEqual(await choose(modelResult(tool('select_action', {id: '2', contextual:false}))), {targetId: targets[1].id});
   assert.deepEqual(await choose(modelResult(tool('select_action', {id: '3', value: true}))),
     {targetId: targets[2].id, value: true});
   assert.deepEqual(await choose(modelResult(tool('select_action', {id: '4', value: '舒适'}))),
@@ -89,8 +92,38 @@ test('only one complete allowlisted tool action is accepted', async () => {
     modelResult(tool('select_action', {id: '3', value: 'true'})),
     modelResult(tool('select_action', {id: '4', value: '其他'})),
     modelResult(tool('select_action', {id: '2', service: 'turn_off'})),
+    modelResult(tool('select_action', {id: '2', contextual:'true'})),
     modelResult({type: 'function', function: {name: 'select_action', arguments: '{not json}'}}),
   ]) assert.equal(await choose(result), null);
+});
+
+test('unsupported functionality is tied to a known device and separated from refusal or execution', async () => {
+  const action = '烘干衣物';
+  assert.deepEqual(await choose(modelResult(tool('report_unsupported', {device: '2', action}))),
+    {unsupported: {device: '风扇', action, targetId: targets[1].id}});
+  assert.deepEqual(await choose(modelResult(tool('refuse_request', {}))), {refused: true});
+  for (const result of [
+    modelResult(tool('report_unsupported', {device: '9', action})),
+    modelResult(tool('report_unsupported', {device: '风扇', action})),
+    modelResult(tool('report_unsupported', {action})),
+    modelResult(tool('report_unsupported', {device: '4', action: '设置风感'})),
+    modelResult(tool('report_unsupported', {device: '2', action: '  '})),
+    modelResult(tool('report_unsupported', {device: '2', action: '缺'.repeat(61)})),
+    modelResult(tool('report_unsupported', {device: '2', action: '动作\n新行'})),
+    modelResult(tool('report_unsupported', {device: '2', action, entity: 'fan.example_fan'})),
+    modelResult(tool('refuse_request', {action})),
+    modelResult(tool('report_unsupported', {device: '2', action}), tool('select_action', {id: '2'})),
+  ]) assert.equal(await choose(result), null);
+});
+
+test('an incomplete list cannot establish that a device lacks a voice action', async () => {
+  const result = await chooseVoiceAction({apiKey: fakeKey, text: '用风扇烘干衣物',
+    targets: Array.from({length: 257}, (_, i) => ({...targets[1], id: String(i)})),
+    fetchImpl: async (url, init) => {
+      assert.equal(JSON.parse(init.body).tools.some(item => item.function.name === 'report_unsupported'), false);
+      return Response.json(modelResult(tool('report_unsupported', {device: '1', action: '烘干衣物'})));
+    }});
+  assert.equal(result, null);
 });
 
 test('clarification is bounded and abandoned requests do not start a provider call', async () => {

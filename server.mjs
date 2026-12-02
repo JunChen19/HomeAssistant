@@ -16,6 +16,7 @@ import {cameraLiveFrame,dayMs,dayOffset,feedingPlan,localDay,mealRequest,mealTim
 import {createPetkitAlbum,petkitThumbnail,servePetkitAsset} from './petkit-album.mjs';
 import {chooseVoiceAction,validateDeepSeekKey} from './voice-deepseek.mjs';
 import {localVoice,readVoiceTarget,voiceDevice,voiceTargets,voiceValue} from './voice.mjs';
+import {createVoiceLearning,currentVoiceTarget,restrictedVoiceRequest,unsupportedDevice,voiceScope} from './voice-learning.mjs';
 
 const root=dirname(fileURLToPath(import.meta.url));
 const data=resolve(process.env.DATA_DIR||resolve(root,'data'));
@@ -37,6 +38,7 @@ CREATE TABLE IF NOT EXISTS rules(id INTEGER PRIMARY KEY, uid INTEGER REFERENCES 
 CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER REFERENCES users, rule INTEGER, kind TEXT, title TEXT, message TEXT, time INTEGER);
 CREATE INDEX IF NOT EXISTS event_user ON events(uid,id);`);
 const washerHistory=createWasherHistory(db);
+const voiceLearning=createVoiceLearning(db);
 const query=(q,...args)=>db.prepare(q).all(...args);
 const one=(q,...args)=>db.prepare(q).get(...args);
 const run=(q,...args)=>db.prepare(q).run(...args);
@@ -259,13 +261,22 @@ async function body(req){
 }
 const activeVoice=new Set(), savingVoice=new Set(), voiceFollowUps=new Map();
 function voiceInventory(uid){
-  return query(`SELECT d.id,d.name,d.brand,s.source,s.snapshot FROM discovered s JOIN devices d ON d.id=s.device
+  return query(`SELECT d.id,d.name,d.brand,s.source,s.source_key,s.snapshot FROM discovered s JOIN devices d ON d.id=s.device
     WHERE s.uid=? AND s.listed=1 AND NOT EXISTS (SELECT 1 FROM hidden_devices h WHERE h.device=d.id)
-    ORDER BY d.brand,d.name,d.id`,uid).map(voiceDevice);
+    ORDER BY d.brand,d.name,d.id`,uid).map(row=>({...voiceDevice(row),sourceKey:row.source_key}));
 }
 function voicePreferences(uid){
   const row=one('SELECT devices,secret FROM voice_settings WHERE uid=?',uid);
   return {devices:row?JSON.parse(row.devices):[],secret:row?.secret??null};
+}
+function authorizedVoiceDevices(uid){
+  const {devices}=voicePreferences(uid);
+  return voiceInventory(uid).filter(device=>devices.includes(device.id));
+}
+function voiceVocabulary(uid){
+  const devices=authorizedVoiceDevices(uid);
+  const targets=voiceTargets(devices);
+  return voiceLearning.vocabulary(uid,devices,targets,voiceScope(targets));
 }
 function voiceSettings(uid){
   const {devices,secret}=voicePreferences(uid);
@@ -306,25 +317,53 @@ async function voiceCommand(res,uid,sessionHash,{text,followUp}){
   res.once('close',abort);
   activeVoice.add(uid);
   try{
-    const {devices,secret}=voicePreferences(uid);
-    const targets=voiceTargets(voiceInventory(uid).filter(device=>devices.includes(device.id)));
+    const {secret}=voicePreferences(uid);
+    const targets=voiceTargets(authorizedVoiceDevices(uid));
+    const scope=voiceScope(targets);
     if(!targets.length)return {text,reply:'请先在栖家设置中选择语音设备。',followUp:false};
     const nowTime=now();
     for(const [key,value] of voiceFollowUps){if(value.until<=nowTime)voiceFollowUps.delete(key);}
-    const previous=followUp?voiceFollowUps.get(sessionHash)?.history:undefined;
+    const previousTurn=followUp?voiceFollowUps.get(sessionHash):undefined;
+    const previous=previousTurn?.scope===scope?previousTurn.history:undefined;
     voiceFollowUps.delete(sessionHash);
     let decision=localVoice(text,targets);
+    let fromModel=false;
     if(!decision){
-      if(/不要|别[开关动调启停扫]|(?:明|后)天|以后|如果|预约|定时|等到|之后/.test(text))
+      if(restrictedVoiceRequest(text))
         return {text,reply:'语音支持明确的即时指令，请直接说要查询或控制的设备。',followUp:false};
-      if(secret)decision=await chooseVoiceAction({apiKey:decrypt(secret),text,previous,signal:controller.signal,
-        targets:targets.slice(0,200).map(({id,option})=>({id,...option}))});
+      if(!followUp)decision=voiceLearning.recall(uid,text,targets,scope);
+    }
+    if(!decision){
+      if(secret){
+        fromModel=true;
+        decision=await chooseVoiceAction({apiKey:decrypt(secret),text,previous,signal:controller.signal,
+          targets:targets.map(({id,option})=>({id,...option}))});
+      }
       else return {text,reply:'没有匹配到常用口令。可以在设置中填写 DeepSeek API Key 来理解灵活表达。',followUp:false};
     }
     if(controller.signal.aborted)return;
+    const freshTargets=()=>voiceTargets(authorizedVoiceDevices(uid));
+    if(fromModel&&scope!==voiceScope(freshTargets()))fail(409,'语音设备或动作清单已变化，请重新说一次。');
+    if(decision?.refused)return {text,reply:'请直接说出现在要对设备做的事。',followUp:false};
+    if(decision?.unsupported){
+      const {device,action}=decision.unsupported;
+      const phrases=[...(previous??[]).filter(turn=>turn.role==='user').map(turn=>turn.content),text];
+      const selected=unsupportedDevice(decision.unsupported,targets,phrases);
+      if(selected){
+        const matched=authorizedVoiceDevices(uid).find(item=>item.id===selected.id);
+        currentCatalog(uid);
+        if(!matched||['offline','unknown'].includes(matched.status))
+          return {text,reply:`${device}当前状态未知，无法核对支持的功能。`,followUp:false};
+        const homonym=targets.some(target=>target.device.id!==matched.id&&target.device.name===matched.name);
+        const display=homonym?`${matched.area}的${matched.name}`:matched.name;
+        voiceLearning.report(uid,phrases.join(' / '),{...matched,name:display},action);
+        return {text,reply:`栖家语音还不支持${display}的“${action}”，已记入功能核实表。`,followUp:false,reviewAvailable:true};
+      }
+      decision={question:'你指的是哪个房间的设备？'};
+    }
     if(decision?.question){
       const history=[...(previous??[]),{role:'user',content:text},{role:'assistant',content:decision.question}].slice(-6);
-      voiceFollowUps.set(sessionHash,{history,until:now()+60000});
+      voiceFollowUps.set(sessionHash,{history,scope,until:now()+60000});
       return {text,reply:decision.question,followUp:true};
     }
     const target=targets.find(item=>item.id===decision?.targetId);
@@ -333,21 +372,39 @@ async function voiceCommand(res,uid,sessionHash,{text,followUp}){
     if(!valid)return {text,reply:'该设备不支持这个设定值。',followUp:false};
 
     const id=target.device.id;
-    const approved=()=>voicePreferences(uid).devices.includes(id)&&voiceInventory(uid).some(device=>device.id===id);
-    if(!approved())fail(409,'这台设备的语音授权已变化，请重新选择。');
-    let reply;
+    const authorized=()=>{
+      if(controller.signal.aborted)fail(499,'语音请求已取消。');
+      const latest=freshTargets();
+      const current=currentVoiceTarget(target,latest);
+      if(!current||!voiceValue(current,decision.value).valid||voiceScope(latest)!==scope)
+        fail(409,'语音设备或动作清单已变化，请重新说一次。');
+      return current;
+    };
+    let reply,confirmed=false;
     if(target.handle.read){
       await poll(uid);
       const bridge=one('SELECT error,last_ok FROM bridge WHERE uid=?',uid);
       const discovery=one('SELECT error FROM discovery_state WHERE uid=?',uid);
-      if(!approved())fail(409,'这台设备的语音授权已变化，请重新选择。');
-      const current=!bridge?.error&&bridge?.last_ok&&now()-bridge.last_ok<interval+30000&&!discovery?.error?
-        voiceInventory(uid).find(device=>device.id===id):null;
+      const allowed=authorized();
+      const current=!bridge?.error&&bridge?.last_ok&&now()-bridge.last_ok<interval+30000&&!discovery?.error?allowed.device:null;
       reply=readVoiceTarget(current,target.handle.read);
+      const reading=current?.reads.find(row=>row[0]===target.handle.read)?.[2];
+      confirmed=Boolean(reading&&!/未知|暂未同步/.test(reading)&&(target.handle.read==='status'||current.status==='online'));
     }else{
       if(controller.signal.aborted)return;
-      const {confirmed}=await controlDevice(uid,{device:id,entity:target.handle.entity,control:target.handle.key,value});
+      const result=await controlDevice(uid,{device:id,entity:target.handle.entity,control:target.handle.key,value},authorized);
+      confirmed=result.confirmed;
       reply=confirmed?`${target.device.name}已执行${target.action}。`:`已向${target.device.name}发送指令，设备状态待确认。`;
+    }
+    if(confirmed&&!followUp&&!controller.signal.aborted){
+      try{
+        if(decision.learnedId)voiceLearning.used(uid,decision.learnedId);
+        else if(fromModel&&!decision.contextual&&voiceScope(freshTargets())===scope)
+          voiceLearning.remember(uid,text,target,decision.value,scope);
+      }catch(error){
+        console.error('Could not update voice learning',error.name);
+        reply+='本次学习记录未能保存。';
+      }
     }
     return {text,reply,followUp:false};
   }finally{
@@ -590,7 +647,7 @@ function registeredControls(source,key,entity,registry){
   return {hardware,entries,entry};
 }
 
-async function controlDevice(uid,{device,entity,control,value}){
+async function controlDevice(uid,{device,entity,control,value},authorize){
   if(!Number.isSafeInteger(device)||device<=0||!str(entity,200)||!/^\w+\.\w+$/.test(entity)||!str(control,40))
     fail(400,'请选择设备和有效的控制项。');
   const row=one("SELECT source,source_key,snapshot FROM discovered WHERE uid=? AND device=? AND listed=1 AND source IN ('xiaomi_home','roborock','neakasa')",uid,device);
@@ -654,6 +711,7 @@ async function controlDevice(uid,{device,entity,control,value}){
     if(!command)fail(400,'该设备当前不支持此操作或参数超出可用范围。');
     if(one('SELECT secret FROM bridge WHERE uid=?',uid)?.secret!==b.secret||snapshots.get(uid)!==catalog)
       fail(409,'设备清单正在更新，请确认设备后重试。');
+    authorize?.();
     let response;
     try{
       response=await haFetch(b.url,token,'/api/services/'+command.domain+'/'+command.service,command.data);
@@ -781,7 +839,7 @@ const server=http.createServer(async(req,res)=>{
   }
   const media=mediaPath.exec(path);
   if(!post&&req.method!=='GET'&&!(media&&req.method==='HEAD'))fail(405,'不支持此方法。');
-  const voiceRequest=path==='/api/voice/settings'||path==='/api/voice/command';
+  const voiceRequest=path.startsWith('/api/voice/');
   let p=post&&!voiceRequest?await body(req):{};
   if(post&&path==='/api/login')return send(200,await login(p,req.socket.remoteAddress));
   const token=(req.headers.authorization||'').replace(/^Bearer /,'');
@@ -793,6 +851,14 @@ const server=http.createServer(async(req,res)=>{
   const session=one('SELECT uid FROM sessions WHERE token=? AND until>?',sessionHash,now());
   if(!session)fail(401,'请重新登录家庭账号。');const uid=session.uid;
   if(voiceRequest&&post)p=await body(req);
+  if(!post&&path==='/api/voice/vocabulary')return send(200,voiceVocabulary(uid));
+  if(!post&&path==='/api/voice/learning')return send(200,voiceLearning.list(uid));
+  if(post&&(path==='/api/voice/learning/remove'||path==='/api/voice/unsupported/status')){
+    if(!Number.isSafeInteger(p.id)||p.id<1)fail(400,'请选择有效的语音记录。');
+    const changed=path==='/api/voice/learning/remove'?voiceLearning.remove(uid,p.id):voiceLearning.setStatus(uid,p.id,p.status);
+    if(!changed)fail(404,'未找到该语音记录。');
+    return send(200,voiceLearning.list(uid));
+  }
   if(!post&&path==='/api/voice/settings')return send(200,voiceSettings(uid));
   if(post&&path==='/api/voice/settings')return send(200,await saveVoiceSettings(uid,p));
   if(post&&path==='/api/voice/command')return send(200,await voiceCommand(res,uid,sessionHash,p));

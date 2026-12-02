@@ -15,11 +15,14 @@ import android.speech.tts.TextToSpeech;
 import android.speech.tts.Voice;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import org.json.JSONException;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 final class VoiceInput {
@@ -34,6 +37,10 @@ final class VoiceInput {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final OfflineSpeech offline;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final ExecutorService vocabularyWorker = Executors.newSingleThreadExecutor();
+    private volatile int vocabularyRequest;
+    private List<String> vocabulary = Collections.emptyList();
+    private String vocabularySession = "";
     private volatile String snapshot = "{\"phase\":\"idle\"}";
     private volatile int request;
     private String phase = "idle";
@@ -56,6 +63,36 @@ final class VoiceInput {
     }
 
     String info() { return snapshot; }
+
+    void refreshVocabulary() {
+        if (closed) return;
+        JSONObject auth = Local.auth(activity);
+        String token = auth.optString("token");
+        if (!token.equals(vocabularySession)) {
+            vocabulary = Collections.emptyList();
+            vocabularySession = token;
+        }
+        int revision = ++vocabularyRequest;
+        if (token.isEmpty()) return;
+        vocabularyWorker.execute(() -> {
+            if (revision != vocabularyRequest) return;
+            try {
+                Net.Reply response = Net.call(auth.getString("server"), token, "voice/vocabulary", "GET", null);
+                if (response.status != 200) return;
+                JSONArray words = new JSONObject(response.text).getJSONArray("words");
+                List<String> next = new ArrayList<>();
+                for (int i = 0; i < Math.min(words.length(), 256); i++) {
+                    String word = words.getString(i);
+                    if (word.length() >= 2 && word.length() <= 32) next.add(word);
+                }
+                ui.post(() -> {
+                    if (!closed && revision == vocabularyRequest) vocabulary = Collections.unmodifiableList(next);
+                });
+            } catch (Exception ignored) {
+                // Older or unreachable home servers still support the bundled recognizer.
+            }
+        });
+    }
 
     void press() {
         if (closed || holding || waitingForPermission || phase.equals("recognizing") || phase.equals("sending")) return;
@@ -112,7 +149,7 @@ final class VoiceInput {
         OfflineCapture next = new OfflineCapture(phase.equals("result") && lastFollowUp);
         offlineCapture = next;
         status("starting", "正在准备离线普通话识别…", "", "", false);
-        next.session = offline.start(next);
+        next.session = offline.start(next, vocabulary);
     }
 
     private final class OfflineCapture implements OfflineSpeech.Listener {
@@ -172,6 +209,9 @@ final class VoiceInput {
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
                 .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+            if (Build.VERSION.SDK_INT >= 33 && !vocabulary.isEmpty()) {
+                intent.putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, new ArrayList<>(vocabulary));
+            }
             ui.postDelayed(next.startingLimit, LOCAL_START_MILLIS);
             recognizer.startListening(intent);
         } catch (RuntimeException error) {
@@ -359,32 +399,39 @@ final class VoiceInput {
                 if (response.status != 200) {
                     String reason = body.optString("error", "");
                     if (reason.isEmpty() || reason.length() > 200) reason = "家庭服务器暂时无法处理语音指令。";
-                    postResult(id, "error", reason, text, "", false);
+                    postResult(id, "error", reason, text, "", false, false);
                     return;
                 }
                 String reply = body.optString("reply", "").trim();
                 if (reply.isEmpty()) throw new JSONException("empty reply");
-                postResult(id, "result", "", text, reply, body.optBoolean("followUp"));
+                postResult(id, "result", "", text, reply, body.optBoolean("followUp"), body.optBoolean("reviewAvailable"));
             } catch (Exception error) {
-                postResult(id, "error", "未收到执行结果，请先查看设备状态。", text, "", false);
+                postResult(id, "error", "未收到执行结果，请先查看设备状态。", text, "", false, false);
             }
         });
     }
 
-    private void postResult(int id, String phase, String message, String text, String reply, boolean followUp) {
+    private void postResult(int id, String phase, String message, String text, String reply, boolean followUp, boolean reviewAvailable) {
         ui.post(() -> {
             if (closed || id != request) return;
-            status(phase, message, text, reply, followUp);
-            if (phase.equals("result")) speak(reply);
+            status(phase, message, text, reply, followUp, reviewAvailable);
+            if (phase.equals("result")) {
+                speak(reply);
+                refreshVocabulary();
+            }
         });
     }
 
     private void status(String phase, String message, String text, String reply, boolean followUp) {
+        status(phase, message, text, reply, followUp, false);
+    }
+
+    private void status(String phase, String message, String text, String reply, boolean followUp, boolean reviewAvailable) {
         this.phase = phase;
         this.lastFollowUp = followUp;
         try {
             snapshot = new JSONObject().put("phase", phase).put("message", message).put("text", text)
-                .put("reply", reply).put("followUp", followUp).toString();
+                .put("reply", reply).put("followUp", followUp).put("reviewAvailable", reviewAvailable).toString();
         } catch (JSONException impossible) { throw new IllegalStateException(impossible); }
         if (!closed) changed.run();
     }
@@ -434,6 +481,8 @@ final class VoiceInput {
     }
 
     void close() {
+        vocabularyRequest++;
+        vocabularyWorker.shutdownNow();
         closed = true;
         cancel();
         offline.close();

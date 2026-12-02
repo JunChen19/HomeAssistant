@@ -1,6 +1,6 @@
 'use strict';
 const app=document.querySelector('#app'),nav=document.querySelector('nav'),native=window.NestAndroid;
-const appVersion='0.1.11';
+const appVersion='0.1.12';
 const nativeVoice=['voiceInfo','voicePress','voiceRelease','voiceCancel'].every(name=>typeof native?.[name]==='function');
 const voiceSwipeDistance=56;
 let session=native?native.account():sessionStorage.getItem('nest.name'),data=null,tab='总览',detail=0,filter='',timer,seq=0,working=false;
@@ -75,9 +75,10 @@ function createVoiceControls(){
  controls.className='voice-controls';controls.hidden=true;controls.setAttribute('aria-label','语音助手');
  controls.innerHTML='<p class="voice-hint">长按说话</p><div class="voice-feedback" role="status" aria-atomic="true" hidden>'+
    '<div class="voice-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>'+
-   '<div><strong data-voice-title></strong><small data-voice-detail></small><small data-voice-transcript hidden></small></div></div>'+
+   '<div><strong data-voice-title></strong><small data-voice-detail></small><small data-voice-transcript hidden></small>'+
+   '<button type="button" data-tab="设置" data-open-voice-review hidden>查看待确认表</button></div></div>'+
    '<button type="button" class="voice-mic" aria-label="长按说话" aria-pressed="false" data-voice><img src="assets/microphone.svg" alt=""></button>';
- const button=controls.querySelector('button');
+ const button=controls.querySelector('[data-voice]');
  button.addEventListener('pointerdown',event=>{
    if(event.isPrimary&&event.button===0&&startVoiceHold({pointerId:event.pointerId,startY:event.clientY,button}))button.setPointerCapture(event.pointerId);
  });
@@ -175,7 +176,8 @@ function syncVoiceOverview(state=nativeVoiceStatus()){
  voiceControls.classList.toggle('is-canceling',Boolean(canceling));
  voiceControls.querySelector('.voice-hint').hidden=Boolean(title);
  voiceControls.querySelector('.voice-feedback').hidden=!title;
- const button=voiceControls.querySelector('button');
+ voiceControls.querySelector('[data-open-voice-review]').hidden=phase!=='result'||state.reviewAvailable!==true;
+ const button=voiceControls.querySelector('[data-voice]');
  button.setAttribute('aria-pressed',String(recording));
  button.setAttribute('aria-disabled',String(voiceBusy(phase)&&!voiceHold));
  for(const [selector,value] of [['title',title],['detail',message],['transcript',transcript]]){
@@ -279,7 +281,7 @@ function settings(){
  const b=data.bridge;
  return '<h1>家庭设置</h1><div class="card"><strong>当前账号 · '+esc(session)+'</strong><div class="sub">同一家庭账号的设备、授权和记录由家庭服务器统一管理。</div></div>'+
  (native?.updateInfo?'<section class="card" id="app-update"><h3>应用更新</h3><div class="sub" data-update-version></div><p class="info" role="status"></p><button data-update>检查更新</button></section>':'')+
- (!native||nativeVoice?'<section class="card voice-settings" id="voice-settings"><h3>语音助手</h3><div data-voice-settings-content></div></section>':'')+
+ (!native||nativeVoice?'<section class="card voice-settings" id="voice-settings"><h3>语音助手</h3><div data-voice-settings-content></div><div class="voice-learning" data-voice-learning></div></section>':'')+
  (native?'<section class="card"><h3>手机通知</h3><p class="info">'+esc(native.pushStatus())+'</p><div class="pushrow"><button data-push>开启接收</button><button data-stop>暂停接收</button><button data-test>测试通知</button></div></section>':'')+
  '<div class="card"><h3>品牌授权</h3><p class="info">在 Home Assistant 添加对应集成并完成授权，返回栖家同步设备。</p><button data-tab="设备" data-brands>查看品牌</button></div>'+
  (b?.url==='http://supervisor/core'?'<div class="card"><strong>Home Assistant</strong><div class="sub">使用 HAOS 内置连接 · 最近读取 '+when(b.last_ok)+'</div></div>':
@@ -367,6 +369,7 @@ function draw(){if(!session)return loginPage();navBar();if(!data)return;
    }else if(app.querySelector('#voice-settings')){
      renderVoiceSettings();
      if(!voiceSettings&&!voiceSettingsPending&&!voiceSettingsError)void loadVoiceSettings();
+     initVoiceLearning(app.querySelector('[data-voice-learning]'));
    }
  }
  updateRoborockMap(current);
@@ -479,7 +482,9 @@ document.addEventListener('click',async e=>{
     if(tab==='设置'&&b.dataset.tab!=='设置'&&!voiceSettingsPending){voiceSettings=null;voiceSettingsError='';}
     tab=b.dataset.tab;detail=0;resetPetkitDetail();draw();
     const heading=b.hasAttribute('data-brands')&&document.getElementById('brand-authorization');
-    if(heading)heading.scrollIntoView();else window.scrollTo(0,0);
+    const review=b.hasAttribute('data-open-voice-review')&&app.querySelector('[data-voice-learning]');
+    if(review){review.dataset.openVoiceReview='true';review.scrollIntoView();}
+    else if(heading)heading.scrollIntoView();else window.scrollTo(0,0);
     return;
   }
   if(b.dataset.device){if(tab==='总览')resetVoice();tab='设备';detail=Number(b.dataset.device);resetPetkitDetail();draw();window.scrollTo(0,0);return;}

@@ -10,6 +10,8 @@ import android.os.SystemClock;
 import com.k2fsa.sherpa.ncnn.SherpaNcnn;
 
 import java.io.IOException;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -43,15 +45,16 @@ final class OfflineSpeech {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private Engine engine;
     private boolean unavailable;
+    private List<String> engineWords = Collections.emptyList();
 
     OfflineSpeech(Context context, Handler ui) {
         this.context = context.getApplicationContext();
         this.ui = ui;
     }
 
-    Session start(Listener listener) {
+    Session start(Listener listener, List<String> words) {
         Session session = new Session();
-        worker.execute(() -> listen(session, listener));
+        worker.execute(() -> listen(session, listener, words));
         return session;
     }
 
@@ -61,11 +64,17 @@ final class OfflineSpeech {
         });
     }
 
-    private boolean loadEngine() {
+    private boolean loadEngine(List<String> words) {
+        if (!words.equals(engineWords)) {
+            if (engine != null) engine.close();
+            engine = null;
+            unavailable = false;
+            engineWords = words;
+        }
         if (engine != null) return true;
         if (unavailable) return false;
         try {
-            engine = new Engine(context);
+            engine = new Engine(context, words);
             return true;
         } catch (IOException | RuntimeException | LinkageError | OutOfMemoryError error) {
             unavailable = true;
@@ -73,9 +82,9 @@ final class OfflineSpeech {
         }
     }
 
-    private void listen(Session session, Listener listener) {
+    private void listen(Session session, Listener listener, List<String> words) {
         if (session.cancelled) return;
-        if (!loadEngine()) {
+        if (!loadEngine(words)) {
             post(session, listener::unavailable);
             return;
         }
@@ -164,8 +173,8 @@ final class OfflineSpeech {
     private static final class Engine {
         private final SherpaNcnn recognizer;
 
-        Engine(Context context) throws IOException {
-            recognizer = new SherpaNcnn(context);
+        Engine(Context context, List<String> words) throws IOException {
+            recognizer = new SherpaNcnn(context, words);
         }
 
         String decode(float[] waveform, Session session) {
