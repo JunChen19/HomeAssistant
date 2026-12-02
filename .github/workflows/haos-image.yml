@@ -37,6 +37,7 @@ jobs:
             --label "io.hass.version=$version" --label io.hass.arch=amd64 --label io.hass.type=app .
           docker run --rm --entrypoint ffmpeg "$ref" -version
           timeout 90s docker run --rm --entrypoint node -e NEST_HA_APP=0 --mount "type=bind,src=$PWD/test,dst=/app/test,readonly" \
+            --mount "type=bind,src=$PWD/scripts,dst=/app/scripts,readonly" \
             "$ref" --test
           smoke_dir=$(mktemp -d)
           smoke_container="nesthub-haos-smoke-$GITHUB_RUN_ID"

@@ -1,0 +1,98 @@
+import {createHash} from 'node:crypto';
+import {createReadStream} from 'node:fs';
+import {readFile, realpath} from 'node:fs/promises';
+import {join, resolve} from 'node:path';
+import {fileURLToPath, pathToFileURL} from 'node:url';
+import {parseArgs} from 'node:util';
+
+const defaultBuildDir = fileURLToPath(new URL('../release/', import.meta.url));
+const versionPattern = /^\d+\.\d+\.\d+$/;
+
+async function manifest(directory, label) {
+  try {
+    return JSON.parse(await readFile(join(directory, 'android-update.json'), 'utf8'));
+  } catch (error) {
+    throw Error(label + '的更新清单无法读取或解析。', {cause: error});
+  }
+}
+
+function matchManifest(actual, expected) {
+  if (actual?.version !== expected.version) {
+    throw Error(`发布目标提供 ${actual?.version ?? '未知版本'}，预期 ${expected.version}。`);
+  }
+  if (actual.versionCode !== expected.versionCode) {
+    throw Error(`发布目标的 Android 版本号为 ${actual.versionCode ?? '未知'}，预期 ${expected.versionCode}。`);
+  }
+  if (actual.size !== expected.size || actual.sha256 !== expected.sha256) {
+    throw Error('发布目标的安装包大小或 SHA-256 与本地发布清单不一致。');
+  }
+}
+
+async function checkApk(stream, expected, label) {
+  const hash = createHash('sha256');
+  let bytes = 0;
+  for await (const chunk of stream) {
+    bytes += chunk.length;
+    if (bytes > expected.size) break;
+    hash.update(chunk);
+  }
+  if (bytes !== expected.size || hash.digest('hex') !== expected.sha256) {
+    throw Error(label + '的安装包大小或 SHA-256 与发布清单不一致。');
+  }
+}
+
+export async function checkAndroidUpdate({version, buildDir = defaultBuildDir, publishedDir, server, token}) {
+  if (!versionPattern.test(version) || Boolean(publishedDir) === Boolean(server)) {
+    throw Error('请指定目标 --version，并选择 --published-dir 或 --server。');
+  }
+  const expected = await manifest(buildDir, '本地构建');
+  if (expected?.version !== version) throw Error(`本地构建为 ${expected?.version ?? '未知版本'}，预期 ${version}。`);
+  if (!Number.isSafeInteger(expected.versionCode) || expected.versionCode <= 0 ||
+      !Number.isSafeInteger(expected.size) || expected.size <= 0 || expected.size > 32 * 1024 * 1024 ||
+      typeof expected.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(expected.sha256)) {
+    throw Error('本地构建的更新清单无效。');
+  }
+  const apk = `NestHub-${version}.apk`;
+  await checkApk(createReadStream(join(buildDir, apk)), expected, '本地构建');
+
+  if (publishedDir) {
+    const [buildPath, publishedPath] = await Promise.all([realpath(buildDir), realpath(publishedDir)]);
+    if (buildPath === publishedPath || (process.platform === 'win32' && buildPath.toLowerCase() === publishedPath.toLowerCase())) {
+      throw Error('发布目录必须指向家庭服务器的更新目录。');
+    }
+    matchManifest(await manifest(publishedDir, '发布目录'), expected);
+    await checkApk(createReadStream(join(publishedDir, apk)), expected, '发布目录');
+  } else {
+    if (!token) throw Error('请通过 NEST_ANDROID_UPDATE_TOKEN 提供已授权的栖家会话令牌。');
+    const base = new URL(server);
+    if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password || base.search || base.hash) {
+      throw Error('栖家服务地址无效。');
+    }
+    const endpoint = base.href.replace(/\/+$/, '') + '/api/android-update';
+    const request = async (url, label) => {
+      const response = await fetch(url, {headers: {Authorization: 'Bearer ' + token}, redirect: 'error', signal: AbortSignal.timeout(30000)});
+      if (!response.ok) throw Error(`${label}返回 HTTP ${response.status}。`);
+      return response;
+    };
+    const info = await request(endpoint, '更新清单接口');
+    matchManifest(await info.json(), expected);
+    const query = new URLSearchParams({versionCode: expected.versionCode, sha256: expected.sha256});
+    const download = await request(endpoint + '/apk?' + query, '安装包下载接口');
+    await checkApk(download.body, expected, '下载接口');
+  }
+  return expected;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  try {
+    const {values} = parseArgs({options: {
+      version: {type: 'string'}, 'build-dir': {type: 'string'}, 'published-dir': {type: 'string'}, server: {type: 'string'},
+    }});
+    const release = await checkAndroidUpdate({version: values.version, buildDir: values['build-dir'],
+      publishedDir: values['published-dir'], server: values.server, token: process.env.NEST_ANDROID_UPDATE_TOKEN});
+    console.log(`Android ${release.version}（版本号 ${release.versionCode}）的发布清单、APK 大小和 SHA-256 验收通过。`);
+  } catch (error) {
+    console.error('Android 更新验收失败。' + error.message);
+    process.exitCode = 1;
+  }
+}

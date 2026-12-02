@@ -94,6 +94,13 @@
 
 当服务包含 `release/android-update.json` 和它对应的签名 APK 时，同签名 Android 客户端可以在「设置 → 应用更新」检查并下载安装。自行构建使用不同签名的 APK 需要单独安装，或沿用自己保存的原签名。
 
+单独发布 Android 更新时，将签名 APK 放到运行中栖家配置的 `NEST_ANDROID_RELEASE_DIR`，校验后再替换该目录中的 `android-update.json`。从仓库根目录运行以下命令，验收发布的版本、安装包大小和 SHA-256。使用 `--server` 时，通过环境变量 `NEST_ANDROID_UPDATE_TOKEN` 提供已授权的栖家会话令牌，验收会通过手机使用的接口下载 APK。
+
+```powershell
+node scripts/check-android-update.mjs --version '<目标版本>' --server '<栖家地址>'
+node scripts/check-android-update.mjs --version '<目标版本>' --published-dir '<家庭服务器上的更新目录>'
+```
+
 ### 本地开发
 
 需要 Node.js 24。以下是 PowerShell 中的本地启动示例，请按环境设置自己的测试密码。
