@@ -68,7 +68,8 @@ public class Main extends Activity {
         @JavascriptInterface public String updateInfo(){return updates.info();}
         @JavascriptInterface public void updateAction(){runOnUiThread(updates::action);}
         @JavascriptInterface public String voiceInfo(){return voice.info();}
-        @JavascriptInterface public void voiceAction(){runOnUiThread(voice::action);}
+        @JavascriptInterface public void voicePress(){runOnUiThread(voice::press);}
+        @JavascriptInterface public void voiceRelease(){runOnUiThread(voice::release);}
         @JavascriptInterface public void voiceCancel(){runOnUiThread(voice::cancel);}
         @JavascriptInterface public String pushStatus(){
             boolean enabled=Local.prefs(Main.this).getBoolean("enabled",false);
@@ -113,7 +114,7 @@ public class Main extends Activity {
             worker.execute(()->{
                 int status=503;String body="{\"error\":\"无法连接家庭服务器，请检查地址、网络和证书。\"}";boolean start=false;
                 try{
-                    if(!(method.equals("GET")&&path.matches("home|voice/settings")||method.equals("POST")&&path.matches("login|logout|bridge|sync|control|device-map|device-visibility|petkit-action|petkit-care|petkit-camera|petkit-album|washer-history|voice/settings|voice/command")))throw new IOException();
+                    if(!(method.equals("GET")&&path.matches("home|voice/settings")||method.equals("POST")&&path.matches("login|logout|bridge|sync|control|device-map|device-visibility|petkit-action|petkit-care|petkit-camera|petkit-album|washer-history|voice/settings")))throw new IOException();
                     JSONObject payload=new JSONObject(raw),auth=Local.auth(Main.this);
                     String server=path.equals("login")?Net.address(payload.getString("server")):auth.getString("server");
                     payload.remove("server");

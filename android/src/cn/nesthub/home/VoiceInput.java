@@ -38,6 +38,7 @@ final class VoiceInput {
     private String draft = "";
     private boolean draftFollowUp;
     private boolean lastFollowUp;
+    private boolean holding;
     private boolean waitingForPermission;
     private boolean preferSystem;
     private boolean closed;
@@ -53,25 +54,37 @@ final class VoiceInput {
 
     String info() { return snapshot; }
 
-    void action() {
-        if (closed || waitingForPermission || phase.equals("sending")) return;
-        if (phase.equals("recording")) {
-            if (capture != null) finish(capture, true, true);
-        } else if (phase.equals("ready")) {
-            send(draft, draftFollowUp);
-        } else if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+    void press() {
+        if (closed || holding || waitingForPermission || phase.equals("sending")) return;
+        if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             waitingForPermission = true;
+            status("idle", "授权后请重新按住说话。", "", "", false);
             activity.requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, RECORD_PERMISSION);
-        } else {
-            listen();
+            return;
+        }
+        holding = true;
+        listen();
+    }
+
+    void release() {
+        if (!holding) return;
+        holding = false;
+        Capture current = capture;
+        if (current != null) {
+            current.sendWhenReady = true;
+            if (current.finishing) status("sending", "正在识别…", current.partial, "", false);
+            else finish(current, true);
+        } else if (phase.equals("ready") && !draft.isEmpty()) {
+            send(draft, draftFollowUp);
         }
     }
 
     void permissionReturned(boolean granted) {
         if (closed || !waitingForPermission) return;
         waitingForPermission = false;
-        if (granted) listen();
-        else status("error", "麦克风权限未开启，可以输入文字指令。", "", "", false);
+        // A permission dialog can take the finger off the button. Only a new hold may record.
+        if (granted) status("idle", "麦克风已开启，请重新按住说话。", "", "", false);
+        else status("error", "麦克风权限未开启，请在系统设置中允许后重试。", "", "", false);
     }
 
     private void listen() {
@@ -89,7 +102,7 @@ final class VoiceInput {
                 recognizer = SpeechRecognizer.createSpeechRecognizer(activity);
             }
             if (recognizer == null) {
-                status("error", "系统语音识别不可用，可以输入文字指令。", "", "", false);
+                status("error", "系统语音识别不可用，请检查手机的语音识别服务。", "", "", false);
                 return;
             }
 
@@ -107,17 +120,17 @@ final class VoiceInput {
         } catch (RuntimeException error) {
             if (capture != null) closeCapture(capture);
             else if (recognizer != null) recognizer.destroy();
-            status("error", "无法启动语音识别，可以输入文字指令。", "", "", false);
+            status("error", "无法启动语音识别，请重试。", "", "", false);
         }
     }
 
-    private void finish(Capture current, boolean sendWhenReady, boolean stopRecognizer) {
+    private void finish(Capture current, boolean stopRecognizer) {
         if (capture != current || current.finishing) return;
         current.finishing = true;
-        current.sendWhenReady = sendWhenReady;
         ui.removeCallbacks(current.listeningLimit);
         ui.postDelayed(current.resultLimit, RESULT_MILLIS);
-        status("sending", "正在识别…", current.partial, "", false);
+        status(holding ? "recording" : "sending", holding ? "正在识别，松开后发送。" : "正在识别…",
+            current.partial, "", false);
         if (stopRecognizer) {
             try { current.recognizer.stopListening(); }
             catch (RuntimeException error) { failCapture(current, "无法完成语音识别，请重试。"); }
@@ -147,8 +160,8 @@ final class VoiceInput {
         final boolean local;
         final boolean followUp;
         final String caption;
-        final Runnable listeningLimit = () -> finish(this, false, true);
-        final Runnable resultLimit = () -> failCapture(this, "识别未返回结果，请重试或输入文字指令。");
+        final Runnable listeningLimit = () -> finish(this, true);
+        final Runnable resultLimit = () -> failCapture(this, "识别未返回结果，请重试。");
         boolean finishing;
         boolean sendWhenReady;
         String partial = "";
@@ -157,7 +170,7 @@ final class VoiceInput {
             this.recognizer = recognizer;
             this.local = local;
             this.followUp = followUp;
-            caption = local ? "正在手机上识别，点按完成。" : "正在使用系统语音识别，点按完成。";
+            caption = local ? "正在手机上识别，松开发送。" : "正在使用系统语音识别，松开发送。";
         }
 
         @Override public void onBeginningOfSpeech() {}
@@ -165,7 +178,7 @@ final class VoiceInput {
         @Override public void onRmsChanged(float rmsdB) {}
         @Override public void onBufferReceived(byte[] buffer) {}
         @Override public void onEvent(int eventType, Bundle params) {}
-        @Override public void onEndOfSpeech() { finish(this, false, false); }
+        @Override public void onEndOfSpeech() { finish(this, false); }
 
         @Override public void onPartialResults(Bundle results) {
             if (capture != this || finishing) return;
@@ -180,7 +193,7 @@ final class VoiceInput {
             if (capture != this) return;
             String text = recognized(results);
             if (text.isEmpty() || text.length() > MAX_COMMAND) {
-                failCapture(this, text.isEmpty() ? "没有听清，请重试或输入文字指令。" : "指令过长，请分开说。");
+                failCapture(this, text.isEmpty() ? "没有听清，请重新按住说话。" : "指令过长，请分开说。");
                 return;
             }
             closeCapture(this);
@@ -188,7 +201,7 @@ final class VoiceInput {
             else {
                 draft = text;
                 draftFollowUp = followUp;
-                status("ready", "点按发送这条指令。", draft, "", false);
+                status("ready", "松开发送这条指令。", draft, "", false);
             }
         }
 
@@ -197,13 +210,13 @@ final class VoiceInput {
             if (local && (error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED || error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE)
                 && SpeechRecognizer.isRecognitionAvailable(activity)) {
                 preferSystem = true;
-                failCapture(this, "手机未安装中文识别模型。再次点按可使用系统语音识别。");
+                failCapture(this, "手机未安装中文识别模型。重新按住可使用系统语音识别。");
             } else if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
-                failCapture(this, "麦克风权限未开启，可以输入文字指令。");
+                failCapture(this, "麦克风权限未开启，请在系统设置中允许后重试。");
             } else if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-                failCapture(this, "没有听清，请重试或输入文字指令。");
+                failCapture(this, "没有听清，请重新按住说话。");
             } else {
-                failCapture(this, "语音识别未完成，可以重试或输入文字指令。");
+                failCapture(this, "语音识别未完成，请重试。");
             }
         }
     }
@@ -291,7 +304,7 @@ final class VoiceInput {
 
     void cancel() {
         ++request;
-        waitingForPermission = false;
+        holding = false;
         if (capture != null) closeCapture(capture);
         stopSpeaking();
         draft = "";
