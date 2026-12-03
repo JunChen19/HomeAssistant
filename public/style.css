@@ -131,3 +131,5 @@ html:has(.voice-settings[open]){overflow:hidden}
 .roborock-stages li[aria-current]{color:#17372c;font-weight:700}
 .roborock-stages li[aria-current]::before{outline:3px solid #e3eee5}
 .device-visibility{margin:10px 0}.hidden-devices p{margin:8px 0 0}.hidden-device{margin-top:8px}.hidden-device .card{flex:1;min-width:0;margin:0;padding:10px;text-align:left;overflow-wrap:anywhere}.hidden-device img{width:36px;height:36px;flex-shrink:0}.hidden-device [data-visibility]{flex-shrink:0;font-size:14px;padding:8px}
+.filters{display:flex;gap:8px}
+.filters button{flex:0 1 80px;min-width:0;min-height:44px;padding-inline:4px;white-space:nowrap}

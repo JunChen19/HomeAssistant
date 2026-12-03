@@ -1,6 +1,6 @@
 'use strict';
 const app=document.querySelector('#app'),nav=document.querySelector('nav'),native=window.NestAndroid;
-const appVersion='0.1.13';
+const appVersion='0.1.14';
 const nativeVoice=['voiceInfo','voicePress','voiceRelease','voiceCancel'].every(name=>typeof native?.[name]==='function');
 const voiceSwipeDistance=56;
 let session=native?native.account():sessionStorage.getItem('nest.name'),data=null,tab='总览',detail=0,filter='',timer,seq=0,working=false;
@@ -14,7 +14,12 @@ const sourceInfo=[
  {id:'xiaomi_home',name:'米家',integration:'Xiaomi Home',icon:'xiaomi.svg'},
  {id:'petkit',name:'小佩 PETKIT',integration:'Petkit',icon:'feeder.jpg'},
  {id:'neakasa',name:'Neakasa',integration:'Neakasa',icon:'litter.jpg'},
- {id:'roborock',name:'石头 Roborock',integration:'Roborock',icon:'vacuum.jpg'}
+ {id:'roborock',name:'石头',integration:'Roborock',icon:'vacuum.jpg'}
+];
+const deviceCategories=[
+ {id:'xiaomi_home',name:'米家',sources:['xiaomi_home']},
+ {id:'pets',name:'宠物',sources:['petkit','neakasa']},
+ {id:'roborock',name:'石头',sources:['roborock']}
 ];
 const esc=x=>String(x??'').replace(/[&<>"']/g,k=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[k]));
 const when=t=>t?new Date(t).toLocaleString('zh-CN',{hour12:false}):'尚未同步';
@@ -53,8 +58,9 @@ function deviceStatus(device){
  return badge('状态未知','quiet');
 }
 const device=id=>data.devices.find(d=>d.id===Number(id));
+const deviceBrand=d=>d.source==='roborock'?'石头':d.brand;
 function deviceCard(d){
- return '<button class="card row" data-device="'+d.id+'">'+picture(d)+'<div><span class="brand">'+esc(d.brand)+'</span><h3>'+esc(d.name)+'</h3><div class="sub">'+esc([d.home,d.area,d.model].filter(Boolean).join(' · '))+'</div>'+deviceStatus(d)+'</div></button>';
+ return '<button class="card row" data-device="'+d.id+'">'+picture(d)+'<div><span class="brand">'+esc(deviceBrand(d))+'</span><h3>'+esc(d.name)+'</h3><div class="sub">'+esc([d.home,d.area,d.model].filter(Boolean).join(' · '))+'</div>'+deviceStatus(d)+'</div></button>';
 }
 function visibilityButton(d){
  return '<button data-visibility="'+d.id+'" data-hidden="'+!d.hidden+'">'+(d.hidden?'恢复显示':'隐藏设备')+'</button>';
@@ -68,7 +74,7 @@ function hiddenDevices(){
 function overview(){
  const active=data.rules.filter(r=>r.active);
  return '<section class="hero"><strong>家庭设备监控</strong><h1>'+active.length+' 项待处理</h1><small>'+data.devices.length+' 台设备 · '+data.rules.length+' 项监控</small></section>'+
- (!data.devices.length?'<div class="card"><h3>连接你的品牌账号</h3><p class="info">在 Home Assistant 授权一次，设备和支持的告警会自动同步到这个家庭账号。</p><button data-tab="设备" data-brands>连接品牌</button></div>':'')+
+ (!data.devices.length?'<div class="card"><h3>连接你的品牌账号</h3><p class="info">在 Home Assistant 授权一次，设备和支持的告警会自动同步到这个家庭账号。</p><button data-tab="设置" data-brands>连接品牌</button></div>':'')+
  '<h2>需要关注</h2>'+(active.map(r=>'<button class="card" data-device="'+r.device+'"><b>'+esc(device(r.device)?.name)+' · '+esc(r.label)+'</b><br><small>'+(r.available?'请检查设备':'上次异常仍未确认恢复')+'</small></button>').join('')||'<div class="card">'+(data.rules.length?'当前没有待处理的异常。':'目前没有可自动监控的告警。')+'</div>')+
  '<div class="row between"><h2>最近动态</h2><button class="link" data-tab="记录">全部记录</button></div>'+historyRows(data.events.slice(0,3));
 }
@@ -190,15 +196,16 @@ function syncVoiceOverview(state=nativeVoiceStatus()){
 }
 function historyRows(rows){return rows.length?rows.map(e=>'<article class="card">'+badge(({alarm:'异常',offline:'连接中断',recovery:'恢复'})[e.kind]||'记录',e.kind==='recovery'?'':'bad')+'<h3>'+esc(e.title)+'</h3><div>'+esc(e.message)+'</div><small>'+when(e.time)+'</small></article>').join(''):'<div class="card">暂无告警记录</div>';}
 function picture(d){return '<img src="assets/'+(d.image==='generic'?'mark.svg':esc(d.image)+'.jpg')+'" alt="">';}
-function brands(){
+function brandAuthorization(){
  const status=new Map((data.sources||[]).map(s=>[s.id,s]));
- return '<h2 id="brand-authorization">品牌授权</h2><div class="brands">'+sourceInfo.map(s=>{
+ return '<section aria-labelledby="brand-authorization"><h2 id="brand-authorization" tabindex="-1">品牌授权</h2>'+
+ '<p class="info">在 Home Assistant 添加对应集成并完成授权，返回栖家同步设备。</p><div class="brands">'+sourceInfo.map(s=>{
    const row=status.get(s.id),count=data.devices.filter(d=>d.source===s.id).length;
    const connection=row?.state==='connected'?'已连接 · '+count+' 台':row?.state==='unavailable'?'授权或集成待检查':'待连接';
    const cloud=s.id==='xiaomi_home'&&row?.state==='connected'
      ?'<div class="sub">'+(row.inventory==='complete'?'米家云端清单已同步':row.inventory==='stale'?'云端清单暂时无法刷新':'当前显示 Xiaomi Home 集成已发现的设备')+'</div>':'';
    return '<section class="card brand-card"><div class="row"><img src="assets/'+s.icon+'" alt=""><div><h3>'+s.name+'</h3><div class="sub">'+connection+'</div>'+cloud+'</div></div><button data-authorize="'+s.id+'">'+(row?.state==='connected'?'管理授权':'连接 '+s.name)+'</button></section>';
- }).join('')+'</div>';
+ }).join('')+'</div></section>';
 }
 const optionNames={off:'关闭',on:'开启',auto:'自动',heat:'制热',cool:'制冷',heat_cool:'冷暖自动',
  dry:'除湿',fan_only:'送风',low:'低',medium:'中',high:'高',silent:'静音',sleep:'睡眠',eco:'节能'};
@@ -263,21 +270,26 @@ function devicesView(open,openHome){
    if(current.petkit)return toolbar+petkitDetails(current)+(player?'':visibility);
    if(branded)return toolbar+homeDeviceDetails(current,openHome)+visibility;
    const rs=data.rules.filter(r=>r.device===current.id);
-   return toolbar+'<section class="card"><div class="row">'+picture(current)+'<div><small>'+esc(current.brand)+'</small><h2>'+esc(current.name)+'</h2><div class="sub">'+esc([current.home,current.area,current.model].filter(Boolean).join(' · '))+'</div>'+deviceStatus(current)+'</div></div></section>'+
+   return toolbar+'<section class="card"><div class="row">'+picture(current)+'<div><small>'+esc(deviceBrand(current))+'</small><h2>'+esc(current.name)+'</h2><div class="sub">'+esc([current.home,current.area,current.model].filter(Boolean).join(' · '))+'</div>'+deviceStatus(current)+'</div></div></section>'+
    visibility+
    deviceControls(current)+
    (data.bridge?.last_ok?'<p class="sub">状态读取 '+when(data.bridge.last_ok)+'</p>':'')+
    '<h2>状态</h2>'+(current.readings?.length?'<div class="card">'+current.readings.map(r=>'<div class="line row between"><span>'+esc(r.name)+'</span>'+badge(r.available?r.value:'未知',r.available?'':'quiet')+'</div>').join('')+'</div>':'<div class="card">当前接口没有提供可读取的设备状态。</div>')+
    '<h2>告警</h2><div class="card">'+(rs.length?rs.map(r=>'<div class="line row between"><strong>'+esc(r.label)+'</strong>'+ruleState(r)+'</div>').join(''):'当前接口未提供栖家已支持的告警信号。')+'</div>';
  }
- const rows=data.devices.filter(d=>!d.hidden&&(!filter||d.source===filter));
+ const categories=deviceCategories.filter(category=>data.devices.some(d=>category.sources.includes(d.source)));
+ const selected=categories.find(category=>category.id===filter);
+ if(!selected)filter='';
+ const rows=data.devices.filter(d=>!d.hidden&&(!selected||selected.sources.includes(d.source)));
+ const filters=[{id:'',name:'全部'},...categories].map(({id,name})=>
+   '<button data-filter="'+id+'" aria-pressed="'+(filter===id)+'" class="'+(filter===id?'primary':'')+'">'+name+'</button>').join('');
  return '<div class="row between"><h1>家庭设备</h1><button data-sync>立即同步</button></div>'+
  (data.sync?.at?'<p class="sub">最近同步 '+when(data.sync.at)+'</p>':'')+
- '<h2>设备列表</h2><div class="actions filters"><button data-filter="" class="'+(!filter?'primary':'')+'">全部</button>'+
- sourceInfo.filter(s=>data.devices.some(d=>d.source===s.id)).map(s=>'<button data-filter="'+s.id+'" class="'+(filter===s.id?'primary':'')+'">'+s.name+'</button>').join('')+'</div>'+
+ '<h2>设备列表</h2><div class="filters" role="group" aria-label="设备分类">'+filters+'</div>'+
  (rows.length?'<div class="grid">'+rows.map(deviceCard).join('')+'</div>':
-   '<div class="card">'+(data.devices.length?'当前没有可显示的设备。':'授权品牌账号后，此处会自动显示该账号同步到的设备。')+'</div>')+
- hiddenDevices()+brands();
+   data.devices.length?'<div class="card">当前没有可显示的设备。</div>':
+   '<div class="card"><p>完成品牌授权并同步后，设备将显示在这里。</p><button data-tab="设置" data-brands>前往品牌授权</button></div>')+
+ hiddenDevices();
 }
 function settings(){
  const b=data.bridge;
@@ -285,7 +297,7 @@ function settings(){
  (native?.updateInfo?'<section class="card" id="app-update"><h3>应用更新</h3><div class="sub" data-update-version></div><p class="info" role="status"></p><button data-update>检查更新</button></section>':'')+
  (!native||nativeVoice?'<section class="card row between"><h3>语音助手</h3><button type="button" data-open-voice-settings aria-haspopup="dialog" aria-label="语音助手设置">设置</button></section>':'')+
  (native?'<section class="card"><h3>手机通知</h3><p class="info">'+esc(native.pushStatus())+'</p><div class="pushrow"><button data-push>开启接收</button><button data-stop>暂停接收</button><button data-test>测试通知</button></div></section>':'')+
- '<div class="card"><h3>品牌授权</h3><p class="info">在 Home Assistant 添加对应集成并完成授权，返回栖家同步设备。</p><button data-tab="设备" data-brands>查看品牌</button></div>'+
+ brandAuthorization()+
  (b?.url==='http://supervisor/core'?'<div class="card"><strong>Home Assistant</strong><div class="sub">使用 HAOS 内置连接 · 最近读取 '+when(b.last_ok)+'</div></div>':
  '<details '+(!b?'open':'')+'><summary>Home Assistant 数据源 · '+(b?(b.error?'连接异常':'已配置'):'待配置')+'</summary><form id="bridge"><label for="url">Home Assistant 地址</label><input id="url" type="url" required value="'+esc(b?.url||'')+'"><label for="hatoken">长期访问令牌</label><input id="hatoken" type="password" required autocomplete="off"><button class="primary">验证并保存</button></form></details>')+
  '<section class="card"><h3>关于栖家</h3><div class="sub">项目版本 '+appVersion+'</div></section>'+
@@ -500,12 +512,15 @@ document.addEventListener('click',async e=>{
     if(tab==='总览'&&b.dataset.tab!=='总览')resetVoice();
     tab=b.dataset.tab;detail=0;resetPetkitDetail();draw();
     const heading=b.hasAttribute('data-brands')&&document.getElementById('brand-authorization');
-    if(heading)heading.scrollIntoView();else window.scrollTo(0,0);
+    if(heading){heading.focus({preventScroll:true});heading.scrollIntoView();}
+    else window.scrollTo(0,0);
     if(b.hasAttribute('data-open-voice-review'))openVoiceSettings(true);
     return;
   }
   if(b.dataset.device){if(tab==='总览')resetVoice();tab='设备';detail=Number(b.dataset.device);resetPetkitDetail();draw();window.scrollTo(0,0);return;}
-  if(Object.hasOwn(b.dataset,'filter')){filter=b.dataset.filter;draw();return;}
+  if(Object.hasOwn(b.dataset,'filter')){
+    filter=b.dataset.filter;draw();app.querySelector('.filters [aria-pressed="true"]')?.focus({preventScroll:true});return;
+  }
   if(b.dataset.visibility)return await changeDeviceVisibility(b);
   if(b.dataset.authorize){authorize(b.dataset.authorize);return;}
   if(b.hasAttribute('data-sync')){

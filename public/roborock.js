@@ -240,7 +240,7 @@ function roborockDetails(current,open){
  const profile=current.roborock;
  const online=current.status==='online'&&!refreshFailed;
  const status=online?'在线':current.status==='offline'&&!refreshFailed?'离线':'状态未知';
- const location=[current.home,current.area,current.brand].filter(Boolean).join(' · ');
+ const location=[current.home,current.area,deviceBrand(current)].filter(Boolean).join(' · ');
  const rules=roborockRules(current);
  return '<article class="roborock-detail"><header class="roborock-heading"><div><p class="sub">'+esc(location)+
    '</p><h1>'+esc(current.name)+'</h1></div><span class="roborock-connection'+(online?' online':'')+'">'+status+'</span></header>'+

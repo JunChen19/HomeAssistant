@@ -806,7 +806,7 @@ test('washer history survives restarts and reconciles late Recorder transitions 
  }]});
 });
 
-test('the shared Android page sends control clicks and updates from the server response',async()=>{
+test('the shared Android page groups devices, opens brand authorization in settings and updates controls',async()=>{
  const elements=new Map(['#app','nav','.toast'].map(id=>[id,{innerHTML:'',querySelector:()=>null,querySelectorAll:()=>[]}]));
  const listeners=new Map(), requests=[];
  const app=elements.get('#app');
@@ -814,7 +814,7 @@ test('the shared Android page sends control clicks and updates from the server r
  const group={entity:'switch.test',name:'主开关',available:true,operations:[power]};
  const dock={id:9,key:'roborock:sample-dock',name:'测试基座',image:'vacuum',source:'roborock',status:'online',roborock:{kind:'dock'},
    controls:[{entity:'switch.dryer',available:true,operations:[{...power,label:'烘干拖布',enabled:true}]}]};
- const robot={id:8,name:'测试机器人',image:'vacuum',source:'roborock',status:'online',
+ const robot={id:8,name:'测试机器人',brand:'石头 Roborock',image:'vacuum',source:'roborock',status:'online',
    roborock:{kind:'vacuum',activity:'docked',dockKeys:[dock.key]},controls:[{entity:'vacuum.test',available:true,operations:[
      {key:'start',label:'开始清扫',kind:'action',enabled:true},
      {key:'suction',label:'吸力档位',kind:'choice',choices:['quiet','turbo'],value:'quiet',enabled:true},
@@ -824,12 +824,17 @@ test('the shared Android page sends control clicks and updates from the server r
  const history={available:true,rows:[record],before:record.startedAt};
  const washer={id:10,name:'测试洗衣机',image:'washer',source:'roborock',status:'online',roborock:{kind:'washer',activity:'standby',history},
    controls:[{entity:'button.start',available:true,operations:[washerButton]}]};
- const home={bridge:{last_ok:1},devices:[{id:7,name:'测试插座',source:'xiaomi_home',image:'plug',controls:[group]},robot,dock,washer],
+ const pets=[{id:11,name:'测试喂食器',source:'petkit',image:'feeder'},{id:12,name:'测试猫砂盆',source:'neakasa',image:'litter'}];
+ const home={bridge:{last_ok:1},haUi:'https://demo.example',
+   devices:[{id:7,name:'测试插座',source:'xiaomi_home',image:'plug',controls:[group]},robot,dock,washer,...pets],
    rules:[],events:[],sync:{},sources:[]};
+ let activeHome={...home,devices:[]},openedBrand,scrolledToAuthorization=false;
  const window={
    scrollTo(){},
    NestAndroid:{
      account:()=> 'qa',
+     pushStatus:()=> '通知已开启',
+     openIntegration:(...args)=>{openedBrand=args;},
      request(id,path,method,raw){
        const input=JSON.parse(raw);
        requests.push({path,method,input});
@@ -839,14 +844,17 @@ test('the shared Android page sends control clicks and updates from the server r
            window.nestReply(id,200,{home:structuredClone(home),confirmed:true});
          }else if(path==='washer-history'){
            window.nestReply(id,200,{rows:[{...record,startedAt:60000,settings:{program:'wool'}}],before:null});
-         }else window.nestReply(id,200,structuredClone(home));
+         }else window.nestReply(id,200,structuredClone(activeHome));
        });
      },
    },
  };
  let confirmAnswer=false;
- const context=createContext({window,confirm:()=>confirmAnswer,document:{
+ const context=createContext({window,URL,confirm:()=>confirmAnswer,document:{
    hidden:false,activeElement:null,querySelector:key=>elements.get(key),
+   getElementById:id=> app.innerHTML.includes('id="'+id+'"')?{
+     focus(){},scrollIntoView(){scrolledToAuthorization=true;},
+   }:null,
    addEventListener:(type,listener)=>listeners.set(type,listener),
  },setTimeout(){},clearTimeout(){},setInterval(){}});
  const click=(dataset,attributes=[])=>listeners.get('click')({target:{
@@ -856,6 +864,21 @@ test('the shared Android page sends control clicks and updates from the server r
  for(const [,script] of page.matchAll(/<script src="([^"]+)"><\/script>/g))
    runInContext(readFileSync(new URL('../public/'+script,import.meta.url),'utf8'),context);
  await setImmediate();
+ assert.match(app.innerHTML,/data-tab="设置" data-brands>连接品牌/);
+ await click({tab:'设置'},['data-brands']);
+ assert.ok(scrolledToAuthorization);
+ assert.equal(Array.from(app.innerHTML.matchAll(/data-authorize=/g)).length,4);
+ await click({authorize:'roborock'});
+ assert.deepEqual(openedBrand,['roborock','https://demo.example']);
+
+ activeHome=home;
+ await runInContext('refresh()',context);
+ await click({tab:'设备'});
+ assert.doesNotMatch(app.innerHTML,/data-authorize=|石头 Roborock/);
+ await click({filter:'pets'});
+ assert.match(app.innerHTML,/data-filter="pets" aria-pressed="true"/);
+ assert.deepEqual(Array.from(app.innerHTML.matchAll(/data-device="(\d+)"/g),match=>Number(match[1])),[11,12]);
+
  await click({device:'7'});
  assert.match(app.innerHTML,/aria-pressed="false"/);
  await click({target:'7',controlEntity:'switch.test',control:'power',value:'true'},['data-control','data-value']);
@@ -870,6 +893,7 @@ test('the shared Android page sends control clicks and updates from the server r
 
  await click({device:'8'});
  assert.match(app.innerHTML,/清扫地图/);
+ assert.match(app.innerHTML,/<p class="sub">石头<\/p>/);
  assert.match(app.innerHTML,/启动清扫/);
  assert.match(app.innerHTML,/<option value="quiet" selected>安静<\/option>/);
  assert.match(app.innerHTML,/data-control-entity="switch.dryer" data-target="9"/);
