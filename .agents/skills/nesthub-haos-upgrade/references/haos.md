@@ -1,0 +1,65 @@
+# 栖家 HAOS 发布
+
+## 确认版本和发布范围
+
+- 从私有交接说明取得 Home Assistant、栖家和 SMB 入口，在家庭网络内核实目标主机和当前应用版本。HAOS 清单使用 `nesthub_monitor`，已安装的本地应用是 `local_nesthub_monitor`。沿用应用身份、数据、账号和品牌授权。
+- Node 服务和网页随同一镜像发布。项目版本在 `public/app.js`，HAOS 安装版本在 `config.yaml`，Android 安装版本单独管理。只递增本轮交付的安装版本，并维护 `README.md` 中的版本说明和演示预览。
+- 使用 Node.js 24 和 FFmpeg，按仓库 `AGENTS.md` 运行 `node --test` 并从正常入口验收。FFmpeg 可以通过 `PATH` 或 `NEST_TEST_FFMPEG` 提供，确认本次涉及的归档测试实际执行。确认目标版高于当前安装版，标签与镜像版本尚未发布。如果目标版已运行，直接验收。
+
+## 发布和核验镜像
+
+1. 推送已完成审阅的源码提交并核对远端提交。目标提交的 `config.yaml` 顶级 `version` 使用带双引号的 `X.Y.Z`，`image` 使用 `ghcr.io/junchen19/homeassistant-haos`，`arch` 为 `amd64`。从发布提交创建并单独推送 `haos-vX.Y.Z` 标签。
+
+   ```sh
+   version='X.Y.Z'
+   release_commit='<已核对的完整提交 SHA>'
+   tag="haos-v$version"
+   git ls-remote --tags origin "refs/tags/$tag" "refs/tags/$tag^{}"
+   git tag -a "$tag" "$release_commit" -m "NestHub HAOS $version"
+   git push origin "refs/tags/$tag"
+   ```
+
+   只有查询成功且远端没有同名标签时才创建。已经发布的版本沿用原提交和镜像，后续修复选用下一个版本。
+2. 等待 `.github/workflows/haos-image.yml` 成功。工作流使用 Linux amd64 构建，检查 FFmpeg、运行 Node 测试和容器冒烟验证，再使用该工作流的 `GITHUB_TOKEN` 发布。Mac 本机无需复制 GHCR 发布凭据。在 Apple Silicon 上做本地容器验证时，显式指定 `--platform linux/amd64`。
+
+   ```sh
+   gh run list --workflow haos-image.yml --commit "$release_commit"
+   gh run watch '<对应标签的运行 ID>' --exit-status
+   node scripts/check-haos-release.mjs --version "$version"
+   ```
+
+   没有 `gh` 时可在 GitHub 查看对应标签与提交。校验器会从 `origin` 解析标签，匿名获取 GHCR 镜像清单和配置，验证 `linux/amd64`、HAOS 标签、OCI 版本和提交，并返回镜像摘要。换机后若目标提交还未下载，先 `git fetch origin --tags`。首次改变 GitHub 包可见性需获得对应授权。[HAOS 发布工作流](https://github.com/JunChen19/HomeAssistant/actions/workflows/haos-image.yml)
+
+## 同步家庭服务器清单
+
+1. 镜像验收成功后，通过 Finder「前往 → 连接服务器」打开 `smb://<HAOS 主机>/local_apps`，按私有交接说明登录并核对实际挂载路径。常见挂载位置为 `/Volumes/local_apps`，重名时以 Finder 或当前挂载结果为准。目标文件是原有 `nesthub_monitor/config.yaml`。
+2. 从发布标签导出清单，备份共享目录旧文件，在同一共享目录暂存新文件，核对内容后替换。下面命令以独立 shell 执行。`share` 使用已核实的挂载位置，`backup_dir` 使用私有本地目录。
+
+   ```sh
+   (
+     set -eu
+     share='/Volumes/local_apps/nesthub_monitor'
+     backup_dir='<私有备份目录>'
+     test -f "$share/config.yaml"
+     mkdir -p "$backup_dir"
+     cp -p "$share/config.yaml" "$backup_dir/config-before-$version-$(date +%Y%m%d-%H%M%S).yaml"
+     staged=$(mktemp "$share/.nesthub-config.XXXXXXXX")
+     trap 'rm -f -- "$staged"' EXIT
+     git show "${tag}:config.yaml" > "$staged"
+     chmod "$(stat -f '%Lp' "$share/config.yaml")" "$staged"
+     node scripts/check-haos-release.mjs --version "$version" --published-config "$staged"
+     mv -f "$staged" "$share/config.yaml"
+     node scripts/check-haos-release.mjs --version "$version" --published-config "$share/config.yaml"
+   )
+   ```
+
+   最后一次检查会从共享目录读回，与 Git 标签中的清单比较 SHA-256，统一处理 CRLF 和 LF。独立发布 APK 时按 Android 流程更新 `release/`，目标由运行中的 `NEST_ANDROID_RELEASE_DIR` 决定。当前清单指向 `/local_apps/nesthub_monitor/release`。
+3. 清单落盘后，若有已授权且可用的 Supervisor 接口，刷新应用目录并确认 `version_latest` 为目标版本、`build: false`。否则请用户在应用商店点击「检查更新」，明确目录状态尚待确认。`SUPERVISOR_TOKEN` 由 HAOS 注入容器，Mac 通过已有授权会话核验。
+4. 告知用户已验证的当前安装版、目标版、镜像摘要、清单状态，以及 `<Home Assistant 地址>/config/app/local_nesthub_monitor/info`。用户在 HA 界面自行检查更新、选择保留旧版备份并点击更新。等用户反馈安装结果，再完成上线验收。
+
+## 上线验收与故障定位
+
+- 用户完成安装后，核对安装版本与运行状态，从原来的 `8787` 入口确认 HTTP 200。比较发布标签与服务端返回的 `index.html`、`app.js` 和本次改动涉及的独立资源 SHA-256。Git 标签中的 LF 内容可直接与 CI 镜像字节比较。
+- 有已登录的栖家会话时，只读检查变更页面、真实设备状态和可用控件。实际下发设备指令需用户授权。交付报告区分镜像和清单就绪、应用目录已确认、家庭实例已上线、页面已验收。
+- Supervisor 日志出现 `Starting build` 或拉取 `docker:…-cli` 时，先核对共享清单和目录刷新。出现 `Downloading docker image ghcr.io/…` 时，检查镜像标签、主机网络与 GHCR 拉取日志。`github.com` 的应用仓库刷新和 `ghcr.io` 的镜像拉取分别排查。进度 0% 时同时检查备份和镜像拉取阶段。
+- 用户明确要求离线恢复或回退时，参考[离线升级](offline.md)。现有组装脚本依赖 Windows `tar.exe`、旧 Dockerfile 及未加密的应用专用备份。当前 Dockerfile 已变更，先适配并验证，再用于真实备份。每次回退使用可用的配套应用备份，并保留上线后新产生的数据。

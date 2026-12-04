@@ -1,0 +1,4 @@
+interface:
+  display_name: "栖家开发与发布"
+  short_description: "开发并推送栖家，准备 HAOS 更新和 Android APK 发布"
+  default_prompt: "用 $nesthub-haos-upgrade 完成这次栖家开发或发布，按仓库规则验证并汇报目标版本和入口。"

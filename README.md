@@ -133,6 +133,8 @@ Android 在 Windows 上使用 JDK 17、Android SDK Platform 35 和 Build Tools 3
 
 构建脚本会准备离线语音模型和识别库，随后将它们打包进 APK。脚本将签名 APK 和更新清单写入 `release/`。首次运行会在当前 Windows 用户配置下生成签名材料，后续覆盖更新需沿用该签名。Android 和 HAOS 安装版本一致时，可加 `-Haos` 一并生成 HAOS 安装包。
 
+macOS 上使用 [`android/build-macos.sh`](android/build-macos.sh) 构建同签名 APK。SDK、原签名校验、家庭发布及验收见 [Android 构建和发布](.agents/skills/nesthub-haos-upgrade/references/android.md)。开发、GitHub 推送和 HAOS 部署见 [栖家开发与发布技能](.agents/skills/nesthub-haos-upgrade/SKILL.md)。
+
 ## 版本记录
 
 | 版本 | 新增与变更 |
