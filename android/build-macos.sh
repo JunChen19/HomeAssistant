@@ -84,7 +84,7 @@ trap 'exit 143' TERM
 [[ $(sha256 "$out/signer.der") == "$expected_signer" ]] ||
   fail '密钥库证书与原发布签名不一致。'
 
-version_fields=$(node --input-type=module - "$android/AndroidManifest.xml" <<'NODE'
+node --input-type=module - "$android/AndroidManifest.xml" > "$out/version" <<'NODE'
 import {readFileSync} from 'node:fs';
 
 const manifest = readFileSync(process.argv[2], 'utf8').match(/<manifest\b[^>]*>/)?.[0] ?? '';
@@ -97,8 +97,7 @@ if (packageId !== 'cn.nesthub.home' || !/^\d+\.\d+\.\d+$/.test(version) ||
 }
 console.log(version, versionCode);
 NODE
-)
-read -r version version_code <<< "$version_fields"
+read -r version version_code < "$out/version"
 
 voice_archive() {
   local name=$1 tag=$2 asset_id=$3 digest=$4 source
