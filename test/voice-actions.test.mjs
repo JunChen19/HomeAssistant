@@ -52,3 +52,29 @@ test('water and stop-feed commands confirm the exact Petkit device before using 
     assert.equal(calls,1);
   }
 });
+
+test('custom names select the corresponding guarded device and confirmation cannot switch devices',async()=>{
+  const decorate=(device,source,name,originalName)=>voiceDevice({...device,source,name,originalName,customName:name,
+    snapshot:JSON.stringify(device)});
+  const litterBoxes=[decorate(litter(1),'neakasa','团团厕所','猫砂盆甲'),
+    decorate(litter(2),'neakasa','球球厕所','猫砂盆乙')];
+  const calls=[];
+  const guarded={devices:litterBoxes,refreshDevices:()=>litterBoxes,control:async({device},verify)=>{
+    verify();calls.push(device);return {confirmed:true};
+  }};
+  const cleanup=await guardedAction({...guarded,text:'清理球球厕所'});
+  assert.match(cleanup.reply,/球球厕所/);
+  assert.deepEqual(calls,[]);
+  await guardedAction({...guarded,text:'确认',previous:cleanup.state});
+  assert.deepEqual(calls,[2]);
+
+  const fountain=(id,name)=>decorate({id,status:'online',petkit:{kind:'fountain',
+    resume:{available:true,entity:'button.resume'+id}}},'petkit',name,'饮水机'+id);
+  let fountains=[fountain(3,'小白'),fountain(4,'小蓝')];
+  const care={refreshDevices:()=>fountains,petAction:async id=>{calls.push(id);return {confirmed:true};}};
+  const water=await petCare({...care,text:'打开小蓝供水'});
+  assert.match(water.reply,/小蓝/);
+  fountains=[fountain(3,'小白'),fountain(4,'小灰')];
+  await petCare({...care,text:'确认',previous:water.state});
+  assert.deepEqual(calls,[2]);
+});
