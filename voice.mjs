@@ -14,7 +14,7 @@ const actionLabels = {
 };
 const types = {
   feeder: '喂食器', fountain: '饮水机', litter: '猫砂盆', washer: '洗衣机', vacuum: '扫地机', dock: '扫地机基座',
-  light: '灯', fan: '风扇', plug: '插座', dryer: '除湿机', speaker: '音箱',
+  light: '灯', fan: '风扇', plug: '插座', dryer: '除湿机', speaker: '音箱', tv: '电视',
 };
 const xiaomiDomains={plug:['switch'],fan:['fan'],heater:['climate'],dryer:['humidifier','climate','switch'],
   speaker:['media_player'],tv:['media_player'],vacuum:['vacuum'],camera:[],doorbell:[]};
@@ -31,12 +31,18 @@ function readouts(device) {
   if(petkit?.kind==='feeder') {
     const [first,second]=petkit.hoppers??[];
     const next=petkit.next;
+    const total=[first?.total,second?.total].every(Number.isFinite)?first.total+second.total:null;
+    rows.push(['dispensed','今日出粮',total==null?null:total+' 份'],
+      ['eats','今日进食记录',petkit.eats==null?null:petkit.eats+' 次']);
     rows.push(['food','两仓余粮',[first,second].map((row,index)=>`${index+1} 号仓${yesNo(row?.low,'缺粮','余粮正常')??'状态未知'}`).join('，')],
       ['next','下一餐时间',next?`${next.at} ${String(next.hour).padStart(2,'0')}:${String(next.minute).padStart(2,'0')}`:null]);
   }
-  if(petkit?.kind==='fountain') rows.push(['water','饮水机缺水',yesNo(petkit.waterLow,'缺水','水量正常')],
+  if(petkit?.kind==='feeder') rows.push(['activity','出粮状态',yesNo(petkit.feeding,'正在出粮','未在出粮')],
+    ['battery','喂食器电量',petkit.battery==null?null:`${petkit.battery} %`]);
+  if(petkit?.kind==='fountain') rows.push(['drinks','饮水记录',petkit.drinkCount==null?null:petkit.drinkCount+' 次'],['water','饮水机缺水',yesNo(petkit.waterLow,'缺水','水量正常')],
     ['filter','滤芯剩余天数',petkit.filterDays==null?null:`${petkit.filterDays} 天`],
-    ['pump','水泵状态',yesNo(petkit.pump,'正在运行','未运行')]);
+    ['pump','水泵状态',yesNo(petkit.pump,'正在运行','未运行')],
+    ['battery','饮水机电量',petkit.battery==null?null:`${petkit.battery} %`]);
   if(neakasa) rows.push(['bin','集便仓状态',yesNo(neakasa.binFull,'已满','未满')],
     ['litter','猫砂余量',neakasa.litterLevel==null?null:`${neakasa.litterLevel} %`],
     ['activity','猫砂盆运行状态',({idle:'空闲',cleaning:'正在清洁',leveling:'正在平整',occupied:'使用中'})[neakasa.activity]??neakasa.activity]);
@@ -79,7 +85,9 @@ export function voiceDevice(row) {
   const kind=device.roborock?.kind||device.petkit?.kind||(device.neakasa?'litter':device.xiaomi?.kind);
   const type=kind==='heater'&&/空调|aircondition|\.airc\./i.test(`${device.name} ${device.model}`)?'空调':types[kind];
   const controls=(device.controls??[]).flatMap(group=>safeOperations(device,group).map(operation=>({entity:group.entity,operation})));
-  const aliases=[device.name,type,...(device.area?[device.area+device.name,type&&device.area+type]:[])].filter(Boolean).map(normalize);
+  const common={feeder:['粮机'],fountain:['宠物饮水机'],litter:['猫厕所'],vacuum:['扫地机器人'],dock:['充电基座'],speaker:['音响']};
+  const names=[device.name,type,...(common[kind]??[])].filter(Boolean);
+  const aliases=names.flatMap(name=>device.area?[name,device.area+name,device.area+'的'+name]:[name]).map(normalize);
   return {...device,aliases:[...new Set(aliases)],reads:readouts(device),voiceControls:controls};
 }
 
@@ -103,16 +111,17 @@ export function voiceTargets(devices) {
 
 const readPhrases = {
   status:/^(?:状态|状态如何|在线吗|离线了吗|在线不在线)$/,
-  food:/^(?:缺粮吗|缺不缺粮|还有粮吗|两仓都有粮吗|粮还够吗)$/,
-  next:/^(?:下[一]?餐几点|什么时候喂粮|下顿几点)$/,
-  water:/^(?:缺水吗|缺不缺水|水还够吗)$/,
+  food:/^(?:缺粮吗|缺不缺粮|还有粮吗|两仓都有粮吗|粮还够吗|还有猫粮吗|猫粮够吗|猫粮够不够|要添粮吗)$/,
+  next:/^(?:下[一]?餐几点|什么时候喂粮|下顿几点|几点喂猫|几点喂饭|下顿什么时候|下次什么时候喂)$/,
+  water:/^(?:缺水吗|缺不缺水|水还够吗|还有水吗|水够不够|要加水吗)$/,
   filter:/^(?:滤芯还剩几天|滤芯剩余天数)$/,
   pump:/^(?:水泵在运行吗|水泵开了吗)$/,
-  bin:/^(?:集便仓满了吗|垃圾仓满了吗)$/,
-  litter:/^(?:猫砂还剩多少|猫砂还有多少)$/,
+  bin:/^(?:集便仓满了吗|垃圾仓满了吗|要倒垃圾吗|要铲屎了吗|该倒垃圾了吗)$/,
+  litter:/^(?:猫砂还剩多少|猫砂还有多少|要加猫砂吗|猫砂余量|猫砂够吗)$/,
   remaining:/^(?:还剩多久|还有多久洗完|多久洗完|什么时候洗完)$/,
-  activity:/^(?:现在洗到哪一步了|现在在做什么|正在干什么|现在空闲吗|洗完了吗)$/,
-  battery:/^(?:还有多少电|电量多少|电量还剩多少)$/,
+  activity:/^(?:现在洗到哪一步了|现在在做什么|正在干什么|现在空闲吗|洗完了吗|扫完了吗|在扫地吗|现在在清扫吗|在用吗|现在有人用吗)$/,
+  fault:/^(?:有故障吗|出故障了吗|有没有故障|报错了吗)$/,
+  battery:/^(?:还有多少电|电量多少|电量还剩多少|还有电吗|电够吗)$/,
   room_temperature:/^(?:现在多少度|当前温度是多少|当前温度)$/,
   room_humidity:/^(?:当前湿度是多少|当前湿度)$/,
 };

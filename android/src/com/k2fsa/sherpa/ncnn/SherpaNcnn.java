@@ -15,6 +15,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.LinkedHashSet;
+import java.text.Normalizer;
 import java.util.Set;
 
 /** Java binding for the upstream sherpa-ncnn v2.1.15 Android JNI interface. */
@@ -44,19 +46,25 @@ public final class SherpaNcnn implements AutoCloseable {
             int space = line.lastIndexOf(' ');
             if (space > 0) tokens.add(line.substring(0, space));
         }
-        List<String> lines = new ArrayList<>();
+        Set<String> lines = new LinkedHashSet<>();
         for (String word : words) {
             if (word.length() < 2 || word.length() > 32) continue;
             List<String> pieces = new ArrayList<>();
-            for (int i = 0; i < word.length();) {
-                int cp = word.codePointAt(i);
+            String normalized = Normalizer.normalize(word, Normalizer.Form.NFKC);
+            for (int i = 0; i < normalized.length();) {
+                int cp = normalized.codePointAt(i);
                 String piece = new String(Character.toChars(cp));
-                // sherpa-ncnn expects space-separated, in-vocabulary tokens and exits on unknowns.
-                if (!Character.isLetterOrDigit(cp) || !tokens.contains(piece)) break;
-                pieces.add(piece);
+                // The JNI hotword loader accepts only space-separated model tokens.
+                // Keep recognizable segments in names with model numbers or punctuation.
+                if (Character.isLetterOrDigit(cp) && tokens.contains(piece)) {
+                    pieces.add(piece);
+                } else {
+                    if (pieces.size() >= 2) lines.add(String.join(" ", pieces));
+                    pieces.clear();
+                }
                 i += Character.charCount(cp);
-                if (i == word.length()) lines.add(String.join(" ", pieces));
             }
+            if (pieces.size() >= 2) lines.add(String.join(" ", pieces));
         }
         if (lines.isEmpty()) return null;
         Path file = Files.createTempFile(model, "hotwords-", ".txt");

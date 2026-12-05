@@ -1,0 +1,107 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {mkdtemp, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+
+const devices=['main','partial'].map((id,index)=>({
+  id, name:index?'演示乙':'演示甲', model:'D4SH', model_id:'D4SH', config_entries:['p'], identifiers:[['petkit',id]],
+}));
+const entities=devices.flatMap(({id})=>[1,2].flatMap(hopper=>[
+  {device_id:id,translation_key:'manual_feed_dual_h'+hopper,entity_id:`text.${id}_${hopper}`},
+  {device_id:id,translation_key:'manual_dispensed_hopper_'+hopper,entity_id:`sensor.${id}_${hopper}`},
+])).map(row=>({...row,platform:'petkit',config_entry_id:'p'}));
+
+function installTestTransports(devices,entities) {
+  const fetchRequest=globalThis.fetch;
+  globalThis.fetch=(url,init)=>{
+    if(new URL(url).origin===process.env.VOICE_TEST_ORIGIN)return fetchRequest(url,init);
+    throw Error('Unexpected origin in voice Petkit test');
+  };
+  const registry={
+    'config_entries/get':[{entry_id:'p',domain:'petkit',state:'loaded'}],
+    'config/area_registry/list':[],
+    'config/device_registry/list':devices,
+    'config/entity_registry/list':entities,
+    get_config:{unit_system:{temperature:'°C'}},
+  };
+  globalThis.WebSocket=class extends EventTarget{
+    constructor(){super();this.respond({type:'auth_required'});}
+    respond(data){queueMicrotask(()=>this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(data)})));}
+    send(json){
+      const {id,type}=JSON.parse(json);
+      this.respond(type==='auth'?{type:'auth_ok'}:{type:'result',id,success:Object.hasOwn(registry,type),result:registry[type]});
+    }
+    close(){}
+  };
+}
+
+test('voice API executes two observed hoppers serially, suppresses replays and reports partial results',async t=>{
+  const folder=await mkdtemp(join(tmpdir(),'nesthub-voice-petkit-'));
+  const password='voice-fixture-pass';
+  const services=[];
+  const states=new Map(entities.map(({entity_id})=>[entity_id,{entity_id,state:'0',attributes:{}}]));
+  const fixture=createServer(async(req,res)=>{
+    const send=(data,status=200)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(data));};
+    if(req.url==='/api/states')return send([...states.values()]);
+    if(req.url.startsWith('/api/states/')){
+      const row=states.get(req.url.split('/').at(-1));
+      return row?send(row):send({},404);
+    }
+    if(req.url!=='/api/services/text/set_value')return send({},404);
+    const chunks=[];
+    for await(const chunk of req)chunks.push(chunk);
+    const {entity_id,value}=JSON.parse(Buffer.concat(chunks));
+    services.push(entity_id);
+    if(entity_id==='text.partial_2')return send({},502);
+    const sensor=states.get(entity_id.replace('text.','sensor.'));
+    sensor.state=String(Number(sensor.state)+Number(value));
+    send([]);
+  });
+  let child;
+  t.after(async()=>{
+    if(child&&child.exitCode===null){const exited=once(child,'exit');child.kill();await exited;}
+    fixture.closeAllConnections();
+    if(fixture.listening)await new Promise(resolve=>fixture.close(resolve));
+    await rm(folder,{recursive:true,force:true});
+  });
+  fixture.listen(0,'127.0.0.1');
+  await once(fixture,'listening');
+  const origin='http://127.0.0.1:'+fixture.address().port;
+  const preload='data:text/javascript,'+encodeURIComponent(`(${installTestTransports})(${JSON.stringify(devices)},${JSON.stringify(entities)})`);
+  child=spawn(process.execPath,['--import',preload,fileURLToPath(new URL('../server.mjs',import.meta.url))],{
+    env:{...process.env,NEST_HA_APP:'0',HUB_HOST:'127.0.0.1',PORT:'0',NEST_USER:'owner',NEST_PASSWORD:password,
+      DATA_DIR:folder,POLL_MS:'60000',VOICE_TEST_ORIGIN:origin},stdio:['ignore','pipe','inherit'],
+  });
+  const [line]=await Promise.race([once(child.stdout,'data'),once(child,'exit').then(()=>{throw Error('Server exited');})]);
+  const base='http://127.0.0.1:'+ /listening on (\d+)/u.exec(line.toString())[1]+'/api/';
+  let token='';
+  const api=async(path,body)=>{
+    const response=await fetch(base+path,{method:'POST',
+      headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const result=await response.json();
+    assert.equal(response.status,200,path+' '+JSON.stringify(result));
+    return result;
+  };
+  token=(await api('login',{name:'owner',password})).token;
+  await api('bridge',{url:origin,token:'fixture-ha'});
+  const synced=await api('sync',{});
+  assert.equal(synced.devices.length,2);
+  await api('voice/settings',{devices:synced.devices.map(device=>device.id)});
+  const say=(text,requestId)=>api('voice/command',{text,requestId});
+  const vocab=await fetch(base+'voice/vocabulary',{headers:{Authorization:'Bearer '+token}}).then(r=>r.json());
+  assert.ok(vocab.words.includes('给小猫加餐'));
+  const first=await say('演示甲给小猫夹菜','one');
+  assert.equal(first.correctedText,'演示甲给小猫加餐');
+  assert.match(first.reply,/已记录1 号仓 1 份、2 号仓 1 份/u);
+  assert.match((await say('演示甲加餐','one')).reply,/近期已提交/u);
+  assert.deepEqual(services,['text.main_1','text.main_2']);
+  assert.match((await say('演示乙加餐','two')).reply,/已记录1 号仓 1 份。下一仓的指令结果暂未确认/u);
+  assert.match((await say('演示乙加餐','two')).reply,/近期已提交/u);
+  assert.deepEqual(services,['text.main_1','text.main_2','text.partial_1','text.partial_2']);
+});

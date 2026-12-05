@@ -1,12 +1,10 @@
 'use strict';
 const app=document.querySelector('#app'),nav=document.querySelector('nav'),native=window.NestAndroid;
-const appVersion='0.1.14';
-const nativeVoice=['voiceInfo','voicePress','voiceRelease','voiceCancel'].every(name=>typeof native?.[name]==='function');
-const voiceSwipeDistance=56;
+const appVersion='0.1.15';
+const nativeVoice=['voiceInfo','voicePress','voiceRelease','voiceCancel','voiceSpeak'].every(name=>typeof native?.[name]==='function');
 let session=native?native.account():sessionStorage.getItem('nest.name'),data=null,tab='总览',detail=0,filter='',timer,seq=0,working=false;
 let controlPending=false, autoRefreshing=false, refreshFailed=false, lastRefresh=0;
-let voiceHold=null;
-const voiceControls=nativeVoice?createVoiceControls():null;
+const voiceControls=document.querySelector('.voice-controls');
 let voiceSettings=null, voiceSettingsPending=false, voiceSettingsError='', voiceSettingsRequest=0;
 let voiceSettingsDialog=null;
 const pending=new Map(), tabs=['总览','设备','记录','设置'];
@@ -77,122 +75,6 @@ function overview(){
  (!data.devices.length?'<div class="card"><h3>连接你的品牌账号</h3><p class="info">在 Home Assistant 授权一次，设备和支持的告警会自动同步到这个家庭账号。</p><button data-tab="设置" data-brands>连接品牌</button></div>':'')+
  '<h2>需要关注</h2>'+(active.map(r=>'<button class="card" data-device="'+r.device+'"><b>'+esc(device(r.device)?.name)+' · '+esc(r.label)+'</b><br><small>'+(r.available?'请检查设备':'上次异常仍未确认恢复')+'</small></button>').join('')||'<div class="card">'+(data.rules.length?'当前没有待处理的异常。':'目前没有可自动监控的告警。')+'</div>')+
  '<div class="row between"><h2>最近动态</h2><button class="link" data-tab="记录">全部记录</button></div>'+historyRows(data.events.slice(0,3));
-}
-function createVoiceControls(){
- const controls=document.createElement('section');
- controls.className='voice-controls';controls.hidden=true;controls.setAttribute('aria-label','语音助手');
- controls.innerHTML='<p class="voice-hint">长按说话</p><div class="voice-feedback" role="status" aria-atomic="true" hidden>'+
-   '<div class="voice-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>'+
-   '<div><strong data-voice-title></strong><small data-voice-detail></small><small data-voice-transcript hidden></small>'+
-   '<button type="button" data-tab="设置" data-open-voice-review hidden>查看待确认表</button></div></div>'+
-   '<button type="button" class="voice-mic" aria-label="长按说话" aria-pressed="false" data-voice><img src="assets/microphone.svg" alt=""></button>';
- const button=controls.querySelector('[data-voice]');
- button.addEventListener('pointerdown',event=>{
-   if(event.isPrimary&&event.button===0&&startVoiceHold({pointerId:event.pointerId,startY:event.clientY,button}))button.setPointerCapture(event.pointerId);
- });
- button.addEventListener('pointermove',event=>{
-   if(voiceHold?.pointerId!==event.pointerId)return;
-   const cancel=voiceSwipeCancels(event);
-   if(!voiceHold.started){
-     if(cancel)clearTimeout(voiceHold.timeout);
-     return;
-   }
-   if(Boolean(voiceHold.swipingToCancel)===cancel)return;
-   voiceHold.swipingToCancel=cancel;
-   syncVoiceOverview();
- });
- button.addEventListener('pointerup',event=>{
-   if(voiceHold?.pointerId!==event.pointerId)return;
-   const cancel=voiceSwipeCancels(event);
-   if(finishVoiceHold(cancel)&&cancel)toast('已取消语音输入');
- });
- for(const name of ['pointercancel','lostpointercapture'])button.addEventListener(name,event=>{
-   if(voiceHold?.pointerId===event.pointerId)finishVoiceHold(true);
- });
- button.addEventListener('contextmenu',event=>event.preventDefault());
- button.addEventListener('keydown',event=>{
-   if(event.key!==' '&&event.key!=='Enter')return;
-   event.preventDefault();
-   if(!event.repeat)startVoiceHold({key:event.key,button});
- });
- button.addEventListener('keyup',event=>{
-   if(event.key!==' '&&event.key!=='Enter')return;
-   event.preventDefault();
-   if(voiceHold?.key===event.key)finishVoiceHold();
- });
- button.addEventListener('blur',()=>finishVoiceHold(true));
- window.addEventListener('blur',()=>finishVoiceHold(true));
- document.body.append(controls);
- return controls;
-}
-function nativeVoiceStatus(){
- try{return JSON.parse(native.voiceInfo())||{};}catch{return {phase:'error',message:'语音助手暂时无法使用。'};}
-}
-const voiceBusy=phase=>['starting','recording','ready','recognizing','sending'].includes(phase);
-function voiceSwipeCancels(event){return voiceHold.startY-event.clientY>=voiceSwipeDistance;}
-function startVoiceHold(gesture){
- if(voiceHold||voiceControls.hidden||voiceBusy(nativeVoiceStatus().phase))return false;
- gesture.timeout=setTimeout(()=>{
-   gesture.started=true;
-   native.voicePress();syncVoiceOverview();
- },280);
- voiceHold=gesture;
- return true;
-}
-function finishVoiceHold(cancelled=false){
- if(!voiceHold)return false;
- const {timeout,button,pointerId,started}=voiceHold;
- voiceHold=null;clearTimeout(timeout);
- if(pointerId!==undefined&&button.hasPointerCapture(pointerId))button.releasePointerCapture(pointerId);
- if(started){
-   if(cancelled)native.voiceCancel();else native.voiceRelease();
-   syncVoiceOverview();
- }
- return Boolean(started);
-}
-function resetVoice(){
- const cancelled=finishVoiceHold(true);
- if(nativeVoice&&!cancelled)native.voiceCancel();
-}
-function showVoiceControls(show){
- if(!voiceControls)return;
- voiceControls.hidden=!show;app.classList.toggle('has-voice-controls',show);
- if(show)syncVoiceOverview();
-}
-function syncVoiceOverview(state=nativeVoiceStatus()){
- if(!voiceControls||voiceControls.hidden)return;
- // Older Android clients reported the wait for recognition as recording or sending.
- const legacyRecognizing=state.message==='正在等待手机语音识别结果…'||
-   (state.phase==='sending'&&['正在识别…','正在手机上识别…'].includes(state.message));
- const released=!voiceHold&&(state.phase==='recording'||state.phase==='ready');
- const phase=legacyRecognizing||released?'recognizing':state.phase;
- const recording=phase==='recording',ready=phase==='ready';
- const pointerHolding=voiceHold?.started&&voiceHold.pointerId!==undefined;
- const canceling=pointerHolding&&voiceHold.swipingToCancel;
- const title=canceling?'松开取消':({starting:'正在开启麦克风',recording:'正在听',ready:'识别完成',recognizing:'正在识别',sending:'正在处理',
-   result:state.followUp?'长按继续说':'指令回复',error:'语音助手'})[phase]||(state.message?'语音助手':'');
- let message=state.reply||state.message||'';
- if(phase==='recognizing'&&message==='正在识别…')message='';
- if(recording||ready)message=recording?'松开即可发送':'松开发送';
- if(canceling)message='下滑返回';
- else if(pointerHolding){
-   if(recording||ready)message='松开发送 · 上划取消';
-   else if(phase==='starting'||phase==='recognizing')message=[message,'上划取消'].filter(Boolean).join(' · ');
- }
- const transcript=!canceling&&(phase==='result'||ready)&&state.text?'你：'+state.text:'';
- voiceControls.classList.toggle('is-recording',recording&&!canceling);
- voiceControls.classList.toggle('is-canceling',Boolean(canceling));
- voiceControls.querySelector('.voice-hint').hidden=Boolean(title);
- voiceControls.querySelector('.voice-feedback').hidden=!title;
- voiceControls.querySelector('[data-open-voice-review]').hidden=phase!=='result'||state.reviewAvailable!==true;
- const button=voiceControls.querySelector('[data-voice]');
- button.setAttribute('aria-pressed',String(recording));
- button.setAttribute('aria-disabled',String(voiceBusy(phase)&&!voiceHold));
- for(const [selector,value] of [['title',title],['detail',message],['transcript',transcript]]){
-   const line=voiceControls.querySelector('[data-voice-'+selector+']');
-   if(line.textContent!==value)line.textContent=value;
-   line.hidden=!value;
- }
 }
 function historyRows(rows){return rows.length?rows.map(e=>'<article class="card">'+badge(({alarm:'异常',offline:'连接中断',recovery:'恢复'})[e.kind]||'记录',e.kind==='recovery'?'':'bad')+'<h3>'+esc(e.title)+'</h3><div>'+esc(e.message)+'</div><small>'+when(e.time)+'</small></article>').join(''):'<div class="card">暂无告警记录</div>';}
 function picture(d){return '<img src="assets/'+(d.image==='generic'?'mark.svg':esc(d.image)+'.jpg')+'" alt="">';}
@@ -295,7 +177,7 @@ function settings(){
  const b=data.bridge;
  return '<h1>家庭设置</h1><div class="card"><strong>当前账号 · '+esc(session)+'</strong><div class="sub">同一家庭账号的设备、授权和记录由家庭服务器统一管理。</div></div>'+
  (native?.updateInfo?'<section class="card" id="app-update"><h3>应用更新</h3><div class="sub" data-update-version></div><p class="info" role="status"></p><button data-update>检查更新</button></section>':'')+
- (!native||nativeVoice?'<section class="card row between"><h3>语音助手</h3><button type="button" data-open-voice-settings aria-haspopup="dialog" aria-label="语音助手设置">设置</button></section>':'')+
+ '<section class="card row between"><h3>语音助手</h3><button type="button" data-open-voice-settings aria-haspopup="dialog" aria-label="语音助手设置">设置</button></section>'+
  (native?'<section class="card"><h3>手机通知</h3><p class="info">'+esc(native.pushStatus())+'</p><div class="pushrow"><button data-push>开启接收</button><button data-stop>暂停接收</button><button data-test>测试通知</button></div></section>':'')+
  brandAuthorization()+
  (b?.url==='http://supervisor/core'?'<div class="card"><strong>Home Assistant</strong><div class="sub">使用 HAOS 内置连接 · 最近读取 '+when(b.last_ok)+'</div></div>':
@@ -346,6 +228,8 @@ function renderVoiceSettings(){
  section.innerHTML='<form data-voice-settings-form><fieldset class="voice-config"'+(voiceSettingsPending?' disabled':'')+'>'+
    '<label for="voice-api-key">DeepSeek API Key</label><input id="voice-api-key" name="apiKey" type="password" maxlength="256" autocomplete="off" spellcheck="false" aria-describedby="voice-key-status">'+
    '<p class="sub" id="voice-key-status">'+(voiceSettings.configured?'已保存 Key。留空可保留现有 Key。':'可选，用于补充无法直接匹配的指令。')+'</p>'+
+   (Number.isInteger(voiceSettings.habits)?'<p class="sub">冷热、潮湿或噪声等需求首次确认后，栖家会记住成功的调节方式。已记住 '+voiceSettings.habits+' 项。</p>'+
+     (voiceSettings.habits?'<button type="button" data-reset-habits>清除调节习惯</button>':''):'')+
    '<fieldset class="voice-device-list"><legend>允许语音控制的设备</legend>'+
      (choices||'<p class="sub">还没有支持语音控制的设备。请先同步设备。</p>')+'</fieldset>'+
    '<div class="actions"><button type="submit" class="primary">保存语音设置</button>'+
@@ -498,9 +382,19 @@ document.addEventListener('submit',async e=>{
 document.addEventListener('click',async e=>{
  const b=e.target.closest('button');if(!b||b.type==='submit'&&b.closest('form'))return;
  try{
+  if(b.hasAttribute('data-open-voice-conversation'))return openVoiceConversation();
   if(b.hasAttribute('data-open-voice-settings'))return openVoiceSettings();
   if(b.hasAttribute('data-close-voice-settings'))return closeVoiceSettings();
   if(b.hasAttribute('data-voice-settings-retry'))return await loadVoiceSettings();
+  if(b.hasAttribute('data-reset-habits')){
+    if(!confirm('清除当前账号的所有调节习惯？下次将重新询问，已学说法和加餐规则会保留。'))return;
+    const form=b.closest('form');
+    try{
+      await api('voice/habits/reset',{});
+      if(form.isConnected){voiceSettings.habits=0;b.previousElementSibling.textContent='已清除调节习惯，下次将重新询问。';b.remove();}
+    }catch(error){voiceSettingsMessage(form,error.message);}
+    return;
+  }
   if(b.hasAttribute('data-voice-key-remove')){
     if(confirm('移除 DeepSeek API Key？已匹配的本地指令仍可使用。'))await saveVoiceSettings(b.closest('form'),true);
     return;
@@ -509,15 +403,13 @@ document.addEventListener('click',async e=>{
   if(b.dataset.washerOlder)return await loadOlderWasherHistory(Number(b.dataset.washerOlder));
   if(b.hasAttribute('data-control'))return await sendControl(b,b.hasAttribute('data-value')?b.dataset.value==='true':undefined);
   if(b.dataset.tab){
-    if(tab==='总览'&&b.dataset.tab!=='总览')resetVoice();
     tab=b.dataset.tab;detail=0;resetPetkitDetail();draw();
     const heading=b.hasAttribute('data-brands')&&document.getElementById('brand-authorization');
     if(heading){heading.focus({preventScroll:true});heading.scrollIntoView();}
     else window.scrollTo(0,0);
-    if(b.hasAttribute('data-open-voice-review'))openVoiceSettings(true);
     return;
   }
-  if(b.dataset.device){if(tab==='总览')resetVoice();tab='设备';detail=Number(b.dataset.device);resetPetkitDetail();draw();window.scrollTo(0,0);return;}
+  if(b.dataset.device){tab='设备';detail=Number(b.dataset.device);resetPetkitDetail();draw();window.scrollTo(0,0);return;}
   if(Object.hasOwn(b.dataset,'filter')){
     filter=b.dataset.filter;draw();app.querySelector('.filters [aria-pressed="true"]')?.focus({preventScroll:true});return;
   }
@@ -552,15 +444,10 @@ window.nestUpdateChanged=()=>{
  button.classList.toggle('primary',phase==='ready');
 };
 window.nestPushChanged=()=>{if(session&&tab==='设置')draw();};
-window.nestVoiceChanged=()=>{
- if(!session||tab!=='总览'||!nativeVoice)return;
- const state=nativeVoiceStatus();
- syncVoiceOverview(state);
- if(state.phase==='result'&&!state.followUp)void refreshVisible();
-};
+window.nestVoiceChanged=updateNativeVoice;
 window.nestResume=()=>{void refreshVisible();};
-window.nestBack=()=>{if(closeVoiceSettings())return true;if(petPage==='player'){closePetPlayer();return true;}if(petPage==='album'){resetPetkitDetail();draw();return true;}if(detail){detail=0;resetPetkitDetail();draw();return true;}if(session&&tab!=='总览'){tab='总览';draw();return true;}if(session&&nativeVoice&&(voiceHold||voiceBusy(nativeVoiceStatus().phase))){resetVoice();syncVoiceOverview();return true;}return false;};
+window.nestBack=()=>{if(closeVoiceSettings()||closeVoiceConversation())return true;if(petPage==='player'){closePetPlayer();return true;}if(petPage==='album'){resetPetkitDetail();draw();return true;}if(detail){detail=0;resetPetkitDetail();draw();return true;}if(session&&tab!=='总览'){tab='总览';draw();return true;}return false;};
 async function loadHome(){try{await refresh();}catch(e){if(!session)return failure(e);resetVoice();showVoiceControls(false);app.innerHTML='<div class="card"><h2>家庭服务暂时不可达</h2><p>'+esc(e.message)+'</p><button data-retry>重试</button> <button data-localexit>退出本机并更换地址</button></div>';nav.hidden=true;}}
 if(session)loadHome();else loginPage();
-document.addEventListener('visibilitychange',()=>{if(document.hidden)finishVoiceHold(true);else void refreshVisible();});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)cancelVoiceCapture();else void refreshVisible();});
 setInterval(()=>{if(tab==='设备'||Date.now()-lastRefresh>=30000)void refreshVisible();},5000);

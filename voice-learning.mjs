@@ -51,7 +51,7 @@ function explicitNumber(phrase, value) {
   return Number((word.startsWith('负') ? '-' : '') + integer + decimal) === value;
 }
 
-function targetIdentity({device, handle}) {
+export function targetIdentity({device, handle}) {
   return JSON.stringify([device.id, device.source, device.sourceKey ?? null, handle.entity ?? null, handle.key ?? null,
     handle.fixed ?? null, handle.read ?? null]);
 }
@@ -144,10 +144,15 @@ export function createVoiceLearning(db) {
         if (words.size < 256 && cleaned.length >= 2 && cleaned.length <= 24 &&
             /^[\p{L}\p{N} ·-]+$/u.test(cleaned)) words.add(cleaned);
       }
+      if(devices.some(d=>d.petkit?.kind==='feeder')){
+        for(const word of ['加餐','给小猫加餐','喂猫','猫粮','出粮','一号仓','二号仓','两仓各一份','下一顿','停止出粮'])add(word);
+      }
       for (const device of devices) {
         add(device.name);
         for (const alias of device.aliases) add(alias);
       }
+      if (devices.length) for (const word of ['有点热','有点冷','屋里有点潮','有点吵','宠物设备状态','家里都还好吗','室内温湿度',
+        '再低一点','再高一点','确认','取消','滤芯剩余','垃圾仓满了','猫砂余量','下一餐','洗完了吗']) add(word);
       const byIdentity = new Map(targets.map(target => [targetIdentity(target), target]));
       for (const row of db.prepare('SELECT DISTINCT target FROM voice_learned WHERE uid=? AND scope=?').all(uid, scope)) {
         const target = byIdentity.get(row.target);

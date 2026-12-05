@@ -117,6 +117,11 @@ test('voice learning reuses confirmed commands and keeps review and vocabulary s
   await api('voice/settings', owner, {devices:[plug.id], apiKey:'fixture-voice-key'});
   const say = (text, expected) => api('voice/command', owner, {text}, expected);
   const memory = () => api('voice/learning', owner);
+  for(const text of ['晚上八点打开测试插座','不打开测试插座','今天七点打开测试插座']){
+    assert.match((await say(text)).reply,/没有执行/);
+  }
+  assert.equal(invocations.length,0);
+  assert.equal(serviceCalls,0);
   await say(phrase);
   assert.equal((await memory()).learned[0].phrase, phrase);
   assert.equal(serviceCalls, 1);

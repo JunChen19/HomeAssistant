@@ -1,0 +1,304 @@
+'use strict';
+
+const VoiceRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+const localWebRecognition = typeof VoiceRecognition?.available === 'function' &&
+  'processLocally' in VoiceRecognition.prototype;
+let voiceConversation, voicePage, voiceGesture, webVoiceCapture, deferredVoiceResult;
+
+function voiceId() {
+  // randomUUID is restricted to secure contexts, while local HAOS may use HTTP.
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function showVoiceControls(show) {
+  voiceControls.hidden = !show;
+  app.classList.toggle('has-voice-controls', show);
+}
+
+function openVoiceConversation() {
+  if (voicePage) return;
+  voiceConversation ||= {id:voiceId(), turns:[], draft:'', followUp:false, pending:false};
+  const dialog = document.createElement('dialog');
+  dialog.className = 'voice-conversation';
+  dialog.setAttribute('aria-labelledby', 'voice-conversation-title');
+  dialog.innerHTML = '<div class="conversation-heading"><button type="button" data-conversation-back>返回</button>' +
+    '<h2 id="voice-conversation-title">语音助手</h2><button type="button" data-conversation-new>新对话</button></div>' +
+    '<div class="conversation-log" role="log" aria-label="对话记录"></div>' +
+    '<div class="conversation-composer"><p role="status" data-capture-status hidden></p>' +
+    '<form class="conversation-form"><input aria-label="输入指令" placeholder="输入指令" maxlength="240" autocomplete="off" required>' +
+    '<button type="submit" class="primary">发送</button></form>' +
+    '<div class="conversation-voice"><button type="button" class="voice-mic" data-conversation-mic aria-label="开始说话"><img src="assets/microphone.svg" alt=""></button>' +
+    '<small data-capture-hint>点击说话</small></div></div>';
+  voicePage = dialog;
+  const input = dialog.querySelector('input');
+  input.value = voiceConversation.draft;
+  input.addEventListener('input', () => { voiceConversation.draft = input.value; });
+  dialog.addEventListener('cancel', event => { event.preventDefault(); closeVoiceConversation(); });
+  dialog.querySelector('form').addEventListener('submit', event => {
+    event.preventDefault();
+    event.stopPropagation();
+    void sendVoiceTurn(input.value);
+  });
+  dialog.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    if (button.hasAttribute('data-conversation-back')) return closeVoiceConversation();
+    if (button.hasAttribute('data-conversation-new')) {
+      if (voiceConversation.pending) return;
+      cancelVoiceCapture();
+      voiceConversation = {id:voiceId(), turns:[], draft:'', followUp:false, pending:false};
+      input.value = '';
+      return renderVoiceConversation();
+    }
+    const turn = voiceConversation.turns[Number(button.dataset.turn)];
+    if (!turn || voiceConversation.pending || voiceConversation.capture) return;
+    if (button.hasAttribute('data-voice-edit')) {
+      input.value = turn.correctedText || turn.text;
+      voiceConversation.draft = input.value;
+      input.focus();
+      input.select();
+      return showVoiceCaptureStatus('修改后点击发送，将作为一条新指令。');
+    }
+    if (button.hasAttribute('data-voice-choice') && turn === voiceConversation.turns.at(-1)) {
+      return void sendVoiceTurn(turn.choices[Number(button.dataset.voiceChoice)]);
+    }
+    if (button.hasAttribute('data-voice-review')) {
+      closeVoiceConversation();
+      tab = '设置';
+      detail = 0;
+      draw();
+      openVoiceSettings(true);
+    }
+  });
+  const mic = dialog.querySelector('[data-conversation-mic]');
+  if (nativeVoice || localWebRecognition) bindVoiceMic(mic);
+  else {
+    dialog.querySelector('.conversation-voice').hidden = true;
+    showVoiceCaptureStatus('当前环境可使用文字指令。');
+  }
+  document.body.append(dialog);
+  dialog.showModal();
+  renderVoiceConversation();
+}
+
+function closeVoiceConversation(restoreFocus=true) {
+  if (!voicePage) return false;
+  cancelVoiceCapture();
+  voicePage.close();
+  voicePage.remove();
+  voicePage = undefined;
+  if (restoreFocus) voiceControls.firstElementChild.focus({preventScroll:true});
+  return true;
+}
+
+function resetVoice() {
+  closeVoiceConversation(false);
+  voiceConversation = undefined;
+}
+
+function renderVoiceConversation() {
+  if (!voicePage) return;
+  const {turns, pending, capture} = voiceConversation;
+  const log = voicePage.querySelector('.conversation-log');
+  log.innerHTML = turns.length ? turns.map((turn, index) => {
+    const button = (attribute, label) => '<button type="button" data-turn="' + index + '" ' + attribute + '>' + esc(label) + '</button>';
+    const correction = turn.correctedText && turn.correctedText !== turn.text
+      ? '<details><summary>已纠错 · 查看原文</summary><p>' + esc(turn.text) + '</p>' + button('data-voice-edit', '修改识别结果') + '</details>' :
+        '<div class="conversation-edit">' + button('data-voice-edit', '修改') + '</div>';
+    const choices = index === turns.length - 1 && turn.choices?.length
+      ? '<div class="conversation-choices">' + turn.choices.map((choice, i) => button('data-voice-choice="' + i + '"', choice)).join('') + '</div>' : '';
+    return '<div class="conversation-turn"><div class="conversation-bubble conversation-user"><span class="conversation-sr">你：</span>' +
+      esc(turn.correctedText || turn.text) + correction + '</div><div class="conversation-bubble conversation-assistant"><span class="conversation-sr">栖家：</span>' +
+      esc(turn.reply || '正在处理…') + choices + (turn.reviewAvailable ? button('data-voice-review', '查看待确认表') : '') + '</div></div>';
+  }).join('') : '<p class="conversation-empty">可以查询设备状态，也可以控制已授权的设备。</p>';
+  log.scrollTop = log.scrollHeight;
+  voicePage.querySelector('[data-conversation-new]').disabled = pending;
+  for (const button of log.querySelectorAll('button')) button.disabled = Boolean(pending || capture);
+  syncVoiceComposer();
+}
+
+function syncVoiceComposer() {
+  if (!voicePage) return;
+  const {pending, capture} = voiceConversation;
+  const mic = voicePage.querySelector('[data-conversation-mic]');
+  const active = ['starting', 'recording'].includes(capture);
+  mic.disabled = pending || capture === 'recognizing';
+  mic.setAttribute('aria-pressed', String(active));
+  mic.setAttribute('aria-label', active ? '结束录音' : '开始说话');
+  mic.classList.toggle('is-canceling', Boolean(voiceGesture?.cancel));
+  voicePage.querySelector('[data-capture-hint]').textContent = voiceGesture?.cancel ? '松手取消' :
+    active ? '点击结束 · 上划取消' : capture === 'recognizing' ? '正在识别' : '点击说话';
+  voicePage.querySelector('button[type=submit]').disabled = Boolean(pending || capture);
+}
+
+function showVoiceCaptureStatus(message) {
+  if (!voicePage) return;
+  const status = voicePage.querySelector('[data-capture-status]');
+  status.textContent = message;
+  status.hidden = !message;
+}
+
+async function sendVoiceTurn(text, alternatives=[], fromCapture=false) {
+  const conversation = voiceConversation;
+  text = text?.trim();
+  if (!conversation || conversation.pending || conversation.capture || !text) return;
+  if (text.length > 240) return showVoiceCaptureStatus('指令过长，请分开说。');
+  const turn = {text};
+  const payload = {text, followUp:conversation.followUp, conversationId:conversation.id, requestId:voiceId()};
+  const candidates = [...new Set(alternatives.filter(value => typeof value === 'string').map(value => value.trim()))]
+    .filter(value => value && value !== text && value.length <= 240).slice(0, 4);
+  if (candidates.length) payload.alternatives = candidates;
+  conversation.turns.push(turn);
+  conversation.pending = true;
+  if (!fromCapture) {
+    conversation.draft = '';
+    if (voicePage) voicePage.querySelector('input').value = '';
+  }
+  showVoiceCaptureStatus('');
+  renderVoiceConversation();
+  try {
+    const result = await api('voice/command', payload);
+    turn.reply = result.reply || '家庭服务器未返回回复。请先查看设备状态。';
+    turn.correctedText = result.correctedText;
+    turn.choices = Array.isArray(result.choices) ? result.choices.filter(choice => typeof choice === 'string') : [];
+    turn.reviewAvailable = result.reviewAvailable === true;
+    conversation.followUp = result.followUp === true;
+    if (conversation === voiceConversation && voicePage) speakVoiceReply(turn.reply);
+    if (!conversation.followUp && conversation === voiceConversation) void refreshVisible();
+  } catch (error) {
+    turn.reply = error.message || '未收到执行结果。请先查看设备状态。';
+    conversation.followUp = false;
+  } finally {
+    conversation.pending = false;
+    if (conversation === voiceConversation) renderVoiceConversation();
+  }
+}
+
+function speakVoiceReply(reply) {
+  if (nativeVoice) return native.voiceSpeak(reply);
+  const tts = window.speechSynthesis;
+  const voice = tts?.getVoices().find(item => item.localService && /^zh[-_]/i.test(item.lang));
+  if (!voice) return;
+  const speech = new SpeechSynthesisUtterance(reply);
+  speech.voice = voice;
+  tts.speak(speech);
+}
+
+function bindVoiceMic(mic) {
+  mic.addEventListener('pointerdown', event => {
+    if (!event.isPrimary || event.button !== 0 || voiceGesture) return;
+    voiceGesture = {id:event.pointerId, y:event.clientY, ending:Boolean(voiceConversation.capture)};
+    mic.setPointerCapture(event.pointerId);
+    if (!voiceGesture.ending) void startVoiceCapture();
+  });
+  mic.addEventListener('pointermove', event => {
+    if (voiceGesture?.id !== event.pointerId) return;
+    voiceGesture.cancel = voiceGesture.y - event.clientY >= 56;
+    syncVoiceComposer();
+  });
+  mic.addEventListener('pointerup', event => {
+    if (voiceGesture?.id !== event.pointerId) return;
+    const {ending, y} = voiceGesture;
+    const result = deferredVoiceResult;
+    voiceGesture = deferredVoiceResult = undefined;
+    if (y - event.clientY >= 56) cancelVoiceCapture('已取消语音输入');
+    else if (result) finishVoiceRecognition(...result);
+    else if (ending) stopVoiceCapture();
+    syncVoiceComposer();
+  });
+  for (const type of ['pointercancel', 'lostpointercapture']) {
+    mic.addEventListener(type, event => {
+      if (voiceGesture?.id === event.pointerId) cancelVoiceCapture('已取消语音输入');
+    });
+  }
+  mic.addEventListener('click', event => {
+    if (event.detail !== 0) return;
+    if (voiceConversation.capture) stopVoiceCapture();
+    else void startVoiceCapture();
+  });
+}
+
+async function startVoiceCapture() {
+  const conversation = voiceConversation;
+  if (!voicePage || conversation.pending || conversation.capture) return;
+  conversation.capture = 'starting';
+  showVoiceCaptureStatus('正在准备麦克风…');
+  syncVoiceComposer();
+  if (nativeVoice) return native.voicePress();
+  const recognizer = new VoiceRecognition();
+  webVoiceCapture = recognizer;
+  recognizer.lang = 'zh-CN';
+  recognizer.processLocally = true;
+  recognizer.maxAlternatives = 5;
+  recognizer.onstart = () => {
+    if (webVoiceCapture !== recognizer) return;
+    conversation.capture = 'recording';
+    showVoiceCaptureStatus('正在听…');
+    syncVoiceComposer();
+  };
+  recognizer.onresult = event => {
+    if (webVoiceCapture !== recognizer) return;
+    const candidates = Array.from(event.results[0], candidate => candidate.transcript);
+    finishVoiceRecognition(candidates[0], candidates.slice(1));
+  };
+  recognizer.onerror = () => {
+    if (webVoiceCapture === recognizer) cancelVoiceCapture('本机语音识别未完成，请重试或输入文字。');
+  };
+  recognizer.onend = () => {
+    if (webVoiceCapture === recognizer && !deferredVoiceResult) cancelVoiceCapture('未识别到语音，请重试。');
+  };
+  try {
+    const availability = await VoiceRecognition.available({langs:['zh-CN'], processLocally:true});
+    if (webVoiceCapture !== recognizer) return;
+    if (availability !== 'available') return cancelVoiceCapture('浏览器的离线中文识别尚未就绪，请输入文字。');
+    recognizer.start();
+  } catch {
+    if (webVoiceCapture === recognizer) cancelVoiceCapture('浏览器无法启动离线识别，请输入文字。');
+  }
+}
+
+function stopVoiceCapture() {
+  if (!voiceConversation?.capture) return;
+  if (voiceConversation.capture === 'starting') return cancelVoiceCapture('已取消语音输入');
+  if (voiceConversation.capture !== 'recording') return;
+  if (nativeVoice) native.voiceRelease();
+  else {
+    voiceConversation.capture = 'recognizing';
+    syncVoiceComposer();
+    webVoiceCapture?.stop();
+  }
+}
+
+function cancelVoiceCapture(message='') {
+  voiceGesture = deferredVoiceResult = undefined;
+  const recognizer = webVoiceCapture;
+  webVoiceCapture = undefined;
+  if (voiceConversation) voiceConversation.capture = undefined;
+  if (recognizer) recognizer.abort();
+  if (voicePage && nativeVoice) native.voiceCancel();
+  if (voicePage && !nativeVoice) window.speechSynthesis?.cancel();
+  showVoiceCaptureStatus(message);
+  syncVoiceComposer();
+}
+
+function finishVoiceRecognition(text, alternatives) {
+  if (!voicePage || !voiceConversation.capture) return;
+  if (voiceGesture) {
+    deferredVoiceResult = [text, alternatives];
+    return;
+  }
+  voiceConversation.capture = webVoiceCapture = undefined;
+  syncVoiceComposer();
+  if (typeof text !== 'string' || !text.trim()) return showVoiceCaptureStatus('未识别到语音，请重试。');
+  void sendVoiceTurn(text, alternatives, true);
+}
+
+function updateNativeVoice() {
+  if (!voicePage || !nativeVoice || !voiceConversation.capture) return;
+  let state;
+  try { state = JSON.parse(native.voiceInfo()); } catch { state = {phase:'error', message:'语音助手暂时无法使用。'}; }
+  if (state.phase === 'recognized') return finishVoiceRecognition(state.text, state.alternatives || []);
+  voiceConversation.capture = ['starting', 'recording', 'recognizing'].includes(state.phase) ? state.phase : undefined;
+  showVoiceCaptureStatus(state.text || state.message);
+  syncVoiceComposer();
+}

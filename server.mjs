@@ -15,8 +15,11 @@ import {xiaomiIsInfraredTv,xiaomiRemoteRequest} from './xiaomi.mjs';
 import {cameraLiveFrame,dayMs,dayOffset,feedingPlan,localDay,mealRequest,mealTimeline,petkitControlAvailable} from './petkit.mjs';
 import {createPetkitAlbum,petkitThumbnail,servePetkitAsset} from './petkit-album.mjs';
 import {chooseVoiceAction,validateDeepSeekKey} from './voice-deepseek.mjs';
+import {guardedAction,localBatch,petCare} from './voice-actions.mjs';
+import {handleFeed} from './voice-feed.mjs';
+import {planDialog} from './voice-dialog.mjs';
 import {localVoice,readVoiceTarget,voiceDevice,voiceTargets,voiceValue} from './voice.mjs';
-import {createVoiceLearning,currentVoiceTarget,restrictedVoiceRequest,unsupportedDevice,voiceScope} from './voice-learning.mjs';
+import {createVoiceLearning,currentVoiceTarget,restrictedVoiceRequest,unsupportedDevice,voiceScope,targetIdentity} from './voice-learning.mjs';
 
 const root=dirname(fileURLToPath(import.meta.url));
 const data=resolve(process.env.DATA_DIR||resolve(root,'data'));
@@ -31,6 +34,7 @@ db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=50
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, name TEXT UNIQUE, salt TEXT, hash TEXT);
 CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, uid INTEGER REFERENCES users, until INTEGER);
 CREATE TABLE IF NOT EXISTS bridge(uid INTEGER PRIMARY KEY REFERENCES users, url TEXT, secret TEXT, last_ok INTEGER DEFAULT 0, error TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS voice_requests(id TEXT PRIMARY KEY, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS voice_settings(uid INTEGER PRIMARY KEY REFERENCES users, devices TEXT NOT NULL, secret TEXT);
 CREATE TABLE IF NOT EXISTS devices(id INTEGER PRIMARY KEY, uid INTEGER REFERENCES users, name TEXT, brand TEXT, image TEXT);
 CREATE TABLE IF NOT EXISTS hidden_devices(device INTEGER PRIMARY KEY REFERENCES devices ON DELETE CASCADE);
@@ -280,10 +284,12 @@ function voiceVocabulary(uid){
 }
 function voiceSettings(uid){
   const {devices,secret}=voicePreferences(uid);
-  const candidates=voiceInventory(uid).map(({id,name,area,brand,voiceControls})=>({id,name,area,brand,
-    summary:voiceControls.length?'控制与状态查询':'状态查询'}));
+  const candidates=voiceInventory(uid).map(({id,name,area,brand,voiceControls,petkit,controls=[]})=>({id,name,area,brand,
+    summary:petkit?.kind==='feeder'?'查询与免确认加餐（默认两仓各 1 份）':petkit?.kind==='fountain'&&(petkit.power||petkit.pause||petkit.resume)?'查询与供水控制（需确认）':voiceControls.length||controls.some(g=>g.operations?.some(op=>['立即清洁','平整猫砂','启动洗护','继续洗护','暂停洗护','集尘','清洗拖布','烘干拖布'].includes(op.label)))?'控制与状态查询':'状态查询'}));
   const available=new Set(candidates.map(candidate=>candidate.id));
-  return {configured:Boolean(secret),devices:devices.filter(id=>available.has(id)),candidates};
+  const habits=one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='voice_habits'")?
+    one('SELECT count(*) AS n FROM voice_habits WHERE uid=?',uid).n:0;
+  return {configured:Boolean(secret),habits,devices:devices.filter(id=>available.has(id)),candidates};
 }
 async function saveVoiceSettings(uid,{devices,apiKey}){
   if(!Array.isArray(devices)||devices.length>32||devices.some(id=>!Number.isSafeInteger(id)||id<=0))
@@ -302,35 +308,97 @@ async function saveVoiceSettings(uid,{devices,apiKey}){
     }
     const available=new Set(voiceInventory(uid).map(device=>device.id));
     if(devices.some(id=>!available.has(id)))fail(400,'设备清单已变化，请重新选择语音设备。');
+    for(const [k,v] of voiceFollowUps)if(v.uid===uid)voiceFollowUps.delete(k);
     run(`INSERT INTO voice_settings VALUES(?,?,?) ON CONFLICT(uid) DO UPDATE
       SET devices=excluded.devices,secret=excluded.secret`,uid,JSON.stringify([...new Set(devices)]),secret);
     return voiceSettings(uid);
   }finally{savingVoice.delete(uid);}
 }
 
-async function voiceCommand(res,uid,sessionHash,{text,followUp}){
+async function voiceCommand(res,uid,sessionHash,{text,followUp,conversationId='',requestId,alternatives=[]}){
+  if(![conversationId,requestId??''].every(id=>typeof id==='string'&&/^[a-zA-Z0-9_.:-]{0,100}$/.test(id))||
+     !Array.isArray(alternatives)||alternatives.length>10||alternatives.some(item=>!str(item,240)))
+    fail(400,'对话标识或候选文本无效。');
+  const turnKey=sessionHash+'/'+conversationId;
+  requestId ||= randomBytes(16).toString('hex');
   if(!str(text,240)||followUp!==undefined&&typeof followUp!=='boolean')fail(400,'请输入一条简短的中文指令。');
   text=text.trim();
   if(activeVoice.has(uid))fail(409,'语音助手正在处理另一条指令，请稍后再试。');
+  // Persist only a digest. A lost response must not replay a relative adjustment or batch.
+  run('DELETE FROM voice_requests WHERE created<?',now()-86400000);
+  if(!run('INSERT OR IGNORE INTO voice_requests VALUES(?,?)',digest(uid+'/'+requestId),now()).changes)
+    return {text,reply:'此请求近期已提交，已处理重复请求，没有再次执行。请查看设备状态。',followUp:false};
   const controller=new AbortController();
   const abort=()=>controller.abort();
   res.once('close',abort);
   activeVoice.add(uid);
   try{
     const {secret}=voicePreferences(uid);
-    const targets=voiceTargets(authorizedVoiceDevices(uid));
+    await poll(uid);
+    const refreshDevices=()=>authorizedVoiceDevices(uid);
+    const devices=refreshDevices();
+    const targets=voiceTargets(devices);
     const scope=voiceScope(targets);
     if(!targets.length)return {text,reply:'请先在栖家设置中选择语音设备。',followUp:false};
     const nowTime=now();
     for(const [key,value] of voiceFollowUps){if(value.until<=nowTime)voiceFollowUps.delete(key);}
-    const previousTurn=followUp?voiceFollowUps.get(sessionHash):undefined;
-    const previous=previousTurn?.scope===scope?previousTurn.history:undefined;
-    voiceFollowUps.delete(sessionHash);
-    let decision=localVoice(text,targets);
+    const last=(conversationId||followUp)?voiceFollowUps.get(turnKey):null;
+    voiceFollowUps.delete(turnKey);
+    const prior=last?.scope===scope?last:null;
+    if(prior?.state?.identity){
+      const target=targets.find(t=>targetIdentity(t)===prior.state.identity);
+      prior.state.targetId=target?.id;
+    }
+    const previous=prior?.history;
+    const remember=(state,history,ttl=120000)=>{
+      if(voiceFollowUps.size>=512)voiceFollowUps.delete(voiceFollowUps.keys().next().value);
+      voiceFollowUps.set(turnKey,{uid,state,history,scope,until:now()+ttl});
+    };
+    if(alternatives.some(value=>restrictedVoiceRequest(value)||/取消|算了|否认|不(?:好|行|要|是|同意|确认|执行|用)|别(?:给|喂|开|关|动|清)/.test(value)))
+      return {text,reply:'候选说法中有否定或取消的意思，没有执行。请重新说明。',followUp:false};
+    if(/^(?:算了|取消|不用了|算啦|先不|不确认|取消操作)[。！! ]*$/u.test(text))
+      return {text,reply:'已取消待处理的请求。',followUp:false};
+    if((restrictedVoiceRequest(text)&&!/^别扫了[。！! ]*$/.test(text))||/别给|别喂|别出粮|不要|暂不|先不|稍后|晚点|分钟后|小时后|今晚再|等会|假设|要是/.test(text))
+      return {text,reply:'没有执行操作。请直接说出现在要查询或控制的设备。',followUp:false};
+    if(controller.signal.aborted)return;
+    try{currentCatalog(uid);}catch{
+      return {text,reply:'家庭设备状态暂时无法确认，请检查连接后再试。',followUp:false};
+    }
+    const ctx={uid,text,alternatives,requestId,devices,targets,previous:prior?.state,db,run,one,refreshDevices,
+      signal:controller.signal,feedAction:(device,p)=>petkitAction(uid,{...p,device},controller.signal)};
+    ctx.petAction=ctx.feedAction;
+    ctx.control=(payload,check)=>controlDevice(uid,payload,()=>{
+      if(controller.signal.aborted)fail(499,'语音请求已取消。');
+      check();
+    });
+    const freshTargets=()=>voiceTargets(authorizedVoiceDevices(uid));
+    const batch=localBatch(text,targets);
+    if(batch?.reply)return {text,reply:batch.reply,followUp:false};
+    if(batch?.steps){
+      const replies=[];
+      for(const step of batch.steps){
+        if(controller.signal.aborted)break;
+        try{replies.push((await executeVoiceStep(uid,step,targets,scope,freshTargets,controller.signal)).reply);}
+        catch(error){replies.push(error.status?error.message:'此项结果未确认，请检查设备。');}
+      }
+      return {text,reply:replies.join('\n'),followUp:false};
+    }
+    const plan=await guardedAction(ctx)??await petCare(ctx)??await handleFeed(ctx)??await planDialog(ctx);
+    if(plan?.reply){
+      const {reply,followUp=false,choices,correctedText,state}=plan;
+      if(state)remember(state,undefined,followUp?60000:120000);
+      return {text,reply,followUp,choices,correctedText};
+    }
+    const accepting=/^(?:确认(?:执行)?|确定|可以|是的|好|好的|嗯|行|对)[。！! ]*$/.test(text);
+    const proposal=accepting?prior?.state?.proposal:null;
+    const accepted=proposal?{...proposal,targetId:targets.find(t=>targetIdentity(t)===proposal.identity)?.id}:null;
+    let decision=accepted??plan?.decision??localVoice(text,targets);
     let fromModel=false;
     if(!decision){
-      if(restrictedVoiceRequest(text))
-        return {text,reply:'语音支持明确的即时指令，请直接说要查询或控制的设备。',followUp:false};
+      if(/不(?:打开|关|开|调|要|用|必|准|许|执行|启动|清理|喂)|禁止|取消|别再|[零〇一二两三四五六七八九十0-9]+点(?!几|吗)|\d{1,2}[:：]\d{2}|(?:早上|上午|中午|下午|傍晚|晚上|今晚|夜里).*(?:开|关|调|启动|清理|喂|扫)/u.test(text))
+        return {text,reply:'没有执行操作。请直接说明当前要做的事。',followUp:false};
+      if(!previous&&accepting)
+        return {text,reply:'没有待确认的操作，请重新说明需求。',followUp:false};
       if(!followUp)decision=voiceLearning.recall(uid,text,targets,scope);
     }
     if(!decision){
@@ -342,7 +410,6 @@ async function voiceCommand(res,uid,sessionHash,{text,followUp}){
       else return {text,reply:'没有匹配到常用口令。可以在设置中填写 DeepSeek API Key 来理解灵活表达。',followUp:false};
     }
     if(controller.signal.aborted)return;
-    const freshTargets=()=>voiceTargets(authorizedVoiceDevices(uid));
     if(fromModel&&scope!==voiceScope(freshTargets()))fail(409,'语音设备或动作清单已变化，请重新说一次。');
     if(decision?.refused)return {text,reply:'请直接说出现在要对设备做的事。',followUp:false};
     if(decision?.unsupported){
@@ -363,17 +430,47 @@ async function voiceCommand(res,uid,sessionHash,{text,followUp}){
     }
     if(decision?.question){
       const history=[...(previous??[]),{role:'user',content:text},{role:'assistant',content:decision.question}].slice(-6);
-      voiceFollowUps.set(sessionHash,{history,scope,until:now()+60000});
+      remember(undefined,history,60000);
       return {text,reply:decision.question,followUp:true};
     }
+    if(fromModel&&decision?.contextual){
+      const proposed=targets.find(t=>t.id===decision.targetId);
+      if(proposed&&!proposed.handle.read){
+        remember({proposal:{...decision,identity:targetIdentity(proposed)}},undefined,60000);
+        return {text,reply:`要对${proposed.device.name}执行“${proposed.action}${decision.value??''}”吗？`,
+          choices:['确认执行','取消'],followUp:true};
+      }
+    }
+    let {target,id,value,reply,confirmed}=await executeVoiceStep(uid,decision,targets,scope,freshTargets,controller.signal);
+    if(confirmed&&!followUp&&!controller.signal.aborted){
+      try{
+        if(decision.learnedId)voiceLearning.used(uid,decision.learnedId);
+        else if(fromModel&&!decision.contextual&&voiceScope(freshTargets())===scope)
+          voiceLearning.remember(uid,text,target,decision.value,scope);
+      }catch(error){
+        console.error('Could not update voice learning',error.name);
+        reply+='本次学习记录未能保存。';
+      }
+    }
+    if(confirmed&&!controller.signal.aborted){
+      remember({...plan?.state,identity:targetIdentity(target),targetId:target.id,deviceId:id,action:target.action,value,scope});
+      try{await plan?.onSuccess?.();}catch{reply+='偏好保存失败，下次会重新询问。';}
+    }
+    return {text,reply,correctedText:plan?.correctedText,followUp:false};
+  }finally{
+    activeVoice.delete(uid);
+    res.off('close',abort);
+  }
+}
+async function executeVoiceStep(uid,decision,targets,scope,freshTargets,signal){
     const target=targets.find(item=>item.id===decision?.targetId);
-    if(!target)return {text,reply:'没有找到相符的语音操作，请说出设备和想做的事。',followUp:false};
+    if(!target)fail(409,'没有找到相符的语音操作，请说出设备和想做的事。');
     const {valid,value}=voiceValue(target,decision.value);
-    if(!valid)return {text,reply:'该设备不支持这个设定值。',followUp:false};
+    if(!valid)fail(400,'该设备不支持这个设定值。');
 
     const id=target.device.id;
     const authorized=()=>{
-      if(controller.signal.aborted)fail(499,'语音请求已取消。');
+      if(signal.aborted)fail(499,'语音请求已取消。');
       const latest=freshTargets();
       const current=currentVoiceTarget(target,latest);
       if(!current||!voiceValue(current,decision.value).valid||voiceScope(latest)!==scope)
@@ -391,26 +488,13 @@ async function voiceCommand(res,uid,sessionHash,{text,followUp}){
       const reading=current?.reads.find(row=>row[0]===target.handle.read)?.[2];
       confirmed=Boolean(reading&&!/未知|暂未同步/.test(reading)&&(target.handle.read==='status'||current.status==='online'));
     }else{
-      if(controller.signal.aborted)return;
+      if(signal.aborted)fail(499,'语音请求已取消。');
       const result=await controlDevice(uid,{device:id,entity:target.handle.entity,control:target.handle.key,value},authorized);
       confirmed=result.confirmed;
-      reply=confirmed?`${target.device.name}已执行${target.action}。`:`已向${target.device.name}发送指令，设备状态待确认。`;
+      const setting=value===undefined||typeof value==='boolean'?'':String(value)+(target.handle.key==='temperature'?' 度':'');
+      reply=confirmed?`${target.device.name}已执行${target.action}${setting}。`:`已向${target.device.name}发送指令，设备状态待确认。`;
     }
-    if(confirmed&&!followUp&&!controller.signal.aborted){
-      try{
-        if(decision.learnedId)voiceLearning.used(uid,decision.learnedId);
-        else if(fromModel&&!decision.contextual&&voiceScope(freshTargets())===scope)
-          voiceLearning.remember(uid,text,target,decision.value,scope);
-      }catch(error){
-        console.error('Could not update voice learning',error.name);
-        reply+='本次学习记录未能保存。';
-      }
-    }
-    return {text,reply,followUp:false};
-  }finally{
-    activeVoice.delete(uid);
-    res.off('close',abort);
-  }
+    return {target,id,value,reply,confirmed};
 }
 function home(uid){
   const state=one('SELECT * FROM discovery_state WHERE uid=?',uid);
@@ -536,7 +620,7 @@ function startPetkitSkips(){
 }
 setInterval(startPetkitSkips,10000).unref();
 
-async function petkitAction(uid,p){
+async function petkitAction(uid,p,voiceSignal){
   if(p.action==='skip-meal'||p.action==='undo-skip')return changePetkitSkip(uid,p);
   const {profile,status,sourceKey}=petkitDevice(uid,p.device);
   if(status!=='online')fail(409,'设备离线或状态未知。');
@@ -544,72 +628,127 @@ async function petkitAction(uid,p){
   if(controlling.has(lock))fail(409,'小佩设备正在处理操作，请稍后查看状态。');
   controlling.add(lock);
   try{
-    const isFeed=p.action==='feed',isMeal=p.action==='meal';
-    const isSwitch=p.action==='switch',isSetting=p.action==='setting';
-    if(typeof p.action!=='string')fail(400,'请选择设备操作。');
-    if(isSwitch&&(typeof p.key!=='string'||typeof p.value!=='boolean'))fail(400,'请选择开关状态。');
-    if(isSetting&&(typeof p.key!=='string'||typeof p.value!=='string'))fail(400,'请选择有效的设备设置。');
-    if(isFeed&&(![1,2].includes(p.hopper)||!Number.isInteger(p.amount)||p.amount<1||p.amount>10||
-       typeof p.nonce!=='string'||!/^[a-f0-9-]{36}$/.test(p.nonce)))fail(400,'请选择一个粮仓和有效份量。');
-    if(p.action==='cancel-feed-command'&&profile.feeding!==true)fail(409,'当前没有正在进行的出粮。');
-    const isFountainPower=profile.kind==='fountain'&&isSwitch&&p.key==='power';
-    const power=profile.power?.available?profile.power:p.value?profile.resume:profile.pause;
-    const targets={feed:isFeed?profile.hoppers?.[p.hopper-1]?.feed:null,meal:profile.switches?.planEnabled,
-      switch:isFountainPower?power:(isSwitch&&Object.hasOwn(profile.switches||{},p.key)&&profile.switches[p.key]),
-      setting:isSetting&&Object.hasOwn(profile.settings||{},p.key)&&profile.settings[p.key],
-      filter:profile.resetFilter,desiccant:profile.resetDesiccant,'cancel-feed-command':profile.cancelFeed,
-      'food-replenished':profile.foodReplenished,'play-sound':profile.playSound};
-    const target=Object.hasOwn(targets,p.action)?targets[p.action]:null;
-    if(!target?.available)fail(404,'此设备暂无可用的控制项。');
-    const read=await haFetch(b.url,token,'/api/states/'+target.entity).catch(()=>null);
-    const current=read?.ok?await read.json():null;
-    if(current?.entity_id!==target.entity||!petkitControlAvailable(target.entity,current))fail(409,'设备控制状态暂不可用，请先同步。');
-    let command;
-    if(isFeed){
-      if(profile.feeding===true)fail(409,'喂食器正在出粮，请查看记录。');
-      command={domain:'text',service:'set_value',data:{entity_id:target.entity,value:String(p.amount)}};
-    }else if(isMeal){
-      const plan=feedingPlan(current);
-      if(plan?.revision!==p.revision)fail(409,'喂食计划有变化，请重新查看后编辑。');
-      const meal=mealRequest(p.kind,p,plan);
-      if(!meal)fail(400,'请检查喂食计划、重复日期和双仓份量。');
-      command={domain:'petkit',...meal};
-    }else if(isSetting){
-      command=controlRequest(current,'option',p.value);
-      if(!command)fail(400,'此设备没有提供该选项。');
-    }else if(isSwitch&&target.entity.startsWith('switch.')){
-      command={domain:'switch',service:p.value?'turn_on':'turn_off',data:{entity_id:target.entity}};
-    }else command={domain:'button',service:'press',data:{entity_id:target.entity}};
-    if(currentCatalog(uid).b.secret!==b.secret||snapshots.get(uid)!==catalog)fail(409,'设备清单已变化，请重新查看。');
-    if(isFeed){
-      if(one('SELECT 1 FROM petkit_feed_requests WHERE device=? AND (nonce=? OR time>?)',p.device,p.nonce,now()-8000))
-        fail(409,'近期已提交加餐，请先查看出粮记录。');
-      run('INSERT INTO petkit_feed_requests VALUES(?,?,?)',p.device,p.nonce,now());
+    if(!voiceSignal||p.action!=='feed')return await performPetkitAction(uid,p,b,token,catalog,profile,voiceSignal);
+    const servings=p.servings;
+    if(!Array.isArray(servings)||servings.length<1||servings.length>2||
+       new Set(servings.map(item=>item.hopper)).size!==servings.length||
+       servings.some(item=>![1,2].includes(item.hopper)||!Number.isInteger(item.amount)||item.amount<1||item.amount>10))
+      fail(400,'请选择有效的粮仓和份量。');
+    if(profile.kind!=='feeder'||servings.some(item=>!profile.hoppers?.[item.hopper-1]?.feed?.available))
+      fail(404,'所选粮仓暂无可用的出粮控制。');
+    for(const {hopper} of servings){
+      const target=profile.hoppers[hopper-1].feed;
+      const response=await haFetch(b.url,token,'/api/states/'+target.entity).catch(()=>null);
+      const current=response?.ok?await response.json():null;
+      if(current?.entity_id!==target.entity||!petkitControlAvailable(target.entity,current))
+        fail(409,'所选粮仓的控制状态暂不可用，请先同步。');
     }
-    let response;
-    try{response=await haFetch(b.url,token,`/api/services/${command.domain}/${command.service}`,command.data);}
-    catch{void refreshAfterControl(uid);fail(502,'指令结果暂未确认，请先查看设备记录。');}
-    await response.body?.cancel().catch(()=>{});
-    if(!response.ok){
-      void refreshAfterControl(uid);
-      fail(502,'Home Assistant 未确认该指令，请查看设备状态（HTTP '+response.status+'）。');
+    const results=[];
+    let error;
+    for(const [index,serving] of servings.entries()){
+      try{
+        const entry=petkitDevice(uid,p.device,'feeder');
+        const bridge=currentCatalog(uid);
+        if(bridge.b.secret!==b.secret||bridge.b.url!==b.url||entry.sourceKey!==sourceKey||entry.status!=='online')
+          fail(409,'设备连接或在线状态已变化。');
+        const {recorded}=await performPetkitAction(uid,{...p,...serving},b,token,bridge.catalog,entry.profile,voiceSignal,index===0);
+        results.push({...serving,recorded});
+        if(!recorded)break;
+      }catch(e){
+        if(!results.length)throw e;
+        error=e.status===502?'下一仓的指令结果暂未确认。':'下一仓未执行。';
+        break;
+      }
     }
-    const latest=await Promise.race([refreshAfterControl(uid),delay(5000,undefined,{ref:false})]);
-    const observed=latest?.secret===b.secret?latest.map.get(target.entity):null;
-    const next=latest?.secret===b.secret?petkitDevice(uid,p.device).profile:profile;
-    const nextPlan=isMeal?feedingPlan(observed):null;
-    const increased=key=>Number.isFinite(profile[key])&&Number.isFinite(next[key])&&next[key]>profile[key];
-    const confirmed=isFountainPower?next.running===p.value:
-      isSwitch?observed?.state===(p.value?'on':'off'):
-      isSetting?command.confirmed(observed):
-      isMeal?!!nextPlan&&nextPlan.revision!==p.revision:
-      p.action==='filter'?(increased('filter')||increased('filterDays')):
-      p.action==='desiccant'?increased('desiccant'):
-      p.action==='cancel-feed-command'&&next.feeding===false;
-    const before=isFeed?profile.hoppers[p.hopper-1].manual:null;
-    const after=isFeed?next.hoppers[p.hopper-1].manual:null;
-    return {confirmed,recorded:isFeed&&before!==null&&after!==null&&after-before===p.amount,home:home(uid)};
+    return {results,error};
   }finally{controlling.delete(lock);}
+}
+
+async function performPetkitAction(uid,p,b,token,catalog,profile,voiceSignal,first=true){
+  const isFeed=p.action==='feed',isMeal=p.action==='meal';
+  const isSwitch=p.action==='switch',isSetting=p.action==='setting';
+  if(typeof p.action!=='string')fail(400,'请选择设备操作。');
+  if(isSwitch&&(typeof p.key!=='string'||typeof p.value!=='boolean'))fail(400,'请选择开关状态。');
+  if(isSetting&&(typeof p.key!=='string'||typeof p.value!=='string'))fail(400,'请选择有效的设备设置。');
+  if(isFeed&&(![1,2].includes(p.hopper)||!Number.isInteger(p.amount)||p.amount<1||p.amount>10||
+     typeof p.nonce!=='string'||!/^[a-f0-9-]{36}$/.test(p.nonce)))fail(400,'请选择一个粮仓和有效份量。');
+  if(p.action==='cancel-feed-command'&&profile.feeding!==true)fail(409,'当前没有正在进行的出粮。');
+  const isFountainPower=profile.kind==='fountain'&&isSwitch&&p.key==='power';
+  const power=profile.power?.available?profile.power:p.value?profile.resume:profile.pause;
+  const targets={feed:isFeed?profile.hoppers?.[p.hopper-1]?.feed:null,meal:profile.switches?.planEnabled,
+    switch:isFountainPower?power:(isSwitch&&Object.hasOwn(profile.switches||{},p.key)&&profile.switches[p.key]),
+    setting:isSetting&&Object.hasOwn(profile.settings||{},p.key)&&profile.settings[p.key],
+    filter:profile.resetFilter,desiccant:profile.resetDesiccant,'cancel-feed-command':profile.cancelFeed,
+    'food-replenished':profile.foodReplenished,'play-sound':profile.playSound};
+  const target=Object.hasOwn(targets,p.action)?targets[p.action]:null;
+  if(!target?.available)fail(404,'此设备暂无可用的控制项。');
+  const read=await haFetch(b.url,token,'/api/states/'+target.entity).catch(()=>null);
+  const current=read?.ok?await read.json():null;
+  if(current?.entity_id!==target.entity||!petkitControlAvailable(target.entity,current))fail(409,'设备控制状态暂不可用，请先同步。');
+  let command;
+  if(isFeed){
+    if(profile.feeding===true)fail(409,'喂食器正在出粮，请查看记录。');
+    command={domain:'text',service:'set_value',data:{entity_id:target.entity,value:String(p.amount)}};
+  }else if(isMeal){
+    const plan=feedingPlan(current);
+    if(plan?.revision!==p.revision)fail(409,'喂食计划有变化，请重新查看后编辑。');
+    const meal=mealRequest(p.kind,p,plan);
+    if(!meal)fail(400,'请检查喂食计划、重复日期和双仓份量。');
+    command={domain:'petkit',...meal};
+  }else if(isSetting){
+    command=controlRequest(current,'option',p.value);
+    if(!command)fail(400,'此设备没有提供该选项。');
+  }else if(isSwitch&&target.entity.startsWith('switch.')){
+    command={domain:'switch',service:p.value?'turn_on':'turn_off',data:{entity_id:target.entity}};
+  }else command={domain:'button',service:'press',data:{entity_id:target.entity}};
+  if(currentCatalog(uid).b.secret!==b.secret||snapshots.get(uid)!==catalog)fail(409,'设备清单已变化，请重新查看。');
+  if(voiceSignal&&(voiceSignal.aborted||!authorizedVoiceDevices(uid).some(device=>device.id===p.device)))
+    fail(409,'语音会话已结束或设备授权已变化。');
+  if(isFeed&&first){
+    if(one('SELECT 1 FROM petkit_feed_requests WHERE device=? AND (nonce=? OR time>?)',p.device,p.nonce,now()-8000))
+      fail(409,'近期已提交加餐，请先查看出粮记录。');
+    run('INSERT INTO petkit_feed_requests VALUES(?,?,?)',p.device,p.nonce,now());
+  }
+  let response;
+  try{response=await haFetch(b.url,token,`/api/services/${command.domain}/${command.service}`,command.data);}
+  catch{void refreshAfterControl(uid);fail(502,'指令结果暂未确认，请先查看设备记录。');}
+  await response.body?.cancel().catch(()=>{});
+  if(!response.ok){
+    void refreshAfterControl(uid);
+    fail(502,'Home Assistant 未确认该指令，请查看设备状态（HTTP '+response.status+'）。');
+  }
+  if(isFeed&&voiceSignal){
+    const before=profile.hoppers[p.hopper-1].manual,deadline=now()+5000;
+    let recorded=false;
+    do{
+      const latest=await Promise.race([refreshAfterControl(uid),delay(Math.max(1,deadline-now()),undefined,{ref:false})]);
+      if(latest?.secret!==b.secret)break;
+      try{
+        const entry=petkitDevice(uid,p.device,'feeder');
+        const after=entry.profile.hoppers[p.hopper-1]?.manual;
+        recorded=Number.isFinite(before)&&Number.isFinite(after)&&after-before===p.amount;
+        if(recorded&&entry.profile.feeding!==true)break;
+      }catch{break;}
+      if(now()>=deadline||voiceSignal.aborted)break;
+      await delay(350,undefined,{ref:false});
+    }while(now()<deadline&&!voiceSignal.aborted);
+    return {recorded};
+  }
+  const latest=await Promise.race([refreshAfterControl(uid),delay(5000,undefined,{ref:false})]);
+  const observed=latest?.secret===b.secret?latest.map.get(target.entity):null;
+  const next=latest?.secret===b.secret?petkitDevice(uid,p.device).profile:profile;
+  const nextPlan=isMeal?feedingPlan(observed):null;
+  const increased=key=>Number.isFinite(profile[key])&&Number.isFinite(next[key])&&next[key]>profile[key];
+  const confirmed=isFountainPower?next.running===p.value:
+    isSwitch?observed?.state===(p.value?'on':'off'):
+    isSetting?command.confirmed(observed):
+    isMeal?!!nextPlan&&nextPlan.revision!==p.revision:
+    p.action==='filter'?(increased('filter')||increased('filterDays')):
+    p.action==='desiccant'?increased('desiccant'):
+    p.action==='cancel-feed-command'&&next.feeding===false;
+  const before=isFeed?profile.hoppers[p.hopper-1].manual:null;
+  const after=isFeed?next.hoppers[p.hopper-1].manual:null;
+  return {confirmed,recorded:isFeed&&before!==null&&after!==null&&after-before===p.amount,home:home(uid)};
 }
 function setDeviceVisibility(uid,{device,hidden}){
   if(!Number.isSafeInteger(device)||device<=0||typeof hidden!=='boolean')fail(400,'请选择设备及其显示状态。');
@@ -861,6 +1000,12 @@ const server=http.createServer(async(req,res)=>{
   }
   if(!post&&path==='/api/voice/settings')return send(200,voiceSettings(uid));
   if(post&&path==='/api/voice/settings')return send(200,await saveVoiceSettings(uid,p));
+  if(post&&path==='/api/voice/habits/reset'){
+    if(activeVoice.has(uid))fail(409,'请等待当前语音请求完成。');
+    if(voiceSettings(uid).habits)run('DELETE FROM voice_habits WHERE uid=?',uid);
+    for(const [k,v] of voiceFollowUps)if(v.uid===uid)voiceFollowUps.delete(k);
+    return send(200,voiceSettings(uid));
+  }
   if(post&&path==='/api/voice/command')return send(200,await voiceCommand(res,uid,sessionHash,p));
   if(media&&!post){
     const entry=petkitDevice(uid,Number(media[1]),'feeder');
@@ -915,7 +1060,7 @@ const server=http.createServer(async(req,res)=>{
     if((snapshots.get(uid)?.checked||0)<started)await poll(uid,true);
     return send(200,home(uid));
   }
-  if(post&&path==='/api/logout'){voiceFollowUps.delete(sessionHash);run('DELETE FROM sessions WHERE token=?',digest(token));return send(200,{ok:true});}
+  if(post&&path==='/api/logout'){for(const k of voiceFollowUps.keys())if(k.startsWith(sessionHash+'/'))voiceFollowUps.delete(k);run('DELETE FROM sessions WHERE token=?',digest(token));return send(200,{ok:true});}
   if(post&&path==='/api/bridge'){
     if(!str(p.url,500)||!str(p.token,4096))fail(400,'请填写地址和长期访问令牌。');
     let dest;try{dest=new URL(p.url);}catch{fail(400,'地址无效。');}

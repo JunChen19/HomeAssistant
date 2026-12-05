@@ -107,7 +107,7 @@ final class OfflineSpeech {
             String text = count < READ_SAMPLES ? "" : decode(session, samples, count);
             post(session, () -> listener.result(text));
         } catch (RuntimeException | LinkageError | OutOfMemoryError error) {
-            post(session, () -> listener.failed("离线语音识别未完成，请重新按住说话。"));
+            post(session, () -> listener.failed("离线语音识别未完成，请再次点击麦克风说话。"));
         }
     }
 
@@ -131,12 +131,34 @@ final class OfflineSpeech {
 
             long deadline = SystemClock.elapsedRealtime() + MAX_SECONDS * 1000L;
             int count = 0;
+            int analyzed = 0;
+            int voicedFrames = 0;
+            int quietFrames = 0;
+            double noiseFloor = 60;
             while (!session.cancelled && !session.finishing && count < samples.length
                 && SystemClock.elapsedRealtime() < deadline) {
                 int size = recorder.read(samples, count, Math.min(READ_SAMPLES, samples.length - count), AudioRecord.READ_NON_BLOCKING);
                 if (size < 0) throw new IllegalStateException("Microphone read failed");
                 count += size;
                 if (size == 0) SystemClock.sleep(10);
+                if (count - analyzed < READ_SAMPLES) continue;
+
+                // Require sustained voice and trailing silence. Ignore isolated microphone spikes.
+                long energy = 0;
+                for (int i = analyzed; i < analyzed + READ_SAMPLES; i++) energy += Math.abs((int) samples[i]);
+                analyzed += READ_SAMPLES;
+                double level = (double) energy / READ_SAMPLES;
+                if (level >= Math.max(140, noiseFloor * 2.8)) {
+                    voicedFrames++;
+                    quietFrames = 0;
+                } else {
+                    if (voicedFrames < 2) {
+                        noiseFloor = noiseFloor * 0.9 + level * 0.1;
+                        voicedFrames = 0;
+                    }
+                    quietFrames++;
+                }
+                if ((voicedFrames >= 2 && quietFrames >= 9) || quietFrames >= 50) break;
             }
             // Pull the last samples already queued by the microphone before stopping.
             if (!session.cancelled && session.finishing && count < samples.length) {
@@ -184,7 +206,7 @@ final class OfflineSpeech {
                 while (!session.cancelled && recognizer.isReady()) recognizer.decode();
                 return session.cancelled ? "" : recognizer.getText().trim();
             } finally {
-                // Discard the finished audio stream while keeping the model warm for the next hold.
+                // Discard the finished audio stream while keeping the model warm for the next recording.
                 recognizer.reset();
             }
         }

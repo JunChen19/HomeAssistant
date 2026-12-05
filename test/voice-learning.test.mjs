@@ -36,7 +36,8 @@ test('a learned transcript resolves the stable authorized target, with no voice 
   memory.used(1, recalled.learnedId);
   assert.equal(memory.list(1).learned[0].uses, 2);
   assert.equal(memory.remove(2, recalled.learnedId), false);
-  assert.deepEqual(memory.vocabulary(1,[fan],choices,scope).words, ['风扇','客厅风扇','打开电源']);
+  const words=memory.vocabulary(1,[fan],choices,scope).words;
+  for(const word of ['风扇','客厅风扇','打开电源','有点热','确认'])assert.ok(words.includes(word));
   assert.deepEqual(memory.vocabulary(1,[],[],voiceScope([])).words, []);
   assert.equal(memory.remove(1, recalled.learnedId), true);
   assert.equal(memory.recall(1, phrase, choices, scope), null);

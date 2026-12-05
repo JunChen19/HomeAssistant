@@ -1,0 +1,70 @@
+import assert from 'node:assert/strict';
+import {webcrypto} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+import test from 'node:test';
+import {createContext, runInContext} from 'node:vm';
+
+const source = readFileSync(new URL('../public/voice-conversation.js', import.meta.url), 'utf8');
+
+test('pending requests are sent once, then reuse their conversation ID and follow-up state', async () => {
+  const calls = [];
+  let respond;
+  const context = createContext({
+    window:{},
+    crypto:webcrypto,
+    async api(path, body) {
+      calls.push({path, body:JSON.parse(JSON.stringify(body))});
+      return new Promise(resolve => { respond = resolve; });
+    },
+    refreshVisible() {},
+  });
+  const run = script => runInContext(script, context);
+  run(source);
+  run("voiceConversation = {id:voiceId(), turns:[], draft:'', followUp:false}");
+  const first = run("sendVoiceTurn('演示空条', ['演示空调', '演示空调', '演示空条'])");
+  await run("sendVoiceTurn('演示空条')");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].path, 'voice/command');
+  assert.deepEqual(calls[0].body.alternatives, ['演示空调']);
+  respond({reply:'哪一台？', correctedText:'演示空调', followUp:true, choices:['客厅空调']});
+  await first;
+  assert.equal(run('voiceConversation.turns[0].text'), '演示空条');
+  assert.equal(run('voiceConversation.turns[0].correctedText'), '演示空调');
+
+  const next = run("sendVoiceTurn('客厅空调')");
+  assert.equal(calls[1].body.followUp, true);
+  assert.equal(calls[1].body.conversationId, calls[0].body.conversationId);
+  assert.notEqual(calls[1].body.requestId, calls[0].body.requestId);
+  respond({reply:'已回读确认。'});
+  await next;
+});
+
+test('swiping cancels a recognition result deferred until the finger lifts', () => {
+  const events = {};
+  const button = {
+    addEventListener(event, callback) { events[event] = callback; },
+    setPointerCapture() {},
+  };
+  let requests = 0;
+  let cancels = 0;
+  const context = createContext({
+    window:{},
+    nativeVoice:true,
+    native:{voiceCancel() { cancels++; }},
+    button,
+    api() { requests++; },
+  });
+  runInContext(source + `
+    voicePage = true;
+    voiceConversation = {capture:'recording'};
+    syncVoiceComposer = () => {};
+    showVoiceCaptureStatus = () => {};
+    bindVoiceMic(button);
+  `, context);
+  events.pointerdown({isPrimary:true, button:0, pointerId:1, clientY:160});
+  runInContext("finishVoiceRecognition('演示空调', [])", context);
+  events.pointerup({pointerId:1, clientY:80});
+  assert.equal(cancels, 1);
+  assert.equal(requests, 0);
+  assert.equal(runInContext('deferredVoiceResult', context), undefined);
+});

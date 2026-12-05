@@ -849,6 +849,8 @@ test('the shared Android page groups devices, opens brand authorization in setti
      },
    },
  };
+ elements.set('.voice-controls', {});
+ app.classList = {toggle(){}};
  let confirmAnswer=false;
  const context=createContext({window,URL,confirm:()=>confirmAnswer,document:{
    hidden:false,activeElement:null,querySelector:key=>elements.get(key),
