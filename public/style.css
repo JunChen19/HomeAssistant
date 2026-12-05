@@ -26,6 +26,9 @@ html:has(.voice-conversation[open]){overflow:hidden}
 .conversation-bubble p{margin:6px 0 0}
 .conversation-bubble button{display:block;margin-top:8px;padding:5px 9px;font-size:14px}
 .conversation-choices{display:flex;flex-wrap:wrap;gap:5px}
+.guide-examples{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.guide-examples button{margin:0;max-width:100%;min-height:40px;text-align:left;overflow-wrap:anywhere;background:#f1f7f2;color:#18543c;border-color:#cadfce}
+.conversation-empty [data-guide]{color:#fff;background:#195940;border-color:#195940}
 .conversation-composer{padding:10px 16px max(14px,env(safe-area-inset-bottom));border-top:1px solid #dbe5de;background:#fcfdfc}
 .conversation-composer [role=status]{min-height:20px;margin:0 0 6px;text-align:center;font-size:13px}
 .conversation-form{display:flex;gap:8px}

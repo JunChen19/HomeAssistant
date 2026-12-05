@@ -102,6 +102,7 @@ function attention(devices) {
       (device.status==='offline'?alerts:unknown).push(`${name}${device.status==='offline'?'离线':'状态未确认'}`);
       continue;
     }
+    if(device.batteryRule?.active)alerts.push(name+'电池电量低'+(!device.batteryRule.available?'（待确认）':device.batteryRule.battery.charging?'（充电中）':''));
     const {petkit,neakasa,roborock}=device;
     for(const [index,hopper] of (petkit?.hoppers??[]).entries()) {
       if(hopper.low===true)alerts.push(`${name}的${index+1}号仓缺粮`);

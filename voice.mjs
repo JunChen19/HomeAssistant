@@ -14,9 +14,9 @@ const actionLabels = {
 };
 const types = {
   feeder: '喂食器', fountain: '饮水机', litter: '猫砂盆', washer: '洗衣机', vacuum: '扫地机', dock: '扫地机基座',
-  light: '灯', fan: '风扇', plug: '插座', dryer: '除湿机', speaker: '音箱', tv: '电视',
+  light: '灯', fan: '风扇', plug: '插座', dryer: '除湿机', heater: '取暖器', speaker: '音箱', tv: '电视',
 };
-const xiaomiDomains={plug:['switch'],fan:['fan'],heater:['climate'],dryer:['humidifier','climate','switch'],
+const xiaomiDomains={plug:['switch'],fan:['fan'],heater:['climate'],dryer:['humidifier','climate','fan','switch'],
   speaker:['media_player'],tv:['media_player'],vacuum:['vacuum'],camera:[],doorbell:[]};
 
 const normalize = value => String(value??'').normalize('NFKC').toLowerCase().replace(/[\s，,。！？!?、]/gu,'');
@@ -61,11 +61,15 @@ function safeOperations(device, group) {
   const domain=group.entity.split('.')[0];
   if(device.source==='roborock'&&!(device.roborock?.kind==='vacuum'&&domain==='vacuum')) return [];
   if(/门锁|门禁|阀门|报警|防盗|断路器|总闸|燃气|lock|valve|alarm|breaker/i.test(`${device.originalName} ${group.name??''}`))return [];
+  if(device.source==='xiaomi_home'&&domain==='switch'&&
+    /提示音|蜂鸣|屏幕|显示|指示灯|灯光|控制锁|童锁|延时|定时|睡眠|timer|delay|led|display|buzzer|beep/i.test(group.name??''))return [];
   const primary=xiaomiDomains[device.xiaomi?.kind];
   if(primary&&!primary.includes(domain))return [];
   const hardware=`${device.originalName} ${device.model}`;
   const riskyHeat=/取暖|热水器|电暖|暖风|heater|kettle/i.test(hardware)&&!/空调|aircondition|\.airc\./i.test(hardware);
   if(riskyHeat&&domain!=='climate') return [];
+  if(device.source==='xiaomi_home'&&device.xiaomi?.kind!=='plug'&&domain==='switch'&&
+    (device.controls??[]).some(row=>/^(?:climate|humidifier|fan|light|media_player|cover)\./.test(row.entity)))return [];
   return group.operations.flatMap(op=>{
     if(!controlsByDomain[domain]?.includes(op.key)||op.confirm) return [];
     if(op.kind==='power')return [
@@ -74,8 +78,8 @@ function safeOperations(device, group) {
     ];
     if(riskyHeat)return [];
     if(op.kind==='choice'&&op.key==='mode'&&domain==='climate') {
-      const options=op.options.filter(value=>['cool','dry','fan_only','off'].includes(value));
-      return options.length?[{...op,options}]:[];
+      const options=(op.choices??op.options??[]).filter(value=>['cool','dry','fan_only','off'].includes(value));
+      return options.length?[{...op,choices:options}]:[];
     }
     return [op];
   });
@@ -88,13 +92,20 @@ function areaAliases(area, names) {
 export function voiceDevice(row) {
   const device={...JSON.parse(row.snapshot),id:row.id,source:row.source,name:row.name,
     originalName:row.originalName??row.name,brand:row.brand};
-  const kind=device.roborock?.kind||device.petkit?.kind||(device.neakasa?'litter':device.xiaomi?.kind);
+  const identity=`${device.originalName} ${device.model}`;
+  const xiaomiKind=device.xiaomi?.kind==='generic'&&/电暖|暖风|取暖|heater/i.test(identity)
+    ?'heater':device.xiaomi?.kind;
+  const kind=device.roborock?.kind||device.petkit?.kind||(device.neakasa?'litter':xiaomiKind);
   const type=kind==='heater'&&/空调|aircondition|\.airc\./i.test(`${device.originalName} ${device.model}`)?'空调':types[kind];
   const controls=(device.controls??[]).flatMap(group=>safeOperations(device,group).map(operation=>({entity:group.entity,operation})));
   const common={feeder:['粮机'],fountain:['宠物饮水机'],litter:['猫厕所'],vacuum:['扫地机器人'],dock:['充电基座'],speaker:['音响']};
+  const geometry=(device.controls??[]).some(group=>group.entity.startsWith('cover.'));
+  const hardware=String(device.originalName)+' '+String(device.model);
+  const applianceAliases=kind==='heater'&&type==='取暖器'&&!/热水器|kettle|water.?heater/i.test(hardware)
+    ?['电暖器','暖风机','电暖气','踢脚线取暖器','暖气']:geometry?['窗帘']:[];
   const nameAliases=areaAliases(device.area,[device.name,device.originalName]);
   const customAliases=areaAliases(device.area,[row.customName]);
-  const aliases=[...new Set([...nameAliases,...areaAliases(device.area,[type,...(common[kind]??[])])])];
+  const aliases=[...new Set([...nameAliases,...customAliases,...areaAliases(device.area,[type,...(common[kind]??[]),...applianceAliases])])];
   return {...device,nameAliases,customAliases,aliases,reads:readouts(device),voiceControls:controls};
 }
 
@@ -131,7 +142,7 @@ export function voiceTargets(devices) {
     for(const [key,label] of device.reads)add(device,`查询${label}`,{read:key});
     for(const {entity,operation:op} of device.voiceControls) {
       const value=op.kind==='number'?{kind:'number',min:op.min,max:op.max,step:op.step}:
-        op.kind==='choice'?{kind:'choice',options:op.options}:undefined;
+        op.kind==='choice'?{kind:'choice',options:op.choices??op.options??[]}:undefined;
       const action=has(op,'fixed')?op.label:actionLabels[op.key];
       add(device,action,{entity,key:op.key,...(has(op,'fixed')&&{fixed:op.fixed})},value);
     }
@@ -173,7 +184,7 @@ const numeric = {
   brightness:/^(?:把)?亮度(?:调到|设到|设为)(?:百分之)?([\d〇零一二两三四五六七八九十百]+)%?$/,
 };
 const digits={〇:0,零:0,一:1,二:2,两:2,三:3,四:4,五:5,六:6,七:7,八:8,九:9};
-function amount(text) {
+export function amount(text) {
   if(/^\d+(?:\.\d+)?$/.test(text))return Number(text);
   if(text==='一百')return 100;
   if(has(digits,text))return digits[text];
@@ -213,7 +224,7 @@ export function localVoice(text, targets) {
   const allowed=new Set(named.map(({device})=>device));
   const matches=[];
   for(const target of targets) {
-    if(explicit&&!allowed.has(target.device))continue;
+    if(named.length&&!allowed.has(target.device))continue;
     for(const alias of target.device.aliases) {
       if(!alias||!phrase.includes(alias))continue;
       const value=phraseValue(target,withoutVoiceAlias(phrase,alias));

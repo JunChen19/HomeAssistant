@@ -42,6 +42,7 @@ function openVoiceConversation() {
   dialog.addEventListener('click', event => {
     const button = event.target.closest('button');
     if (!button) return;
+    if (button.hasAttribute('data-guide')) return void sendVoiceTurn('操作手册');
     if (button.hasAttribute('data-conversation-back')) return closeVoiceConversation();
     if (button.hasAttribute('data-conversation-new')) {
       if (voiceConversation.pending) return;
@@ -52,6 +53,12 @@ function openVoiceConversation() {
     }
     const turn = voiceConversation.turns[Number(button.dataset.turn)];
     if (!turn || voiceConversation.pending || voiceConversation.capture) return;
+    if (button.hasAttribute('data-example')) {
+      input.value = turn.examples[Number(button.dataset.example)];
+      voiceConversation.draft = input.value;
+      input.focus();
+      return showVoiceCaptureStatus('已填入示例，请核对后发送。');
+    }
     if (button.hasAttribute('data-voice-edit')) {
       input.value = turn.correctedText || turn.text;
       voiceConversation.draft = input.value;
@@ -107,11 +114,19 @@ function renderVoiceConversation() {
         '<div class="conversation-edit">' + button('data-voice-edit', '修改') + '</div>';
     const choices = index === turns.length - 1 && turn.choices?.length
       ? '<div class="conversation-choices">' + turn.choices.map((choice, i) => button('data-voice-choice="' + i + '"', choice)).join('') + '</div>' : '';
+    const answer = turn.examples?.length
+      ? '<strong>' + esc(turn.reply.split('\n')[0]) + '</strong>' +
+        (turn.notes || []).map(note=>'<p>'+esc(note)+'</p>').join('') + '<p>点选说法填入输入框，核对后再发送。</p>' +
+        '<div class="guide-examples">' + turn.examples.map((example,i)=>button('data-example="'+i+'"',example)).join('') +
+        '</div><p>需要确认时，请说“确认”或“取消”。</p>'
+      : esc(turn.reply || '正在处理…');
     return '<div class="conversation-turn"><div class="conversation-bubble conversation-user"><span class="conversation-sr">你：</span>' +
       esc(turn.correctedText || turn.text) + correction + '</div><div class="conversation-bubble conversation-assistant"><span class="conversation-sr">栖家：</span>' +
-      esc(turn.reply || '正在处理…') + choices + (turn.reviewAvailable ? button('data-voice-review', '查看待确认表') : '') + '</div></div>';
-  }).join('') : '<p class="conversation-empty">可以查询设备状态，也可以控制已授权的设备。</p>';
-  log.scrollTop = log.scrollHeight;
+      answer + choices + (turn.reviewAvailable ? button('data-voice-review', '查看待确认表') : '') + '</div></div>';
+  }).join('') : '<div class="conversation-empty"><h3>我是栖家语音助手</h3><p>可以问我“家里有哪些设备离线”，也可以问“我可以如何操作取暖器”。</p><button type="button" data-guide>查看操作手册</button></div>';
+  const last = log.lastElementChild;
+  if (last && last.offsetHeight > log.clientHeight) last.scrollIntoView({block:'start'});
+  else log.scrollTop = log.scrollHeight;
   voicePage.querySelector('[data-conversation-new]').disabled = pending;
   for (const button of log.querySelectorAll('button')) button.disabled = Boolean(pending || capture);
   syncVoiceComposer();
@@ -143,6 +158,7 @@ async function sendVoiceTurn(text, alternatives=[], fromCapture=false) {
   text = text?.trim();
   if (!conversation || conversation.pending || conversation.capture || !text) return;
   if (text.length > 240) return showVoiceCaptureStatus('指令过长，请分开说。');
+  const originPage = voicePage;
   const turn = {text};
   const payload = {text, followUp:conversation.followUp, conversationId:conversation.id, requestId:voiceId()};
   const candidates = [...new Set(alternatives.filter(value => typeof value === 'string').map(value => value.trim()))]
@@ -160,10 +176,18 @@ async function sendVoiceTurn(text, alternatives=[], fromCapture=false) {
     const result = await api('voice/command', payload);
     turn.reply = result.reply || '家庭服务器未返回回复。请先查看设备状态。';
     turn.correctedText = result.correctedText;
+    turn.notes = Array.isArray(result.notes) ? result.notes.filter(s=>typeof s==='string') : [];
+    turn.examples = Array.isArray(result.examples) ? result.examples.filter(s=>typeof s==='string' && s.length<=240) : [];
     turn.choices = Array.isArray(result.choices) ? result.choices.filter(choice => typeof choice === 'string') : [];
     turn.reviewAvailable = result.reviewAvailable === true;
     conversation.followUp = result.followUp === true;
-    if (conversation === voiceConversation && voicePage) speakVoiceReply(turn.reply);
+    if (conversation === voiceConversation && voicePage && voicePage === originPage) {
+      speakVoiceReply(result.speech || turn.reply);
+      if (result.navigate) {
+        await openVoiceDestination(result.navigate, conversation, originPage);
+        return;
+      }
+    }
     if (!conversation.followUp && conversation === voiceConversation) void refreshVisible();
   } catch (error) {
     turn.reply = error.message || '未收到执行结果。请先查看设备状态。';
@@ -172,6 +196,41 @@ async function sendVoiceTurn(text, alternatives=[], fromCapture=false) {
     conversation.pending = false;
     if (conversation === voiceConversation) renderVoiceConversation();
   }
+}
+
+// Only navigate to local, known views. A late response must never reopen a dismissed conversation.
+async function openVoiceDestination({kind,device:id}, conversation, originPage) {
+  if (!Number.isSafeInteger(id) || !['camera','album','map','history','plan','detail'].includes(kind)) return;
+  await refresh();
+  if (!voicePage || voicePage !== originPage || conversation !== voiceConversation) return;
+  const current = device(id);
+  if (!current || current.hidden) throw Error('设备已不可见，请重新选择。');
+  closeVoiceConversation(false);
+  tab = '设备';
+  detail = id;
+  resetPetkitDetail();
+  draw();
+  window.scrollTo(0,0);
+  if (kind === 'album' && current.petkit?.kind === 'feeder') {
+    petPage = 'album';
+    draw();
+    return refreshPetAlbum(current);
+  }
+  if (kind === 'camera') {
+    const button = app.querySelector('[data-pet="camera"]');
+    if (!button || button.disabled) return toast('相机暂不可用，请检查设备状态');
+    await petHandleClick(button);
+    if (detail === id) app.querySelector('.pet-camera')?.scrollIntoView({block:'center'});
+    return;
+  }
+  const selector = {plan:'[data-pet-panel="plan"]',history:'[data-roborock-panel="'+id+'-history"]',map:'[data-robot-map]'}[kind];
+  if (!selector) return;
+  const panel = app.querySelector(selector);
+  if (!panel) return toast('此设备暂未提供该页面');
+  if (panel.tagName === 'DETAILS') panel.open = true;
+  const edit = panel.querySelector('[data-pet-panel="plan-edit"]');
+  if (edit) edit.open = true;
+  (edit || panel).scrollIntoView({block:'start'});
 }
 
 function speakVoiceReply(reply) {

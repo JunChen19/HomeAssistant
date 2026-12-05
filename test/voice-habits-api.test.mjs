@@ -14,6 +14,8 @@ const devices=[{id:'fan',name:'演示风扇',model:'demo.fan.fixture',config_ent
   identifiers:[['xiaomi_home','demo-fan']]}];
 const entities=[{id:'fan',device_id:'fan',platform:'xiaomi_home',config_entry_id:'x',entity_id}];
 
+devices.push({id:'heat',name:'演示油汀取暖器',model:'demo.heater',config_entries:['x'],identifiers:[['xiaomi_home','demo-heat']]});
+entities.push({id:'heat',device_id:'heat',platform:'xiaomi_home',config_entry_id:'x',entity_id:'climate.demo'});
 function installTestTransports(devices,entities) {
   const fetchRequest=globalThis.fetch;
   globalThis.fetch=(url,init)=>{
@@ -43,9 +45,25 @@ test('voice habits confirm within a conversation, use live values and reset thro
   const password='voice-fixture-pass';
   const services=[];
   const fan={entity_id,state:'on',attributes:{supported_features:1,percentage:25,friendly_name:'演示风扇'}};
+  const heater={entity_id:'climate.demo',state:'off',attributes:{supported_features:401,temperature:21,min_temp:16,max_temp:28,
+    target_temp_step:1,current_temperature:20,hvac_modes:['heat','off'],preset_modes:['正常','强暖']}};
+  const heating=[];
   const fixture=createServer(async(req,res)=>{
     const send=(data,status=200)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(data));};
-    if(req.url==='/api/states')return send([fan]);
+    if(req.url==='/api/states')return send([fan,heater]);
+    if(req.url==='/api/states/climate.demo')return send(heater);
+    if(req.url.startsWith('/api/services/climate/')){
+      const chunks=[];
+      for await(const chunk of req)chunks.push(chunk);
+      const command=JSON.parse(Buffer.concat(chunks));
+      assert.equal(command.entity_id,heater.entity_id);
+      heating.push(req.url);
+      if(req.url.endsWith('/turn_on'))heater.state='heat';
+      else if(req.url.endsWith('/turn_off'))heater.state='off';
+      else if(req.url.endsWith('/set_temperature'))heater.attributes.temperature=command.temperature;
+      else return send({},404);
+      return send([]);
+    }
     if(req.url==='/api/states/'+entity_id)return send(fan);
     if(req.url!=='/api/services/fan/set_percentage')return send({},404);
     const chunks=[];
@@ -83,7 +101,7 @@ test('voice habits confirm within a conversation, use live values and reset thro
   token=(await api('login',{name:'owner',password})).token;
   await api('bridge',{url:origin,token:'fixture-ha'});
   const synced=await api('sync',{});
-  assert.equal(synced.devices.length,1);
+  assert.equal(synced.devices.length,2);
   await api('voice/settings',{devices:synced.devices.map(device=>device.id)});
   const say=(text,requestId,conversationId,options={})=>api('voice/command',{text,requestId,conversationId,...options});
 
@@ -118,4 +136,24 @@ test('voice habits confirm within a conversation, use live values and reset thro
   assert.equal(afterReset.followUp,true);
   assert.match(afterReset.reply,/82%/);
   assert.deepEqual(services,[{entity_id,percentage:35},{entity_id,percentage:72}]);
+
+  const help=await say('我可以如何操作取暖器？','how','heat');
+  assert.ok(help.examples.some(s=>s.includes('目标温度')));
+  assert.match(help.reply,/16.*28/);
+  assert.match((await say('家里有哪些离线设备','overview','heat')).reply,/在线/);
+  const ask=await say('打开取暖器并设为24度','heat-ask','heat');
+  assert.equal(ask.followUp,true);
+  await say('取消','cancel','heat');
+  await say('确认执行','stale','heat');
+  assert.deepEqual(heating,[]);
+  await say('打开取暖器并设为24度','heat-again','heat');
+  await say('确认执行','heat-yes','heat');
+  assert.deepEqual(heating,['/api/services/climate/turn_on','/api/services/climate/set_temperature']);
+  assert.match((await say('取暖器目标温度是多少','read','heat')).reply,/24/);
+  await say('关闭取暖器','stop','heat');
+  assert.equal(heater.state,'off');
+  await say('把取暖器调到27度','before-revoke','heat');
+  await api('voice/settings',{devices:[synced.devices.find(d=>d.name==='演示风扇').id]});
+  await say('确认执行','revoked','heat');
+  assert.equal(heater.attributes.temperature,24);
 });

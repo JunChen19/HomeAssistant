@@ -85,6 +85,28 @@ export function xiaomiProfile(name, model, entries, states, temperatureUnit) {
     const label = sensorClasses[state?.attributes?.device_class];
     if (label && isAvailable(state)) put(label, state.state, state.attributes.unit_of_measurement);
   }
+  const voiceReadings=[];
+  const climate=active?.entity_id?.startsWith('climate.');
+  if(climate&&typeof attributes.hvac_action==='string'){
+    const localized={heating:'正在制热',cooling:'正在制冷',drying:'正在除湿',fan:'正在送风',idle:'空闲',off:'已关闭'};
+    if(localized[attributes.hvac_action])voiceReadings.push({label:'工作状态',value:localized[attributes.hvac_action]});
+  }
+  const voiceSensors=[
+    ['延时剩余',/延时剩余|剩余延时|定时剩余|remaining.?delay|delay.?remaining|timer.?remaining/i],
+    ['故障',/故障|fault|error.?code/i],
+    ['工作状态',/工作状态|运行状态|working.?state|working.?status|work.?status/i],
+  ];
+  for(const entry of visible){
+    if(!/^(?:sensor|binary_sensor)\./.test(entry.entity_id))continue;
+    const item=states.get(entry.entity_id);
+    const identity=[entry.name,entry.original_name,item?.attributes?.friendly_name,entry.entity_id].join(' ');
+    const [label]=voiceSensors.find(([,pattern])=>pattern.test(identity))??[];
+    if(!label||voiceReadings.some(reading=>reading.label===label))continue;
+    let value=isAvailable(item)?String(item.state).slice(0,100):null;
+    if(label==='故障'&&entry.entity_id.startsWith('binary_sensor.'))
+      value={on:'有故障',off:'无故障'}[value]??value;
+    voiceReadings.push({label,value,unit:String(item?.attributes?.unit_of_measurement??'').slice(0,16)});
+  }
   const events = visible.filter(entry => entry.entity_id.startsWith('event.')).flatMap(entry => {
     const value = states.get(entry.entity_id);
     const time = Date.parse(value?.state);
@@ -94,7 +116,7 @@ export function xiaomiProfile(name, model, entries, states, temperatureUnit) {
       time,
     }] : [];
   }).sort((a, b) => b.time - a.time).slice(0, 6);
-  return {kind, activity: active?.state || '', metrics: [...metrics.values()].slice(0, 6), events};
+  return {kind, activity: active?.state || '', metrics: [...metrics.values()].slice(0, 6), events, ...(voiceReadings.length&&{voiceReadings})};
 }
 
 export function xiaomiImage(kind) {

@@ -1,0 +1,118 @@
+import {amount,voiceAliasMatches} from './voice.mjs';
+import {miHelp} from './voice-mi.mjs';
+import {petHelp} from './voice-pets.mjs';
+import {rockHelp} from './voice-rock.mjs';
+
+const clean=s=>s.normalize('NFKC').replace(/[\s，,。！？!?、]/gu,'').replace(/^(?:请问|请|麻烦|帮我|请帮我)+/u,'');
+const label=d=>[d.area,d.name].filter(Boolean).join(' · ');
+const identity=d=>JSON.stringify([d.id,d.sourceKey,d.name,d.area]);
+const feeder=d=>d.petkit?.kind==='feeder';
+const pages=[
+  ['camera','实时画面',/实时画面|实时视频|实时影像|直播|相机画面|摄像头画面|^看看猫$|查看相机/,d=>feeder(d)&&!!d.petkit.camera],
+  ['album','影像相册',/相册|每日回顾|事件视频|出粮归档|视频回放|录像|视频片段/,feeder],
+  ['map','清扫地图',/地图/,d=>d.roborock?.kind==='vacuum'&&!!d.roborock.map],
+  ['history','洗护记录',/洗护记录|洗衣记录|洗护历史|洗衣历史/,d=>d.roborock?.kind==='washer'],
+  ['plan','喂食计划编辑页',/(?:编辑|修改|新增|添加|删除|调整|打开|查看编辑|设置|更改|新建).*(?:喂食计划|餐次|定时喂食|喂食时间)/,d=>feeder(d)&&!!d.petkit.plan],
+  ['detail','设备详情',/设备详情|设备页面|详情页/,()=>true],
+];
+function pageReady(kind,d){
+  if(kind==='camera'&&(d.status!=='online'||!d.petkit.camera.available||d.petkit.switches?.camera?.on===false))
+    return '相机已关闭、离线或暂不可用。请先检查设备。';
+  if(kind==='map'&&d.status!=='online')return '扫地机离线或状态未知，暂时无法读取地图。';
+}
+function pick(devices,field,extra={}){
+  const options=devices.map((d,i)=>({key:identity(d),text:(i+1)+' · '+label(d)}));
+  return {reply:'请选择设备。',choices:options.map(o=>o.text),followUp:true,state:{[field]:{options,...extra}}};
+}
+function picked(text,devices,pending){
+  const index=/^第?([一二两三四五六七八九十0-9]+)(?:台|个|号)?$/.exec(clean(text));
+  const option=(index&&pending.options[amount(index[1])-1])||pending.options.find(o=>o.text===text||clean(o.text)===clean(text));
+  if(option)return devices.filter(d=>identity(d)===option.key);
+  const eligible=devices.filter(d=>pending.options.some(o=>o.key===identity(d)));
+  return eligible.filter(d=>d.aliases?.includes(clean(text).toLowerCase()));
+}
+const unique=matches=>[...new Set(matches.map(m=>m.device))];
+export function voiceSummary(d){
+  if(feeder(d)&&d.petkit.hoppers?.some(h=>h.feed?.available))
+    return '加餐免确认，请核对粮仓和份量。说“'+d.name+'操作手册”查看详情';
+  const samples=examplesFor(d).slice(0,2);
+  return samples.length?'试着说“'+samples.join('”或“')+'”':'查询在线状态，更多用法见操作手册';
+}
+function examplesFor(d){
+  return d.xiaomi?miHelp(d):d.roborock?rockHelp(d):d.petkit||d.neakasa?petHelp(d):[];
+}
+const intro='我是栖家语音助手，可以查询和操作你授权的家庭设备。';
+function deviceGuide(d){
+  const examples=examplesFor(d);
+  const views=pages.filter(([, , ,supports])=>supports(d)).map(([,title])=>'打开'+d.name+title);
+  const lines=[...new Set([...examples,d.name+'在线吗',...views])];
+  const temperature=d.controls?.flatMap(group=>group.operations).find(op=>op.key==='temperature'&&op.kind==='number');
+  const notes=[temperature&&'目标温度可设为 '+temperature.min+'–'+temperature.max+(temperature.unit||'℃')+'，每次可调 '+temperature.step+' 度。',
+    feeder(d)&&d.petkit.hoppers?.some(h=>h.feed?.available)&&'加餐发送后直接出粮，请先核对粮仓和份量。'].filter(Boolean);
+  return {examples:lines,notes,reply:label(d)+' · 操作手册'+(d.status==='online'?'':'（当前离线或状态未知）')+
+    '\n'+notes.map(n=>n+'\n').join('')+'可以这样说\n'+lines.map(x=>'· '+x).join('\n')+
+    '\n\n需要确认时，请核对设备和操作，再说“确认”或“取消”。',
+    speech:label(d)+'，可以试试说，'+lines.slice(0,3).join('，或者说，')+'。更多说法请看操作手册。'};
+}
+export function guideVoice({text,devices,previous}){
+  const s=clean(text);
+  if(previous?.guidePick){
+    const selected=picked(text,devices,previous.guidePick);
+    if(selected.length===1)return deviceGuide(selected[0]);
+  }
+  const general=/^(?:你是谁(?:啊|呀|呢)?|你叫什么(?:名字)?|介绍一下你自己|你是干什么的|你能做些什么|我能做什么|你可以做什么事|你(?:都)?(?:能|可以|会)(?:帮我)?(?:做|干|操作|控制)?(?:点|些)?(?:什么|啥|哪些设备)(?:呢|啊)?|(?:我)?(?:可以|能)让你(?:做|干)什么|我可以让你做什么|你有(?:哪些|什么)功能|(?:语音助手)?(?:操作手册|使用说明|使用帮助|帮助|怎么用)|有哪些指令|怎么使用你|你能帮我干嘛|你能做什么事情|你会什么|你能干嘛|你都有什么功能|你可以帮我什么)$/u.test(s);
+  const specific=/(?:怎么|如何)(?:使用|操作|控制|用|调节|开关)|(?:能|可以|支持|有)(?:做|干|执行|用|进行)?(?:什么|哪些)(?:功能|操作|指令)|(?:可以|能)(?:做|干)什么(?:呢|啊)?$|(?:操作手册|使用说明|使用帮助|怎么用|有哪些指令)$/u.test(s);
+  if(!general&&!specific)return null;
+  if(!devices.length)return {reply:intro+'请在“设置 → 语音助手 → 设置”选择设备并保存，再问“我可以如何操作取暖器”。'};
+  if(!general){
+    const found=unique(voiceAliasMatches(s,devices));
+    if(found.length===1)return deviceGuide(found[0]);
+    if(found.length>1)return pick(found,'guidePick');
+  }
+  const reply=(general?intro:'没有匹配到已授权设备。')+'\n\n问状态，可以说“家里有哪些离线设备”或“低电量告警”。\n查用法，可以问“我可以如何操作'+devices[0].name+'？”\n需要看画面、地图或记录时，我会先问你是否跳转。\n\n选择设备或说出序号查看用法。查看手册不会执行操作。';
+  return {...pick(devices,'guidePick'),reply,speech:reply};
+}
+
+// Leave map selection and spoken history queries to the device handler.
+function kindOfSetting(s,kind){
+  if(kind==='map')return /(?:切换|选择|设置|设为|设成|调到|调成|改为|改成|当前地图|使用地图|换成)/.test(s);
+  if(kind==='history'&&/上次|最近一次/.test(s))return true;
+  return false;
+}
+export function pageVoice({text,devices,previous}){
+  const s=clean(text);
+  if(previous?.view&&/^(?:确认跳转|跳转|打开|确认|确定|好的?|是的|可以|嗯)$/.test(s)){
+    const {key,kind}=previous.view;
+    const page=pages.find(([k])=>k===kind);
+    const d=devices.find(d=>identity(d)===key);
+    if(!d||!page?.[3](d))return {reply:'设备授权或页面已变化，请重新说明。'};
+    const error=pageReady(kind,d);
+    return error?{reply:error}:{reply:'请查看'+label(d)+'的'+page[1]+'。若未自动跳转，请从设备详情打开。',navigate:{kind,device:d.id}};
+  }
+  if(s==='确认跳转')return {reply:'没有待确认的页面，请重新说明。'};
+  const aliases=voiceAliasMatches(s,devices);
+  const intent=aliases.length?s.toLowerCase().replace(aliases[0].alias,''):s;
+  let page=pages.find(([, ,pattern])=>pattern.test(intent));
+  let found;
+  if(previous?.viewPick){
+    const selected=picked(text,devices,previous.viewPick);
+    if(selected.length){page=pages.find(([k])=>k===previous.viewPick.kind);found=selected;}
+  }
+  if(!page)return null;
+  if(kindOfSetting(intent,page[0]))return null;
+  if(/不要|不用|别|取消|不看|不打开|不跳|如果|假如|稍后|等会|明天|之后/.test(s))return {reply:'没有打开页面。'};
+  const [kind,title,,supports]=page;
+  // Do not substitute the only authorized camera for a different named room/device.
+  if(!found&&kind!=='plan'){
+    const extra=intent.replace(page[2],'').replace(/(?:打开|跳转到|跳转|进入|带我去|给我|查看|看看|看下|看一下|看|播放|一下|我想|我要|能不能|可以|请|帮我|的|页面|一张|今天|昨天|最近|吧|吗|清扫|扫地|机器人|小佩|石头|喂食器|相机|摄像头|影像|设备|实时|视频|回放)/gu,'');
+    if(extra)return {reply:'请说出已授权的完整设备名和要查看的页面。'};
+  }
+  const named=unique(aliases);
+  found??=(named.length?named:devices).filter(supports);
+  if(!found.length)return {reply:'已授权的对应设备没有提供'+title+'。请检查设备页面和语音授权。'};
+  if(found.length>1)return pick(found,'viewPick',{kind});
+  const d=found[0],error=pageReady(kind,d);
+  if(error)return {reply:error};
+  const note=kind==='camera'?'打开后获取一帧画面，可手动刷新。':kind==='plan'?'请在页面核对并保存，当前没有修改计划。':'';
+  return {reply:note+'是否跳转到'+label(d)+'的'+title+'？',choices:['确认跳转','取消'],followUp:true,state:{view:{kind,key:identity(d)}}};
+}

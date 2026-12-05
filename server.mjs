@@ -17,6 +17,10 @@ import {cameraLiveFrame,dayMs,dayOffset,feedingPlan,localDay,mealRequest,mealTim
 import {createPetkitAlbum,petkitThumbnail,servePetkitAsset} from './petkit-album.mjs';
 import {chooseVoiceAction,validateDeepSeekKey} from './voice-deepseek.mjs';
 import {guardedAction,localBatch,petCare} from './voice-actions.mjs';
+import {guideVoice,pageVoice,voiceSummary} from './voice-guide.mjs';
+import {miVoice} from './voice-mi.mjs';
+import {petVoice,nextMealReply} from './voice-pets.mjs';
+import {rockVoice} from './voice-rock.mjs';
 import {handleFeed} from './voice-feed.mjs';
 import {planDialog} from './voice-dialog.mjs';
 import {localVoice,readVoiceTarget,voiceAliasMatches,voiceDevice,voiceTargets,voiceValue} from './voice.mjs';
@@ -280,11 +284,21 @@ function displayDeviceName({name,customName,...row}){
   return {...row,name:customName??name,originalName:name,...(customName?{customName}:{})};
 }
 function voiceInventory(uid){
+  const batteries=new Map(batteryAlerts.rules(uid,false).map(rule=>[rule.device,rule]));
   return query(`SELECT d.id,d.name,n.name AS customName,d.brand,s.source,s.source_key,s.snapshot
     FROM discovered s JOIN devices d ON d.id=s.device LEFT JOIN device_names n ON n.device=d.id
     WHERE s.uid=? AND s.listed=1 AND NOT EXISTS (SELECT 1 FROM hidden_devices h WHERE h.device=d.id)
     ORDER BY d.brand,coalesce(n.name,d.name),d.id`,uid)
-    .map(row=>({...voiceDevice(displayDeviceName(row)),sourceKey:row.source_key}));
+    .map(row=>{
+      const device={...voiceDevice(displayDeviceName(row)),sourceKey:row.source_key};
+      device.batteryRule=batteries.get(device.id);
+      if(device.petkit?.kind==='feeder'&&device.petkit.plan){
+        const timeline=scheduledMeals(device.id,device.petkit.plan);
+        device.reads.find(r=>r[0]==='next')[2]=nextMealReply({...device.petkit,timeline});
+      }
+      if(device.roborock?.kind==='washer')device.roborock.history={available:Boolean(device.washer)};
+      return device;
+    });
 }
 function voicePreferences(uid){
   const row=one('SELECT devices,secret FROM voice_settings WHERE uid=?',uid);
@@ -301,8 +315,7 @@ function voiceVocabulary(uid){
 }
 function voiceSettings(uid){
   const {devices,secret}=voicePreferences(uid);
-  const candidates=voiceInventory(uid).map(({id,name,area,brand,voiceControls,petkit,controls=[]})=>({id,name,area,brand,
-    summary:petkit?.kind==='feeder'?'查询与免确认加餐（默认两仓各 1 份）':petkit?.kind==='fountain'&&(petkit.power||petkit.pause||petkit.resume)?'查询与供水控制（需确认）':voiceControls.length||controls.some(g=>g.operations?.some(op=>['立即清洁','平整猫砂','启动洗护','继续洗护','暂停洗护','集尘','清洗拖布','烘干拖布'].includes(op.label)))?'控制与状态查询':'状态查询'}));
+  const candidates=voiceInventory(uid).map(d=>({id:d.id,name:d.name,area:d.area,brand:d.brand,summary:voiceSummary(d)}));
   const available=new Set(candidates.map(candidate=>candidate.id));
   const habits=one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='voice_habits'")?
     one('SELECT count(*) AS n FROM voice_habits WHERE uid=?',uid).n:0;
@@ -356,7 +369,7 @@ async function voiceCommand(res,uid,sessionHash,{text,followUp,conversationId=''
     const devices=refreshDevices();
     const targets=voiceTargets(devices);
     const scope=voiceScope(targets);
-    if(!targets.length)return {text,reply:'请先在栖家设置中选择语音设备。',followUp:false};
+
     const nowTime=now();
     for(const [key,value] of voiceFollowUps){if(value.until<=nowTime)voiceFollowUps.delete(key);}
     const last=(conversationId||followUp)?voiceFollowUps.get(turnKey):null;
@@ -371,24 +384,62 @@ async function voiceCommand(res,uid,sessionHash,{text,followUp,conversationId=''
       if(voiceFollowUps.size>=512)voiceFollowUps.delete(voiceFollowUps.keys().next().value);
       voiceFollowUps.set(turnKey,{uid,state,history,scope,until:now()+ttl});
     };
-    if(alternatives.some(value=>restrictedVoiceRequest(value)||/取消|算了|否认|不(?:好|行|要|是|同意|确认|执行|用)|别(?:给|喂|开|关|动|清)/.test(value)))
+    const respond=plan=>{
+      const {state,...result}=plan;
+      if(state)remember(state,undefined,followUp?60000:120000);
+      return {text,followUp:false,...result};
+    };
+    const guide=guideVoice({text,devices,previous:prior?.state});
+    if(guide)return respond(guide);
+    if(!targets.length)return {text,reply:'请先在栖家设置中选择语音设备。',followUp:false};
+    // Exempt only the literal washer option or readout, never a surrounding
+    // negation, condition or scheduled command. Keep it out of model fallback.
+    const washerLabel=/(?:定时烘干|预约启动倒计时)/u;
+    const restricted=value=>restrictedVoiceRequest(value.replace(washerLabel,''));
+    const washerTerm=washerLabel.test(text);
+    if(alternatives.some(value=>restricted(value)||/取消|算了|否认|不(?:好|行|要|是|同意|确认|执行|用|跳|打开|看|去|进入)|别(?:给|喂|开|关|动|清|跳|看|去|进入)/.test(value)))
       return {text,reply:'候选说法中有否定或取消的意思，没有执行。请重新说明。',followUp:false};
     if(/^(?:算了|取消|不用了|算啦|先不|不确认|取消操作)[。！! ]*$/u.test(text))
       return {text,reply:'已取消待处理的请求。',followUp:false};
-    if((restrictedVoiceRequest(text)&&!/^别扫了[。！! ]*$/.test(text))||/别给|别喂|别出粮|不要|暂不|先不|稍后|晚点|分钟后|小时后|今晚再|等会|假设|要是/.test(text))
+    const page=pageVoice({text,devices,previous:prior?.state});
+    if(page)return respond(page);
+    if(/^\d+ · /.test(text)&&!prior?.state?.pick&&!prior?.state?.petPick&&!prior?.state?.rockPick)return {text,reply:'请重新选择设备。',followUp:false};
+    if((restricted(text)&&!/^别扫了[。！! ]*$/.test(text))||/别给|别喂|别出粮|不要|暂不|先不|稍后|晚点|分钟后|小时后|今晚再|等会|假设|要是/.test(text))
       return {text,reply:'没有执行操作。请直接说出现在要查询或控制的设备。',followUp:false};
     if(controller.signal.aborted)return;
     try{currentCatalog(uid);}catch{
       return {text,reply:'家庭设备状态暂时无法确认，请检查连接后再试。',followUp:false};
     }
+    if(/^(?:请|帮我)?(?:查一下|看看|查询)?(?:家里|全屋)?(?:有哪些设备电量低|哪些设备电量低|哪些设备需要充电|低电量告警|电池告警)[？?。！!]*$/.test(text)){
+      const rows=devices.filter(d=>d.batteryAlert||d.batteryRule);
+      const alerts=rows.filter(d=>d.batteryRule?.active).map(d=>d.name+
+        (!d.batteryRule.available?'（状态待确认）':d.batteryRule.battery.charging?'（充电中）':''));
+      const unknown=rows.filter(d=>d.status!=='online'||!d.batteryRule?.available);
+      return respond({reply:!rows.length?'已授权设备没有可用的电池信息。':
+        (alerts.length?'低电量告警有'+alerts.join('、')+'。':'当前没有已触发的低电量告警。')+
+        (unknown.length?'另有设备电量未知，请检查设备页面。':'')});
+    }
     const ctx={uid,text,alternatives,requestId,devices,targets,previous:prior?.state,db,run,one,refreshDevices,
       signal:controller.signal,feedAction:(device,p)=>petkitAction(uid,{...p,device},controller.signal)};
     ctx.petAction=ctx.feedAction;
+    ctx.rockRules=ids=>{
+      const allowed=new Set(refreshDevices().filter(d=>ids.includes(d.id)).map(d=>d.id));
+      return query('SELECT device,label,active,available FROM rules WHERE uid=?',uid).filter(r=>allowed.has(r.device));
+    };
+    ctx.pageDevice=id=>home(uid).devices.find(d=>d.id===id);
+    ctx.recordCare=(id,kind)=>{
+      if(controller.signal.aborted||!refreshDevices().some(d=>d.id===id))fail(409,'设备授权已变化。');
+      return petkitCare(uid,{device:id,kind});
+    };
     ctx.control=(payload,check)=>controlDevice(uid,payload,()=>{
       if(controller.signal.aborted)fail(499,'语音请求已取消。');
       check();
     });
     const freshTargets=()=>voiceTargets(authorizedVoiceDevices(uid));
+    if(washerTerm&&restrictedVoiceRequest(text))
+      return respond(await rockVoice(ctx)??{reply:'未匹配到洗衣机的烘干模式或倒计时。'});
+    const mi=await miVoice(ctx);
+    if(mi?.reply)return respond(mi);
     const batch=localBatch(text,targets);
     if(batch?.reply)return {text,reply:batch.reply,followUp:false};
     if(batch?.steps){
@@ -400,12 +451,8 @@ async function voiceCommand(res,uid,sessionHash,{text,followUp,conversationId=''
       }
       return {text,reply:replies.join('\n'),followUp:false};
     }
-    const plan=await guardedAction(ctx)??await petCare(ctx)??await handleFeed(ctx)??await planDialog(ctx);
-    if(plan?.reply){
-      const {reply,followUp=false,choices,correctedText,state}=plan;
-      if(state)remember(state,undefined,followUp?60000:120000);
-      return {text,reply,followUp,choices,correctedText};
-    }
+    const plan=await petVoice(ctx)??await rockVoice(ctx)??await guardedAction(ctx)??await petCare(ctx)??await handleFeed(ctx)??await planDialog(ctx);
+    if(plan?.reply)return respond(plan);
     const accepting=/^(?:确认(?:执行)?|确定|可以|是的|好|好的|嗯|行|对)[。！! ]*$/.test(text);
     const proposal=accepting?prior?.state?.proposal:null;
     const accepted=proposal?{...proposal,targetId:targets.find(t=>targetIdentity(t)===proposal.identity)?.id}:null;
@@ -519,6 +566,16 @@ async function executeVoiceStep(uid,decision,targets,scope,freshTargets,signal){
     }
     return {target,id,value,reply,confirmed};
 }
+function scheduledMeals(id,plan){
+  const list=mealTimeline(plan);
+  const skips=new Map(query('SELECT at,meal,state FROM petkit_skips WHERE device=? AND at BETWEEN ? AND ?',id,now()-7*dayMs,now()+35*dayMs)
+    .map(row=>[row.at,row]));
+  for(const meal of [list.past,...list.upcoming].filter(Boolean)){
+    const skip=skips.get(meal.at);
+    if(skip?.meal===mealIdentity(meal))meal.skip=skip.state;
+  }
+  return list;
+}
 function home(uid){
   const state=one('SELECT * FROM discovery_state WHERE uid=?',uid);
   const bridge=one('SELECT url,last_ok,error FROM bridge WHERE uid=?',uid)||null;
@@ -536,14 +593,7 @@ function home(uid){
       current.petkit.trend=query('SELECT day,count FROM petkit_daily WHERE device=? AND day>=? ORDER BY day',d.id,localDay(now()-6*dayMs));
     }
     if(current.petkit?.kind==='feeder'){
-      const list=mealTimeline(current.petkit.plan);
-      const skips=new Map(query('SELECT at,meal,state FROM petkit_skips WHERE device=? AND at BETWEEN ? AND ?',d.id,now()-7*dayMs,now()+35*dayMs)
-        .map(row=>[row.at,row]));
-      for(const meal of [list.past,...list.upcoming].filter(Boolean)){
-        const skip=skips.get(meal.at);
-        if(skip?.meal===mealIdentity(meal))meal.skip=skip.state;
-      }
-      current.petkit.timeline=list;
+      current.petkit.timeline=scheduledMeals(d.id,current.petkit.plan);
     }
     if(current.petkit&&stale)current.petkit.stale=true;
     return {...current,...d,hidden:Boolean(d.hidden),status:stale?'unknown':current.status,readings:current.readings?.map(r=>stale?{...r,available:false}:r),
@@ -647,7 +697,11 @@ function startPetkitSkips(){
 setInterval(startPetkitSkips,10000).unref();
 
 async function petkitAction(uid,p,voiceSignal){
-  if(p.action==='skip-meal'||p.action==='undo-skip')return changePetkitSkip(uid,p);
+  if(p.action==='skip-meal'||p.action==='undo-skip'){
+    if(voiceSignal&&(voiceSignal.aborted||!authorizedVoiceDevices(uid).some(d=>d.id===p.device)))
+      fail(409,'设备授权已变化或请求已取消。');
+    return changePetkitSkip(uid,p);
+  }
   const {profile,status,sourceKey}=petkitDevice(uid,p.device);
   if(status!=='online')fail(409,'设备离线或状态未知。');
   const {b,catalog}=currentCatalog(uid),token=bridgeToken(b),lock=b.url+'|'+sourceKey;
