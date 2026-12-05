@@ -1,8 +1,6 @@
-import {amount,localVoice,voiceAliasMatches,withoutVoiceAlias} from './voice.mjs';
+import {isHeatDevice,amount,localVoice,voiceAliasMatches,withoutVoiceAlias} from './voice.mjs';
 
 const norm = text => String(text??'').normalize('NFKC').toLowerCase().replace(/[\s，,。！？!?、]/gu,'');
-const tempHeat = /取暖|电暖|暖风|heater|kettle|热水器/i;
-const aircon = /空调|aircondition|\.airc\./i;
 const blocked = /门锁|门禁|阀门|报警|防盗|断路器|总闸|燃气|复位|重置|恢复出厂|消毒|lock|valve|alarm|breaker|reset/i;
 const auxiliary = /提示音|蜂鸣|屏幕|显示|指示灯|灯光|控制锁|童锁|child.?lock|button.?lock|延时|定时|睡眠|timer|delay|led|display|buzzer|beep/i;
 const childLock = /童锁|物理控制锁|child.?lock|button.?lock/i;
@@ -20,10 +18,6 @@ const groupFields = (device,group) => {
   const short=prefix?full.slice(prefix.length).replace(/^[-_·:：的]+/u,''):full;
   const aliases=fieldAliases.find(([pattern])=>pattern.test(short))?.[1]??[];
   return [...new Set([short,full,...aliases])].filter(Boolean).sort((a,b)=>b.length-a.length);
-};
-const heatDevice = device => {
-  const hardware = [device.originalName,device.name,device.model].join(' ');
-  return tempHeat.test(hardware)&&!aircon.test(hardware);
 };
 
 const modes = {
@@ -76,6 +70,31 @@ const options=op=>op.choices??op.options??[];
 const digits='[\\d.〇零一二两三四五六七八九十百]+';
 const numeric = new RegExp(`^(?:调(?:节)?到|设置?(?:为|到|成)?|开到|拉到|升到|降到|打开到)(?:百分之)?(${digits})(%|(?:摄氏)?度|.*)?$`);
 const increment = new RegExp(`^(?:调高|升温|升高|调低|降温|降低|升|降|暖|凉)(一点儿?|一些|点|${digits}(?:摄氏)?度)$`);
+// Parse only a complete temperature expression. Keep questions, schedules and
+// compound requests out of the numeric parser, including on a follow-up turn.
+const tempNumber='[0-9〇零一二两三四五六七八九十]+(?:[.点][0-9〇零一二两三四五六七八九]+)?';
+const setTemp='(?:(?:调(?:整|节)?|设(?:置|定)?|改)(?:到|至|为|成)?|(?:升|降|提高|降低|调高|调低)(?:到|至))';
+const tempField='(?:(?:目标|设定)?温度|温控|温)';
+const tempUnit='(?:摄氏度|度|°c|°)?';
+const absoluteTemp=new RegExp('^(?:'+tempField+')?'+setTemp+'(?:一下)?(?:'+tempField+')?(?:到|至|为|成)?('+tempNumber+')'+tempUnit+'$');
+const bareTemp=new RegExp('^('+tempNumber+')'+tempUnit+'$');
+const askTemp=new RegExp('^(?:'+setTemp+'(?:一下)?'+tempField+'|'+tempField+setTemp+'(?:一下)?|调温|调一下温度)$');
+const relativeTemp=new RegExp('^(?:'+tempField+')?(调高|调低|升高|降低|提高|升温|降温|加|增加|减|减少|升|降)(?:了)?('+tempNumber+')(?:摄氏度|度|°c|°)$');
+function temperatureNumber(text){
+  const [whole,fraction]=text.split(/[.点]/);
+  const decimalDigits=value=>[...value].map(amount).join('');
+  const integer=whole.includes('十')?amount(whole):Number(decimalDigits(whole));
+  return integer+(fraction?Number('0.'+decimalDigits(fraction)):0);
+}
+function temperatureRequest(phrase,op){
+  const relative=relativeTemp.exec(phrase);
+  if(relative){
+    const delta=temperatureNumber(relative[2])*(/低|降|减/.test(relative[1])?-1:1);
+    return {value:Number.isFinite(op.value)?op.value+delta:NaN,base:op.value,specific:true};
+  }
+  const absolute=absoluteTemp.exec(phrase);
+  return absolute?{value:temperatureNumber(absolute[1]),specific:true}:null;
+}
 const powerQuery=/^(?:电源|(?:开机|关机|电源|开关)状态|(?:现在)?(?:开|关|开机|关机|开启|关闭)(?:着|了)?吗|(?:现在)?(?:开着|关着)没有)$/;
 const settingQuery=/^(?:现在|当前)?(.*?)(?:设为多少|设置成什么|是多少|是什么|是多少度|多少度|怎么样|多少|是什么档|吗|呢)?$/;
 
@@ -94,7 +113,7 @@ function available(device,{group,op}) {
   return device.status==='online'&&group.available!==false&&op.enabled!==false;
 }
 
-function requestFor(item, phrase, allowPower) {
+function requestFor(item, phrase, allowPower, heater) {
   const {group,op,domain,groupFields}=item;
   const {key,kind}=op;
   if(group.remote)return remote[op.label]?.test(phrase)?{specific:true}:null;
@@ -115,6 +134,10 @@ function requestFor(item, phrase, allowPower) {
   const query=settingQuery.exec(phrase)?.[1];
   if(fields.includes(query))return {read:true,specific:true};
   if(kind==='number'){
+    if(heater&&key==='temperature'){
+      const temperature=temperatureRequest(phrase,op);
+      if(temperature)return temperature;
+    }
     if(!specific&&!['temperature','position'].includes(key))return null;
     const match=numeric.exec(content);
     const units=key==='temperature'?['度','摄氏度']:[op.unit,...(op.unit==='h'?['小时','时']:[])];
@@ -157,8 +180,9 @@ function candidates(device,phrase) {
     tv:['media_player'],speaker:['media_player'],plug:['switch']}[device.xiaomi?.kind]??[];
   const switches=capability.filter(item=>item.domain==='switch');
   const mainSwitch=!capability.some(item=>powerDomain.includes(item.domain)&&item.domain!=='switch')&&switches.length===1;
+  const heater=isHeatDevice(device);
   let rows=capability.flatMap(item=>{
-    const result=requestFor(item,phrase,mainSwitch);
+    const result=requestFor(item,phrase,mainSwitch,heater);
     if(result&&powerDomain.length&&item.op.kind==='power'&&!result.specific&&
       !powerDomain.includes(item.domain)&&!(item.domain==='switch'&&mainSwitch))return [];
     return result?[{...item,...result}]:[];
@@ -175,7 +199,7 @@ function valid({value,op,read}) {
 }
 
 const confirmRequired=(device,item)=>!item.read&&(Boolean(item.op.confirm)||auxiliary.test(item.group.name)&&['switch','number','select'].includes(item.domain)&&/控制锁|童锁|lock|延时|定时|timer|delay/i.test(item.group.name)||
-  heatDevice(device)&&!(item.op.key==='power'&&item.value===false||item.op.key==='mode'&&item.value==='off')||
+  isHeatDevice(device)&&!(item.op.key==='power'&&item.value===false||item.op.key==='mode'&&item.value==='off')||
   item.op.key==='mode'&&item.domain==='climate'&&['heat','heat_cool','auto'].includes(item.value));
 
 const sameIdentity=(left,right)=>left.id===right.id&&left.source===right.source&&
@@ -201,7 +225,7 @@ function reading(device,item) {
     `${device.name}的${itemLabel(item)}，${displayed}${itemUnit(op)}。`;
 }
 
-const clean=text=>norm(text).replace(/^(?:请|帮我|麻烦你?|把|给)+/,'').replace(/(?:一下|吧)$/,'');
+const clean=text=>norm(text).replace(/^(?:请|帮我|麻烦你?|把|将|给|帮忙)+/,'').replace(/(?:一下|吧)$/,'');
 const allowConfirm=/^(?:确认(?:执行)?|确定|可以|好|好的|是的|嗯|行|对)$/;
 const multiSplit=/(?:并(?:且)?|然后|接着|顺便|同时)(?=把|将|设|调|开|关|停)|[，,、；;]/u;
 const itemKey=item=>[item.group.entity,item.op.key,item.op.label,item.value,item.base];
@@ -215,7 +239,28 @@ function replay(device,phrases) {
   });
 }
 
+// Only repair a misheard heater name inside an explicit temperature request.
+// Keep the original transcript for the conversation's correction disclosure.
+const misheardHeater=/(?:吃|去|曲|区)暖[气器]|取暖气/u;
 export async function miVoice(ctx) {
+  const raw=clean(ctx.text);
+  if(misheardHeater.test(raw)){
+    const explicit=voiceAliasMatches(raw,ctx.devices).some(({alias})=>misheardHeater.test(alias));
+    const fixed=raw.replace(misheardHeater,'取暖器');
+    const matches=voiceAliasMatches(fixed,ctx.devices);
+    if(!explicit&&matches.length&&matches.every(({device,alias})=>{
+      const action=withoutVoiceAlias(fixed,alias);
+      return isMi(device)&&isHeatDevice(device)&&alias.endsWith('取暖器')&&
+        (absoluteTemp.test(action)||relativeTemp.test(action)||askTemp.test(action));
+    })){
+      const result=await handleMi({...ctx,text:fixed});
+      if(result)return {...result,correctedText:ctx.text.replace(/\s/gu,'').replace(misheardHeater,'取暖器')};
+    }
+  }
+  return handleMi(ctx);
+}
+
+async function handleMi(ctx) {
   const text=clean(ctx.text);
   const guard=ctx.previous?.miGuard;
   let current, phrases, items;
@@ -232,8 +277,17 @@ export async function miVoice(ctx) {
       voiceAliasMatches(text,ctx.devices).some(({device})=>isMi(device)))
       return {reply:'请直接说出现在要查询或控制的项目。'};
     const devices=ctx.devices;
-    const parts=ctx.text.normalize('NFKC').split(multiSplit).map(clean).filter(Boolean);
-    const matches=voiceAliasMatches(parts[0]??'',devices);
+    // A pause between the heater name and its setpoint is not a second action.
+    const spoken=ctx.text.normalize('NFKC').replace(/(暖[气器])\s*,\s*(?=调|设|温度|目标温度)/gu,'$1');
+    const parts=spoken.split(multiSplit).map(clean).filter(Boolean);
+    const pending=ctx.previous?.temperaturePrompt;
+    let matches;
+    if(pending&&parts.length===1&&(bareTemp.test(text)||absoluteTemp.test(text))){
+      const device=devices.find(d=>sameIdentity(d,pending));
+      if(!device)return {reply:'设备授权已变化，请重新说明。'};
+      parts[0]=bareTemp.test(text)?'调到'+text:text;
+      matches=[{device,alias:''}];
+    }else matches=voiceAliasMatches(parts[0]??'',devices);
     if(!matches.length&&parts.length===1&&ctx.previous?.miDevice&&
       /^(?:再|还是|也|它|把它|给它|温度|目标温度)/.test(text)){
       const device=devices.find(candidate=>sameIdentity(candidate,ctx.previous.miDevice));
@@ -256,6 +310,15 @@ export async function miVoice(ctx) {
       .replace(/^(?:再|还是|也|它)+/,'');
     phrases=[first,
       ...parts.slice(1).map((part,index)=>clean(other[index].length?withoutVoiceAlias(part,other[index][0].alias):part))];
+    if(!queryOnly&&isHeatDevice(current)&&phrases.length===1&&askTemp.test(first)){
+      const temps=operations(current).filter(item=>item.op.key==='temperature');
+      if(temps.length!==1)return {reply:current.name+'没有唯一可选的目标温度，请查看设备页面。'};
+      if(!available(current,temps[0]))return {reply:current.name+'当前离线或温控暂不可用。'};
+      const {min,max,step}=temps[0].op;
+      const {id,source,sourceKey,originalName}=current;
+      return {reply:current.name+'要调到多少度？可设 '+min+' 至 '+max+' 度，步长 '+step+' 度。',followUp:true,
+        state:{temperaturePrompt:{id,source,sourceKey,originalName}}};
+    }
     const choices=phrases.map(phrase=>candidates(current,phrase));
     const metrics=[...(current.xiaomi?.metrics??[]),...(current.xiaomi?.voiceReadings??[])];
     if(parts.length===1){

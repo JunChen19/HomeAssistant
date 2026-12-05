@@ -127,3 +127,49 @@ test('negative mode wording cannot enable heating, and auxiliary locks are never
   const lock=device(3,'演示盒','generic',[control('switch.child','童锁','off')]);
   assert.ok(!miHelp(lock).includes('演示盒开了吗'));
 });
+
+test('spoken heater setpoints, adjustments and a missing number require the same confirmation',async()=>{
+  const {request,calls}=fixture([heater()]);
+  for(const phrase of ['把取暖器温度调整到25度','将取暖器的温度调为二十五度','取暖器调至二五度',
+    '把取暖器调到25℃','调节取暖器温度到25度','取暖器温度加三度','取暖器调高到25度']){
+    const result=await request(phrase);
+    assert.match(result?.reply,/确认.*25度/,phrase);
+  }
+  const ask=await request('调节取暖器温度');
+  assert.match(ask.reply,/多少度.*16.*28/);
+  const proposal=await request('二十五度',ask.state);
+  assert.match(proposal.reply,/确认.*25度/);
+  assert.deepEqual(calls,[]);
+  await request('确认',proposal.state);
+  assert.deepEqual(calls.map(c=>[c.control,c.value]),[['temperature',25]]);
+  for(const text of ['取暖器调整到29度','不要把取暖器调至25度','如果冷就调节取暖器温度到25度','取暖器温度减十度']){
+    assert.equal((await request(text))?.state?.miGuard,undefined,text);
+  }
+  assert.equal(calls.length,1);
+});
+
+test('misheard heater names require a clear authorized target and an explicit temperature request',async()=>{
+  const one=heater(),two={...heater(),id:2};
+  const {request,calls}=fixture([one,two]);
+  assert.match((await request('吃暖气调到二十五度')).reply,/多台/);
+  two.aliases=['另一台'];
+  const proposal=await request('请把吃 暖气，调到二十五度。');
+  assert.equal(proposal.correctedText,'请把取暖器，调到二十五度。');
+  assert.match(proposal.reply,/确认.*25度/);
+  for(const phrase of ['不要把吃暖气调到二十五度','吃暖气调到二十九度','吃暖气调到二十五度吗','明天吃暖气调到二十五度']){
+    assert.equal((await request(phrase))?.state?.miGuard,undefined,phrase);
+  }
+  one.status='offline';
+  assert.match((await request('吃暖气调到二十五度')).reply,/离线/);
+  assert.equal(calls.length,0);
+  assert.equal((await fixture([]).request('吃暖气调到二十五度'))?.correctedText,undefined);
+});
+
+test('temperature follow-up stays bound to the original device even with a polite-sounding name',async()=>{
+  const device={...heater(),name:'帮我取暖'};
+  const {request}=fixture([device]);
+  const prompt=await request('调节取暖器温度');
+  assert.match((await request('二十五度',prompt.state)).reply,/确认.*帮我取暖.*25度/);
+  device.id=2;
+  assert.match((await request('二十五度',prompt.state)).reply,/授权已变化/);
+});

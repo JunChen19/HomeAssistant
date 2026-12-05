@@ -56,6 +56,18 @@ function readouts(device) {
   return rows;
 }
 
+export function isHeatDevice(device) {
+  const hardware = [device.originalName, device.model].join(' ');
+  if (/空调|aircondition|\.airc\./i.test(hardware)) return false;
+  if (/取暖|热水器|电暖|暖风|heater|kettle/i.test(hardware + ' ' + device.name)) return true;
+  return (device.controls ?? []).some(group => group.entity.startsWith('climate.') &&
+    group.operations.some(op => {
+      if (op.key !== 'mode') return false;
+      const modes = op.choices ?? op.options ?? [];
+      return modes.includes('heat') && modes.every(mode => mode === 'off' || mode === 'heat');
+    }));
+}
+
 function safeOperations(device, group) {
   if(!['xiaomi_home','roborock'].includes(device.source)||group.remote) return [];
   const domain=group.entity.split('.')[0];
@@ -65,8 +77,7 @@ function safeOperations(device, group) {
     /提示音|蜂鸣|屏幕|显示|指示灯|灯光|控制锁|童锁|延时|定时|睡眠|timer|delay|led|display|buzzer|beep/i.test(group.name??''))return [];
   const primary=xiaomiDomains[device.xiaomi?.kind];
   if(primary&&!primary.includes(domain))return [];
-  const hardware=`${device.originalName} ${device.model}`;
-  const riskyHeat=/取暖|热水器|电暖|暖风|heater|kettle/i.test(hardware)&&!/空调|aircondition|\.airc\./i.test(hardware);
+  const riskyHeat=isHeatDevice(device);
   if(riskyHeat&&domain!=='climate') return [];
   if(device.source==='xiaomi_home'&&device.xiaomi?.kind!=='plug'&&domain==='switch'&&
     (device.controls??[]).some(row=>/^(?:climate|humidifier|fan|light|media_player|cover)\./.test(row.entity)))return [];

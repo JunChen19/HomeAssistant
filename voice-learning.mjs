@@ -146,6 +146,9 @@ export function createVoiceLearning(db) {
             /^[\p{L}\p{N} ·-]+$/u.test(cleaned)) words.add(cleaned);
       }
       for (const device of devices) if(device.customAliases?.length)add(device.name);
+      if(devices.some(d=>d.aliases?.includes('取暖器'))){
+        for(const word of ['取暖器','取暖器调到','把取暖器调到','取暖器温度','打开取暖器','关闭取暖器'])add(word);
+      }
       if(devices.some(d=>d.petkit?.kind==='feeder')){
         for(const word of ['加餐','给小猫加餐','喂猫','猫粮','出粮','一号仓','二号仓','两仓各一份','下一顿','停止出粮'])add(word);
       }
