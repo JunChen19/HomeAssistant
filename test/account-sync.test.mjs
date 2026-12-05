@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {execFileSync,spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash,randomBytes} from 'node:crypto';
@@ -50,6 +50,131 @@ function websocket(server,token,getResponse){
     send({type:'auth_required'});
   });
 }
+
+test('battery alerts confirm sustained readings and deliver one Beijing-time reminder through the phone API',async t=>{
+ const folder=mkdtempSync(join(tmpdir(),'nesthub-battery-'));
+ const password=randomBytes(18).toString('hex'), secret=randomBytes(24).toString('hex');
+ const clock=join(folder,'clock'), preload=join(folder,'clock.mjs');
+ writeFileSync(preload,`import {readFileSync} from 'node:fs'; Date.now=()=>Number(readFileSync(${JSON.stringify(clock)},'utf8'));`);
+ const time=(day,hhmm)=>Date.parse(`2026-12-${day}T${hhmm}:00+08:00`);
+ let at=time('01','08:30');
+ function setTime(next){
+   at=next;
+   writeFileSync(clock+'.next',String(at));
+   renameSync(clock+'.next',clock);
+ }
+ setTime(at);
+
+ const models=[['lock','xiaomi_home','米家门锁'],['water','petkit','小佩饮水机','CTW3'],['robot','roborock','石头扫地机']];
+ const sensor=(entity_id,state,attributes={})=>({entity_id,state,attributes});
+ let lock='18', water='on',robot='20', activity='idle', reachable=true;
+ const ha=createServer((req,res)=>{
+   const ok=req.url==='/api/states'&&req.headers.authorization==='Bearer '+secret&&reachable;
+   res.writeHead(ok?200:503,{'Content-Type':'application/json'});
+   res.end(JSON.stringify(ok?[
+     sensor('sensor.lock',lock,{device_class:'battery',unit_of_measurement:'%'}),
+     sensor('binary_sensor.water',water,{device_class:'battery'}),
+     sensor('vacuum.robot',activity,{battery_level:Number(robot)}),
+     sensor('sensor.robot_status',activity),
+   ]:{}));
+ });
+ websocket(ha,secret,type=>({
+   'config/device_registry/list':models.map(([id,source,name,model])=>({id,name,model,config_entries:[id],identifiers:[[source,id]]})),
+   'config/entity_registry/list':[
+     {device_id:'lock',platform:'xiaomi_home',entity_id:'sensor.lock',config_entry_id:'lock'},
+     {device_id:'water',platform:'petkit',entity_id:'binary_sensor.water',translation_key:'low_battery',config_entry_id:'water'},
+     {device_id:'robot',platform:'roborock',entity_id:'vacuum.robot',config_entry_id:'robot'},
+     {device_id:'robot',platform:'roborock',entity_id:'sensor.robot_status',translation_key:'status',config_entry_id:'robot'},
+   ],
+   'config/area_registry/list':[],
+   'config_entries/get':models.map(([entry_id,domain])=>({entry_id,domain,state:'loaded'})),
+ })[type]);
+ ha.listen(0,'127.0.0.1');await once(ha,'listening');
+ let child,base,token;
+ async function stop(){
+   if(child&&child.exitCode===null&&!child.killed){const done=once(child,'exit');child.kill();await done;}
+ }
+ t.after(async()=>{
+   await stop();ha.closeAllConnections();ha.close();
+   rmSync(folder,{recursive:true,force:true});
+ });
+ async function start(){
+   child=spawn(process.execPath,['--import',preload,fileURLToPath(new URL('../server.mjs',import.meta.url))],{
+     env:{...process.env,PORT:'0',HUB_HOST:'127.0.0.1',NEST_USER:'demo',NEST_PASSWORD:password,DATA_DIR:folder,POLL_MS:'1000',DISCOVERY_MS:'1000'},
+     stdio:['ignore','pipe','inherit']
+   });
+   const [line]=await once(child.stdout,'data');base='http://127.0.0.1:'+line.toString().trim().split(' ').pop();
+ }
+ async function api(route,body){
+   const res=await fetch(`${base}/api/${route}`,{method:body===undefined?'GET':'POST',signal:AbortSignal.timeout(6000),
+     headers:{Authorization:`Bearer ${token??''}`,'Content-Type':'application/json'},body:JSON.stringify(body)});
+   const data=await res.json();
+   assert.equal(res.status,200,JSON.stringify(data));
+   return data;
+ }
+ async function sync(next=at+1000){setTime(next);return api('sync',{});}
+ const batteryRules=home=>home.rules.filter(r=>r.battery);
+ const rule=(home,name)=>batteryRules(home).find(r=>home.devices.find(d=>d.id===r.device)?.name===name);
+ const eventsOf=(home,kind)=>home.events.filter(e=>e.kind===kind);
+
+ await start();
+ ({token}=await api('login',{name:'demo',password}));
+ await api('bridge',{url:`http://127.0.0.1:${ha.address().port}`,token:secret});
+ let home=await api('sync',{});
+ assert.equal(batteryRules(home).length,3);
+ assert.ok(batteryRules(home).every(r=>!r.active));
+
+ // Interrupt one pending reading, then verify every signal must finish its own confirmation period.
+ for(let i=1;i<=29;i++){
+   if(i===2)lock='unavailable';
+   if(i===3)lock='18';
+   home=await sync(at+30000);
+ }
+ assert.equal(eventsOf(home,'alarm').length,0);
+ home=await sync(at+30000);
+ assert.equal(eventsOf(home,'alarm').length,2);
+ assert.equal(rule(home,'米家门锁').active,0);
+ for(let i=0;i<3;i++)home=await sync(at+30000);
+ const initial=(await api('updates?after=0')).events;
+ assert.equal(initial.length,3);
+ assert.ok(initial.every(e=>e.kind==='alarm'));
+ assert.ok(initial.some(e=>/米家门锁.*电池电量低/.test(e.title)&&e.message.includes('18%')));
+ const cursor=initial.at(-1).id;
+
+ lock='24';water='unavailable';activity='charging';
+ home=await sync(time('02','08:59'));
+ assert.equal(rule(home,'石头扫地机').battery.charging,true);
+ assert.equal(rule(home,'石头扫地机').active,1);
+ assert.equal(rule(home,'小佩饮水机').available,0);
+ assert.equal(rule(home,'小佩饮水机').active,1);
+ assert.equal(eventsOf(home,'reminder').length,0);
+ await stop();await start();
+ water='on';
+ home=await sync(time('02','09:00'));
+ const reminders=(await api(`updates?after=${cursor}`)).events;
+ assert.equal(reminders.length,1);
+ assert.equal(reminders[0].kind,'reminder');
+ assert.match(reminders[0].title,/2 台设备/);
+ assert.match(reminders[0].message,/米家门锁（24%）/);
+ assert.match(reminders[0].message,/小佩饮水机/);
+ assert.doesNotMatch(reminders[0].message,/石头/);
+
+ await stop();await start();
+ home=await sync(time('02','10:00'));
+ assert.equal(eventsOf(home,'reminder').length,1);
+ lock='25';water='off';robot='38';
+ home=await sync();
+ assert.ok(batteryRules(home).every(r=>!r.active));
+ assert.equal(eventsOf(home,'recovery').length,3);
+ assert.match(eventsOf(home,'recovery').find(e=>e.title.startsWith('米家门锁')).message,/25%/);
+
+ reachable=false;
+ home=await sync(time('03','09:00'));
+ assert.ok(batteryRules(home).every(r=>!r.available));
+ assert.equal(eventsOf(home,'reminder').length,1);
+ const caughtUp=(await api(`updates?after=${cursor}`)).events;
+ assert.deepEqual(caughtUp.map(e=>e.kind),['recovery','recovery','recovery','offline']);
+});
 
 test('discovered brands, alerts and device names survive cross-phone logins and server restarts',async t=>{
  const folder=mkdtempSync(join(tmpdir(),'nesthub-test-')),password=randomBytes(18).toString('hex'),secret=randomBytes(24).toString('hex');

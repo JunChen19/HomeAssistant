@@ -94,6 +94,56 @@ function integrationLoaded(entry,configEntries){
   return !entry.config_entry_id||configEntries.get(entry.config_entry_id)?.state==='loaded';
 }
 
+function batteryPercent(value){
+  if(typeof value==='string'&&/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim()))value=Number(value);
+  return Number.isFinite(value)&&value>=0&&value<=100?value:null;
+}
+
+function batteryAlertFor(source,entries,states,petkitKind,knownOffline){
+  const percentages=[],attributes=[],low=[];
+  const feederPower={on_battery_low:true,on_battery:false};
+  const vacuum=source==='roborock'&&entries.find(e=>e.entity_id.startsWith('vacuum.'));
+  const vacuumState=vacuum&&states.get(vacuum.entity_id);
+  const petkitStatus=source==='petkit'&&entries.find(e=>e.entity_id.startsWith('sensor.')&&e.translation_key==='device_status');
+  const offline=knownOffline||Boolean(vacuum&&(!isAvailable(vacuumState)||vacuumState.attributes?.restored===true))||
+    Boolean(petkitStatus&&states.get(petkitStatus.entity_id)?.state==='offline');
+  let power,charging=vacuumState?.state==='charging';
+  for(const entry of entries){
+    const domain=entry.entity_id.split('.')[0];
+    const item=states.get(entry.entity_id),attrs=item?.attributes||{};
+    const value=!offline&&isAvailable(item)&&attrs.restored!==true?item.state:null;
+    const deviceClass=attrs.device_class??entry.device_class??entry.original_device_class;
+    const key=entry.translation_key;
+    const percentKey=petkitKind==='feeder'&&key==='battery_level'||petkitKind==='fountain'&&key==='battery'||vacuum&&key==='battery';
+    if(domain==='sensor'&&(deviceClass==='battery'||percentKey)){
+      const unit=attrs.unit_of_measurement??entry.unit_of_measurement;
+      percentages.push(unit==null||unit==='%'?batteryPercent(value):null);
+    }
+    // Both integrations have exposed battery_level as an entity attribute as well as a sensor.
+    if((source==='xiaomi_home'&&visibleDomains.has(domain)||source==='roborock'&&domain==='vacuum')&&Object.hasOwn(attrs,'battery_level')){
+      attributes.push(value===null?null:batteryPercent(attrs.battery_level));
+    }
+    if(domain==='binary_sensor'&&(deviceClass==='battery'||petkitKind==='fountain'&&key==='low_battery')){
+      low.push(value==='on'?true:value==='off'?false:null);
+    }
+    if(petkitKind==='feeder'&&domain==='sensor'&&key==='power_type'){
+      // Mains power alone says nothing about the health of the backup battery.
+      power=Object.hasOwn(feederPower,value)?feederPower[value]:null;
+    }
+    if(vacuum&&(domain==='sensor'&&key==='status'&&value==='charging'||domain==='binary_sensor'&&deviceClass==='battery_charging'&&value==='on')){
+      charging=true;
+    }
+  }
+  charging=!offline&&charging;
+  if(percentages.length||attributes.length){
+    return {mode:'percent',value:percentages.find(value=>value!==null)??attributes.find(value=>value!==null)??null,charging};
+  }
+  if(low.length||power!==undefined){
+    return {mode:'binary',value:low.find(value=>value!==null)??power??null,charging};
+  }
+  return null;
+}
+
 function roborockReading(item){
   const value=tidy(item?.state,100);
   if(!value||!isAvailable(item)||value==='null')return null;
@@ -256,12 +306,16 @@ export function discover(registry,states){
     const available=readings.some(r=>r.available)||
       controls.some(c=>c.available&&!c.remote&&(!neakasa||!c.entity.startsWith('button.')));
     const offline=details?.online===false||readings.length>0&&readings.every(r=>r.value==='不可用');
+    const sourceConfigs=(d.config_entries||[]).map(id=>configEntries.get(id)).filter(config=>config?.domain===source);
+    const batteryAlert=!d.disabled_by&&(!sourceConfigs.length||sourceConfigs.some(config=>config.state==='loaded'&&!config.disabled_by))&&
+      batteryAlertFor(source,activeEntries.filter(e=>!configEntries.get(e.config_entry_id)?.disabled_by),states,petkit?.kind,offline);
     rows.set(key,{key,source,registry:true,name,model,
       area:tidy(roomMap.get(d.area_id))||tidy(details?.room),home:tidy(details?.home),
       image:roborock?.kind==='dock'?'vacuum':roborock?.kind||petkit?.kind||
         (neakasa?'litter':xiaomi?xiaomiImage(xiaomi.kind):photo(source,model,entries)),
       status:available?'online':offline?'offline':readings.length||controls.some(c=>c.remote)?'unknown':details?.online===true?'online':'inventory',
       readings,controls,...(roborock&&{roborock}),...(washer&&{washer}),...(petkit&&{petkit}),...(neakasa&&{neakasa}),...(xiaomi&&{xiaomi}),
+      ...(batteryAlert&&{batteryAlert}),
       rules:entries.map(e=>alarmFor(source,e,states.get(e.entity_id))).filter(Boolean)});
   }
   for(const d of cloud.values()){

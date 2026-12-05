@@ -1,6 +1,6 @@
 'use strict';
 const app=document.querySelector('#app'),nav=document.querySelector('nav'),native=window.NestAndroid;
-const appVersion='0.1.16';
+const appVersion='0.1.17';
 const nativeVoice=['voiceInfo','voicePress','voiceRelease','voiceCancel','voiceSpeak'].every(name=>typeof native?.[name]==='function');
 let session=native?native.account():sessionStorage.getItem('nest.name'),data=null,tab='总览',detail=0,filter='',timer,seq=0,working=false;
 let controlPending=false, autoRefreshing=false, refreshFailed=false, lastRefresh=0;
@@ -71,14 +71,21 @@ function hiddenDevices(){
  return '<details class="hidden-devices"'+open+'><summary>隐藏设备 · '+rows.length+' 台</summary>'+
  (rows.length?rows.map(d=>'<div class="row hidden-device">'+deviceCard(d)+visibilityButton(d)+'</div>').join(''):'<p class="sub">暂无隐藏设备。</p>')+'</details>';
 }
+function alertSummary(rule){
+ if(!rule.battery)return rule.available?'请检查设备':'上次异常仍未确认恢复';
+ if(!rule.available)return '电量暂不可读取，复提醒已暂停';
+ const {value,charging}=rule.battery;
+ const level=typeof value==='number'?'当前电量 '+value+'%':'设备报告低电量';
+ return charging?level+' · 充电中，复提醒已暂停':level;
+}
 function overview(){
  const active=data.rules.filter(r=>r.active);
  return '<section class="hero"><strong>家庭设备监控</strong><h1>'+active.length+' 项待处理</h1><small>'+data.devices.length+' 台设备 · '+data.rules.length+' 项监控</small></section>'+
  (!data.devices.length?'<div class="card"><h3>连接你的品牌账号</h3><p class="info">在 Home Assistant 授权一次，设备和支持的告警会自动同步到这个家庭账号。</p><button data-tab="设置" data-brands>连接品牌</button></div>':'')+
- '<h2>需要关注</h2>'+(active.map(r=>'<button class="card" data-device="'+r.device+'"><b>'+esc(device(r.device)?.name)+' · '+esc(r.label)+'</b><br><small>'+(r.available?'请检查设备':'上次异常仍未确认恢复')+'</small></button>').join('')||'<div class="card">'+(data.rules.length?'当前没有待处理的异常。':'目前没有可自动监控的告警。')+'</div>')+
+ '<h2>需要关注</h2>'+(active.map(r=>'<button class="card" data-device="'+r.device+'"><b>'+esc(device(r.device)?.name)+' · '+esc(r.label)+'</b><br><small>'+esc(alertSummary(r))+'</small></button>').join('')||'<div class="card">'+(data.rules.length?'当前没有待处理的异常。':'目前没有可自动监控的告警。')+'</div>')+
  '<div class="row between"><h2>最近动态</h2><button class="link" data-tab="记录">全部记录</button></div>'+historyRows(data.events.slice(0,3));
 }
-function historyRows(rows){return rows.length?rows.map(e=>'<article class="card">'+badge(({alarm:'异常',offline:'连接中断',recovery:'恢复'})[e.kind]||'记录',e.kind==='recovery'?'':'bad')+'<h3>'+esc(e.title)+'</h3><div>'+esc(e.message)+'</div><small>'+when(e.time)+'</small></article>').join(''):'<div class="card">暂无告警记录</div>';}
+function historyRows(rows){return rows.length?rows.map(e=>'<article class="card">'+badge(({alarm:'异常',offline:'连接中断',recovery:'恢复',reminder:'复提醒'})[e.kind]||'记录',e.kind==='recovery'?'':'bad')+'<h3>'+esc(e.title)+'</h3><div>'+esc(e.message)+'</div><small>'+when(e.time)+'</small></article>').join(''):'<div class="card">暂无告警记录</div>';}
 function picture(d){return '<img src="assets/'+(d.image==='generic'?'mark.svg':esc(d.image)+'.jpg')+'" alt="">';}
 function brandAuthorization(){
  const status=new Map((data.sources||[]).map(s=>[s.id,s]));

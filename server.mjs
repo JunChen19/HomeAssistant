@@ -10,6 +10,7 @@ import {brandSources,discover,registrySnapshot} from './discovery.mjs';
 import {controlRequest,isAvailable} from './controls.mjs';
 import {listRoborockControls,roborockControlRequest} from './roborock.mjs';
 import {createWasherHistory} from './washer-history.mjs';
+import {batteryDayStart,createBatteryAlerts} from './battery-alerts.mjs';
 import {neakasaControlRequest,neakasaMotionEntries,neakasaProfile} from './neakasa.mjs';
 import {xiaomiIsInfraredTv,xiaomiRemoteRequest} from './xiaomi.mjs';
 import {cameraLiveFrame,dayMs,dayOffset,feedingPlan,localDay,mealRequest,mealTimeline,petkitControlAvailable} from './petkit.mjs';
@@ -64,6 +65,7 @@ CREATE TABLE IF NOT EXISTS petkit_feed_requests(device INTEGER REFERENCES device
 CREATE TABLE IF NOT EXISTS petkit_skips(device INTEGER REFERENCES devices, at INTEGER, meal TEXT, state TEXT, retry INTEGER,
   PRIMARY KEY(device,at));
 `);
+const batteryAlerts=createBatteryAlerts(db,event);
 const digest=x=>createHash('sha256').update(x).digest('hex');
 function fail(status,message){throw Object.assign(new Error(message),{status});}
 function str(v,max=120){return typeof v==='string'&&v.trim().length>0&&v.length<=max;}
@@ -111,7 +113,9 @@ setInterval(scanAlbum,2*60000).unref();
 setTimeout(scanAlbum,10000).unref();
 const discoveryInterval=Math.max(1000,Number(process.env.DISCOVERY_MS)||60000);
 function wake(uid){for(const fn of waiters.get(uid)||[])fn();}
-function event(uid,rule,kind,title,message){run('INSERT INTO events(uid,rule,kind,title,message,time) VALUES(?,?,?,?,?,?)',uid,rule,kind,title,message,now());}
+function event(uid,rule,kind,title,message,time=now()){
+  run('INSERT INTO events(uid,rule,kind,title,message,time) VALUES(?,?,?,?,?,?)',uid,rule,kind,title,message,time);
+}
 function syncDevices(uid,result){
   const washers=[];
   const previous=new Map(query(`SELECT device,source_key,source,listed,snapshot,json_extract(snapshot,'$.registry') AS registered
@@ -182,7 +186,9 @@ async function poll(uid,force=false){
       const msg=e.status?e.message:'数据源响应异常';
       db.exec('BEGIN');try{
         if(!b.error)event(uid,null,'offline','家庭数据源连接中断','设备状态暂时无法确认，请检查 NAS 与 Home Assistant。');
-        run('UPDATE bridge SET error=? WHERE uid=?',msg,uid);run('UPDATE rules SET available=0 WHERE uid=?',uid);db.exec('COMMIT');
+        run('UPDATE bridge SET error=? WHERE uid=?',msg,uid);run('UPDATE rules SET available=0 WHERE uid=?',uid);
+        batteryAlerts.pause(uid);
+        db.exec('COMMIT');
       }catch(err){db.exec('ROLLBACK');throw err;}wake(uid);return;
     }
     if(one('SELECT secret FROM bridge WHERE uid=?',uid)?.secret!==b.secret)return;
@@ -202,8 +208,11 @@ async function poll(uid,force=false){
       if(snapshot){
         const result=discover(snapshot.registry,map);
         washers=syncDevices(uid,result);
+        const continuous=!b.error&&b.last_ok>0&&checked>=b.last_ok&&checked-b.last_ok<=interval+30000;
+        batteryAlerts.observe(uid,checked,continuous);
         syncState(uid,result.sources,snapshot.checked,'');
       }else if(discoveryError){
+        batteryAlerts.pause(uid);
         const previous=one('SELECT * FROM discovery_state WHERE uid=?',uid);
         syncState(uid,previous?JSON.parse(previous.sources):[],previous?.checked||0,discoveryError);
         if(previousSnapshot?.secret===b.secret)
@@ -245,6 +254,8 @@ const interval=Math.max(1000,Number(process.env.POLL_MS)||5000);
 setInterval(()=>query('SELECT uid FROM bridge').forEach(b=>trigger(b.uid)),interval).unref();
 query('SELECT uid FROM bridge').forEach(b=>trigger(b.uid));
 const lastId=uid=>one('SELECT coalesce(max(id),0) id FROM events WHERE uid=?',uid).id;
+const notificationEvents=(uid,cursor)=>query(`SELECT id,kind,title,message,time FROM events
+  WHERE uid=? AND id>? AND (kind<>'reminder' OR time>=?) ORDER BY id LIMIT 100`,uid,cursor,batteryDayStart(now()));
 const limits=new Map();
 setInterval(()=>{for(const [key,v] of limits)if(v.until<now())limits.delete(key);run('DELETE FROM sessions WHERE until<?',now());
   run('DELETE FROM petkit_feed_requests WHERE time<?',now()-dayMs);},60000).unref();
@@ -518,7 +529,7 @@ function home(uid){
     WHERE d.uid=? AND (s.listed=1 OR (s.device IS NULL AND EXISTS(SELECT 1 FROM rules r WHERE r.device=d.id)))
     ORDER BY d.brand,coalesce(n.name,d.name),d.id`,uid).map(({snapshot,...row})=>{
     const d=displayDeviceName(row);
-    const {washer,...current}=snapshot?JSON.parse(snapshot):{};
+    const {washer,batteryAlert,...current}=snapshot?JSON.parse(snapshot):{};
     if(current.roborock?.kind==='washer')current.roborock.history={available:Boolean(washer),...washerHistory.page(d.id)};
     if(current.petkit?.kind==='fountain'){
       current.petkit.care=Object.fromEntries(query('SELECT kind,time FROM petkit_care WHERE device=?',d.id).map(item=>[item.kind,item.time]));
@@ -541,6 +552,7 @@ function home(uid){
   const listed=new Set(devices.map(d=>d.id));
   const rules=query('SELECT id,device,label,entity,bad,good,state,active,available,seen FROM rules WHERE uid=?',uid)
     .filter(r=>listed.has(r.device));
+  rules.push(...batteryAlerts.rules(uid,stale));
   return {devices,rules,bridge,cursor:lastId(uid),
     sources:state?JSON.parse(state.sources):[],sync:{at:state?.checked||0,error:state?.error||''},
     haUi:options.ha_ui_url||process.env.HA_UI_URL||((addon&&bridge?.url==='http://supervisor/core')?'':bridge?.url||''),
@@ -1117,12 +1129,16 @@ const server=http.createServer(async(req,res)=>{
   if(post&&path==='/api/unwatch'){run('DELETE FROM rules WHERE id=? AND uid=?',Number(p.id)||0,uid);return send(200,{ok:true});}
   if(!post&&path==='/api/updates'){
     const cursor=Number(url.searchParams.get('after'));if(!Number.isSafeInteger(cursor)||cursor<0)fail(400,'游标无效。');
-    if(lastId(uid)<=cursor)await new Promise(done=>{
-      const set=waiters.get(uid)||new Set();waiters.set(uid,set);
-      function finish(){clearTimeout(timer);set.delete(finish);res.off('close',finish);done();}
-      const timer=setTimeout(finish,22000);set.add(finish);res.once('close',finish);
-    });
-    return send(200,{events:query('SELECT id,kind,title,message,time FROM events WHERE uid=? AND id>? ORDER BY id LIMIT 100',uid,cursor)});
+    let events=notificationEvents(uid,cursor);
+    if(!events.length){
+      await new Promise(done=>{
+        const set=waiters.get(uid)||new Set();waiters.set(uid,set);
+        function finish(){clearTimeout(timer);set.delete(finish);res.off('close',finish);done();}
+        const timer=setTimeout(finish,22000);set.add(finish);res.once('close',finish);
+      });
+      events=notificationEvents(uid,cursor);
+    }
+    return send(200,{events});
   }
   fail(404,'未找到接口。');
  }catch(e){if(!res.headersSent)send(e.status||500,{error:e.status?e.message:'服务内部错误。'});if(!e.status)console.error('Request error:',e.name);}
