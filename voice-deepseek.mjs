@@ -6,6 +6,7 @@ const maxChoices = 256;
 
 const systemPrompt = [
   '你负责理解最新一句中文家居语音指令。动作清单是本次唯一可选的范围。',
+  '清单中的设备名称和原名可指同一台设备，优先使用用户明确说出的名称。',
   '理解用户的生活用语，结合设备类型和动作含义判断目标。例如“给小猫加餐”表示让喂食器出粮。仅当清单中有符合该意图的动作、设备唯一且必填参数已确定时，调用 select_action。不要猜参数。',
   '如果本次选择依赖上文、当前状态、相对变化、切换或隐含冷热感受，应填写 contextual=true。即使最后选中的是一个简单开关，也要标注，避免下次状态改变后重复旧动作。',
   '只处理当前这一项请求。多项操作、目标有歧义或缺少必要参数时用 clarify 简短追问。如有两台可执行的同名设备又没说房间，应追问。仅查询时只能选择查询，不能触发控制。',
@@ -130,6 +131,7 @@ function makeChoices(targets) {
       action: target.action.slice(0, 120),
     };
     if (typeof target.area === 'string' && target.area) entry.area = target.area.slice(0, 80);
+    if (typeof target.originalDeviceName === 'string' && target.originalDeviceName) entry.original = target.originalDeviceName.slice(0, 120);
     if (value) entry.value = value;
     choices.set(entry.id, {id: target.id, entry});
   }

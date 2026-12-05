@@ -60,7 +60,8 @@ export function targetIdentity({device, handle}) {
 // its learned interpretation if the authorized inventory or naming changes.
 export function voiceScope(targets) {
   const options = targets.map(target => JSON.stringify([targetIdentity(target), target.device.name,
-    target.device.area ?? '', [...(target.device.aliases || [])].sort(), target.option.value ?? null]));
+    target.device.area ?? '', [...(target.device.aliases || [])].sort(), target.option.value ?? null,
+    ...(target.device.customAliases?.length?[[...target.device.customAliases].sort()]:[])]));
   return createHash('sha256').update(JSON.stringify(options.sort())).digest('hex');
 }
 
@@ -144,6 +145,7 @@ export function createVoiceLearning(db) {
         if (words.size < 256 && cleaned.length >= 2 && cleaned.length <= 24 &&
             /^[\p{L}\p{N} ·-]+$/u.test(cleaned)) words.add(cleaned);
       }
+      for (const device of devices) if(device.customAliases?.length)add(device.name);
       if(devices.some(d=>d.petkit?.kind==='feeder')){
         for(const word of ['加餐','给小猫加餐','喂猫','猫粮','出粮','一号仓','二号仓','两仓各一份','下一顿','停止出粮'])add(word);
       }

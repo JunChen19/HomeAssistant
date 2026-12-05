@@ -51,7 +51,7 @@ function websocket(server,token,getResponse){
   });
 }
 
-test('authorized brands are discovered automatically and alerts survive cross-phone logins and server restarts',async t=>{
+test('discovered brands, alerts and device names survive cross-phone logins and server restarts',async t=>{
  const folder=mkdtempSync(join(tmpdir(),'nesthub-test-')),password=randomBytes(18).toString('hex'),secret=randomBytes(24).toString('hex');
  const voiceKey=randomBytes(16).toString('hex');
  const voiceProvider=join(folder,'voice-provider.mjs');
@@ -177,6 +177,20 @@ test('authorized brands are discovered automatically and alerts survive cross-ph
  assert.ok(!JSON.stringify(home).includes(secret));
  const devId=home.devices.find(d=>d.name===feederName).id;
  const second=await enter();assert.notEqual(first,second);assert.equal((await get(second)).devices.length,4);
+ const feederCustomName='早餐小站';
+ const renameFeeder={device:devId,name:' '+feederCustomName+' '};
+ assert.equal((await call('device-name','',renameFeeder)).status,401);
+ assert.equal((await call('device-name',first,{...renameFeeder,device:String(devId)})).status,400);
+ assert.equal((await call('device-name',first,{...renameFeeder,name:null})).status,400);
+ assert.equal((await call('device-name',first,{...renameFeeder,name:'甲'.repeat(41)})).status,400);
+ assert.equal((await call('device-name',first,{...renameFeeder,device:99999})).status,404);
+ const renameResult=await call('device-name',first,renameFeeder);
+ assert.equal(renameResult.status,200);
+ assert.deepEqual(renameResult.data,{id:devId,name:feederCustomName,originalName:feederName,customName:feederCustomName});
+ const renamedFeeder=(await get(second)).devices.find(d=>d.id===devId);
+ assert.equal(renamedFeeder.name,feederCustomName);
+ assert.equal(renamedFeeder.petkit.kind,'feeder');
+ assert.equal(renamedFeeder.status,home.devices.find(d=>d.id===devId).status);
  const visibility={device:devId,hidden:true};
  assert.equal(home.devices.find(d=>d.id===devId).hidden,false);
  assert.equal((await call('device-visibility','',visibility)).status,401);
@@ -272,7 +286,8 @@ test('authorized brands are discovered automatically and alerts survive cross-ph
  const delivery=(await call('updates?after=0',second)).data.events;
  assert.equal(delivery.length,2);assert.equal(delivery[0].kind,'alarm');
  feederName='重命名双子星';feederId='binary_sensor.renamed_hopper';cloudAvailable=false;
- home=await until(async()=>{const h=await get(first);return h.devices.some(d=>d.id===devId&&d.name===feederName)&&h.rules.some(r=>r.entity===feederId)?h:null;});
+ home=await until(async()=>{const h=await get(first);return h.devices.some(d=>d.id===devId&&d.originalName===feederName)&&h.rules.some(r=>r.entity===feederId)?h:null;});
+ assert.equal(home.devices.find(d=>d.id===devId).name,feederCustomName);
  assert.equal(home.events.length,2);assert.equal(home.devices.filter(d=>d.source==='xiaomi_home').length,2);
  assert.equal(home.sources.find(s=>s.id==='xiaomi_home').inventory,'stale');
  food='unavailable';await until(async()=>(await get(first)).rules.find(r=>r.entity===feederId).available===0);
@@ -282,8 +297,14 @@ test('authorized brands are discovered automatically and alerts survive cross-ph
  await until(async()=>(await get(second)).events.filter(e=>e.kind==='recovery').length>=3);
  await stop();await start();home=await get(second);assert.equal(home.rules.length,2);assert.ok(home.devices.some(d=>d.id===devId));
  assert.equal(home.devices.find(d=>d.id===devId).hidden,true);
+ assert.equal(home.devices.find(d=>d.id===devId).name,feederCustomName);
  assert.equal((await call('device-visibility',second,{...visibility,hidden:false})).data.devices.find(d=>d.id===devId).hidden,false);
  assert.equal((await get(first)).devices.find(d=>d.id===devId).hidden,false);
+ const restored=await call('device-name',second,{device:devId,name:'  '});
+ assert.equal(restored.status,200);
+ assert.equal(restored.data.name,feederName);
+ assert.equal(restored.data.originalName,feederName);
+ assert.equal((await get(first)).devices.find(d=>d.id===devId).name,feederName);
  assert.equal((await call('voice/settings')).status,401);
  assert.equal((await call('voice/settings',first,{devices:[-1]})).status,400);
  assert.equal((await call('voice/settings',first,{devices:[plug.id],apiKey:'rejected-test-key'})).status,422);
@@ -299,11 +320,22 @@ test('authorized brands are discovered automatically and alerts survive cross-ph
  assert.equal((await call('voice/command',second,{text:'不要打开客厅插座'})).status,200);
  assert.equal(commands.length,beforeVoice+2);
  assert.match((await call('voice/command',second,{text:'猫砂盆集便仓满了吗'})).data.reply,/未满/);
+ const plugCustomName='阅读角';
+ assert.equal((await call('device-name',first,{device:plug.id,name:plugCustomName})).status,200);
+ const voiceRenamed=(await call('voice/settings',second)).data;
+ assert.deepEqual(voiceRenamed.devices,[plug.id,litter.id]);
+ assert.equal(voiceRenamed.candidates.find(d=>d.id===plug.id).name,plugCustomName);
+ assert.ok((await call('voice/vocabulary',second)).data.words.includes(plugCustomName));
+ assert.equal((await call('voice/command',second,{text:'关闭'+plugCustomName})).data.reply,plugCustomName+'已执行关闭电源。');
+ assert.deepEqual(commands[beforeVoice+2],['/api/services/switch/turn_off',{entity_id:'switch.xiaomi_plug'}]);
+ assert.equal((await get(second)).devices.find(d=>d.id===plug.id).controls[0].operations[0].value,false);
  removed=true;await until(async()=>!(await get(second)).devices.some(d=>d.id===devId));
  await call('logout',first,{});assert.equal((await call('home',first)).status,401);assert.equal((await call('home',second)).status,200);
  await stop();await start('another');const other=await enter('another');assert.equal((await get(other)).devices.length,0);
  assert.equal((await call('control',other,plugCommand)).status,404);
  assert.equal((await call('device-visibility',other,{...visibility,device:plug.id})).status,404);
+ assert.equal((await call('device-name',other,{device:plug.id,name:'另一账号名称'})).status,404);
+ assert.equal((await get(second)).devices.find(d=>d.id===plug.id).name,plugCustomName);
  assert.equal((await get(other)).events.length,0);
  await stop();
  const db=new DatabaseSync(join(folder,'nesthub.sqlite'));assert.notEqual(db.prepare('SELECT secret FROM bridge').get().secret,secret);

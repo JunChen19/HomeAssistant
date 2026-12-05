@@ -18,7 +18,7 @@ import {chooseVoiceAction,validateDeepSeekKey} from './voice-deepseek.mjs';
 import {guardedAction,localBatch,petCare} from './voice-actions.mjs';
 import {handleFeed} from './voice-feed.mjs';
 import {planDialog} from './voice-dialog.mjs';
-import {localVoice,readVoiceTarget,voiceDevice,voiceTargets,voiceValue} from './voice.mjs';
+import {localVoice,readVoiceTarget,voiceAliasMatches,voiceDevice,voiceTargets,voiceValue} from './voice.mjs';
 import {createVoiceLearning,currentVoiceTarget,restrictedVoiceRequest,unsupportedDevice,voiceScope,targetIdentity} from './voice-learning.mjs';
 
 const root=dirname(fileURLToPath(import.meta.url));
@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS voice_requests(id TEXT PRIMARY KEY, created INTEGER N
 CREATE TABLE IF NOT EXISTS voice_settings(uid INTEGER PRIMARY KEY REFERENCES users, devices TEXT NOT NULL, secret TEXT);
 CREATE TABLE IF NOT EXISTS devices(id INTEGER PRIMARY KEY, uid INTEGER REFERENCES users, name TEXT, brand TEXT, image TEXT);
 CREATE TABLE IF NOT EXISTS hidden_devices(device INTEGER PRIMARY KEY REFERENCES devices ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS device_names(device INTEGER PRIMARY KEY REFERENCES devices ON DELETE CASCADE, name TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS rules(id INTEGER PRIMARY KEY, uid INTEGER REFERENCES users, device INTEGER REFERENCES devices, label TEXT, entity TEXT, bad TEXT, good TEXT, state TEXT DEFAULT '', active INTEGER DEFAULT 0, available INTEGER DEFAULT 0, seen INTEGER DEFAULT 0, UNIQUE(device,entity));
 CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER REFERENCES users, rule INTEGER, kind TEXT, title TEXT, message TEXT, time INTEGER);
 CREATE INDEX IF NOT EXISTS event_user ON events(uid,id);`);
@@ -211,8 +212,8 @@ async function poll(uid,force=false){
             .map(({id,entities})=>({id,entities:JSON.parse(entities)}));
       }
       for(const {id,entities} of washers)washerHistory.observe(id,entities,map,checked);
-      for(const r of query(`SELECT r.*,d.name,dd.listed FROM rules r JOIN devices d ON d.id=r.device
-        LEFT JOIN discovered dd ON dd.device=r.device WHERE r.uid=?`,uid)){
+      for(const r of query(`SELECT r.*,coalesce(n.name,d.name) AS name,dd.listed FROM rules r JOIN devices d ON d.id=r.device
+        LEFT JOIN discovered dd ON dd.device=r.device LEFT JOIN device_names n ON n.device=d.id WHERE r.uid=?`,uid)){
         if(r.listed===0){run('UPDATE rules SET available=0 WHERE id=?',r.id);continue;}
         const item=map.get(r.entity), state=item?.state??'unavailable';
         const valid=!['unavailable','unknown',''].includes(state)&&(!r.bad||state===r.bad||state===r.good);
@@ -264,10 +265,15 @@ async function body(req){
   try{const v=JSON.parse(Buffer.concat(parts));if(!v||typeof v!=='object'||Array.isArray(v))throw Error();return v;}catch{fail(400,'无效 JSON。');}
 }
 const activeVoice=new Set(), savingVoice=new Set(), voiceFollowUps=new Map();
+function displayDeviceName({name,customName,...row}){
+  return {...row,name:customName??name,originalName:name,...(customName?{customName}:{})};
+}
 function voiceInventory(uid){
-  return query(`SELECT d.id,d.name,d.brand,s.source,s.source_key,s.snapshot FROM discovered s JOIN devices d ON d.id=s.device
+  return query(`SELECT d.id,d.name,n.name AS customName,d.brand,s.source,s.source_key,s.snapshot
+    FROM discovered s JOIN devices d ON d.id=s.device LEFT JOIN device_names n ON n.device=d.id
     WHERE s.uid=? AND s.listed=1 AND NOT EXISTS (SELECT 1 FROM hidden_devices h WHERE h.device=d.id)
-    ORDER BY d.brand,d.name,d.id`,uid).map(row=>({...voiceDevice(row),sourceKey:row.source_key}));
+    ORDER BY d.brand,coalesce(n.name,d.name),d.id`,uid)
+    .map(row=>({...voiceDevice(displayDeviceName(row)),sourceKey:row.source_key}));
 }
 function voicePreferences(uid){
   const row=one('SELECT devices,secret FROM voice_settings WHERE uid=?',uid);
@@ -404,8 +410,14 @@ async function voiceCommand(res,uid,sessionHash,{text,followUp,conversationId=''
     if(!decision){
       if(secret){
         fromModel=true;
+        const named=voiceAliasMatches(text,devices);
+        const namedIds=new Set(named.map(({device})=>device.id));
+        const explicit=named.some(({device,alias})=>device.customAliases?.includes(alias));
+        const modelTargets=explicit?targets.filter(target=>namedIds.has(target.device.id)):targets;
+        if(explicit&&namedIds.size>1)
+          return {text,reply:'有多台设备匹配这个名称，请加上房间或说出设备的完整名称。',followUp:false};
         decision=await chooseVoiceAction({apiKey:decrypt(secret),text,previous,signal:controller.signal,
-          targets:targets.map(({id,option})=>({id,...option}))});
+          targets:modelTargets.map(({id,option})=>({id,...option}))});
       }
       else return {text,reply:'没有匹配到常用口令。可以在设置中填写 DeepSeek API Key 来理解灵活表达。',followUp:false};
     }
@@ -500,10 +512,12 @@ function home(uid){
   const state=one('SELECT * FROM discovery_state WHERE uid=?',uid);
   const bridge=one('SELECT url,last_ok,error FROM bridge WHERE uid=?',uid)||null;
   const stale=Boolean(bridge?.error||state?.error||(bridge&&(!bridge.last_ok||now()-bridge.last_ok>interval+30000)));
-  const devices=query(`SELECT d.id,d.name,d.brand,d.image,s.snapshot,h.device IS NOT NULL AS hidden
+  const devices=query(`SELECT d.id,d.name,n.name AS customName,d.brand,d.image,s.snapshot,h.device IS NOT NULL AS hidden
     FROM devices d LEFT JOIN discovered s ON s.device=d.id LEFT JOIN hidden_devices h ON h.device=d.id
+    LEFT JOIN device_names n ON n.device=d.id
     WHERE d.uid=? AND (s.listed=1 OR (s.device IS NULL AND EXISTS(SELECT 1 FROM rules r WHERE r.device=d.id)))
-    ORDER BY d.brand,d.name`,uid).map(({snapshot,...d})=>{
+    ORDER BY d.brand,coalesce(n.name,d.name),d.id`,uid).map(({snapshot,...row})=>{
+    const d=displayDeviceName(row);
     const {washer,...current}=snapshot?JSON.parse(snapshot):{};
     if(current.roborock?.kind==='washer')current.roborock.history={available:Boolean(washer),...washerHistory.page(d.id)};
     if(current.petkit?.kind==='fountain'){
@@ -756,6 +770,22 @@ function setDeviceVisibility(uid,{device,hidden}){
   if(hidden)run('INSERT OR IGNORE INTO hidden_devices(device) VALUES(?)',device);
   else run('DELETE FROM hidden_devices WHERE device=?',device);
   return home(uid);
+}
+function setDeviceName(uid,{device,name}){
+  if(!Number.isSafeInteger(device)||device<=0)fail(400,'请选择要重命名的设备。');
+  if(typeof name!=='string'||/[\p{Cc}\p{Zl}\p{Zp}]/u.test(name))fail(400,'请输入单行设备名称。');
+  const trimmed=name.trim();
+  if(trimmed.length>40)fail(400,'设备名称最多 40 个字符。');
+  const row=one(`SELECT d.id,d.name,n.name AS customName FROM devices d LEFT JOIN device_names n ON n.device=d.id
+    WHERE d.id=? AND d.uid=?`,device,uid);
+  if(!row)fail(404,'设备不存在。');
+  const customName=trimmed&&trimmed!==row.name?trimmed:null;
+  if(customName!==row.customName){
+    if(customName)run(`INSERT INTO device_names(device,name) VALUES(?,?) ON CONFLICT(device) DO UPDATE SET name=excluded.name`,device,customName);
+    else run('DELETE FROM device_names WHERE device=?',device);
+    for(const [key,value] of voiceFollowUps)if(value.uid===uid)voiceFollowUps.delete(key);
+  }
+  return displayDeviceName({...row,customName});
 }
 function refreshAfterControl(uid){
   // Wait out a read that may have begun before the command, then read again.
@@ -1035,6 +1065,7 @@ const server=http.createServer(async(req,res)=>{
     return;
   }
   if(post&&path==='/api/device-visibility')return send(200,setDeviceVisibility(uid,p));
+  if(post&&path==='/api/device-name')return send(200,setDeviceName(uid,p));
   if(post&&path==='/api/control')return send(200,await controlDevice(uid,p));
   if(post&&path==='/api/device-map')return send(200,await deviceMap(uid,p.device));
   if(post&&path==='/api/petkit-action')return send(200,await petkitAction(uid,p));

@@ -1,4 +1,4 @@
-import {localVoice, voiceValue, readVoiceTarget} from './voice.mjs';
+import {localVoice, voiceAliasMatches, voiceValue, readVoiceTarget, withoutVoiceAlias} from './voice.mjs';
 import {restrictedVoiceRequest, voiceScope, targetIdentity} from './voice-learning.mjs';
 
 const normalize = text => String(text??'').normalize('NFKC').toLowerCase().replace(/[\s，,。！？!?、]/gu,'');
@@ -39,13 +39,11 @@ const corrected = text => correctionPairs.reduce((value,[wrong,right])=>value.re
 const noAction = '当前没有可确认的设备状态或可用方案，请检查设备后再试。';
 
 function identify(phrase, devices) {
-  const aliases = devices.flatMap(device=>device.aliases
-    .filter(alias=>alias.length>=2&&phrase.includes(alias)).map(alias=>({device,alias})));
-  const longest = Math.max(0,...aliases.map(row=>row.alias.length));
-  if(longest) {
-    const matches=aliases.filter(row=>row.alias.length===longest);
+  const matches=voiceAliasMatches(phrase,devices,2);
+  if(matches.length) {
     return {devices:[...new Map(matches.map(row=>[row.device.id,row.device])).values()],
-      phrase:phrase.replace(matches[0].alias,'').replace(/^的/,'')};
+      phrase:withoutVoiceAlias(phrase,matches[0].alias).replace(/^的/,''),
+      explicit:matches.some(({device,alias})=>device.customAliases?.includes(alias))};
   }
   const areas=[...new Set(devices.map(device=>normalize(device.area)).filter(Boolean))].sort((a,b)=>b.length-a.length);
   const area=areas.find(item=>phrase.includes(item));
@@ -231,6 +229,7 @@ export async function planDialog({uid,text,alternatives=[],devices,targets,previ
       adjusted=['temperature',/[高]/.test(phrase)?1:-1];
   }
   if(adjusted&&(named.devices||contextDevice)) {
+    if(named.explicit&&named.devices.length>1)return {reply:'有多台设备使用这个名称，请说出原名称或房间。'};
     const matches=candidatesFor(targets,[adjusted],named.devices??[contextDevice]);
     if(matches.length===1)return selectedReply(matches[0].target,matches[0].value);
     if(matches.length>1)return {reply:'请说出要调节的设备全名。'};
@@ -238,9 +237,11 @@ export async function planDialog({uid,text,alternatives=[],devices,targets,previ
   }
   const exact=localVoice(text,targets);
   if(exact?.question) {
-    const matching=devices.filter(device=>localVoice(text,targets.filter(target=>target.device.id===device.id))?.targetId);
+    const matching=named.explicit&&named.devices.length>1?named.devices:
+      devices.filter(device=>localVoice(text,targets.filter(target=>target.device.id===device.id))?.targetId);
     if(matching.length>1) {
-      const choices=matching.slice(0,4).map(displayName);
+      const choices=[...new Set(matching.map(displayName))].slice(0,4);
+      if(choices.length===1)return {reply:'有多台设备使用这个名称，请说出原名称或房间。'};
       return {reply:`你指的是${choices.join('，还是')}？`,followUp:true,choices,
         state:{dialog:'clarifyDevice',request:text,scope,deviceIds:matching.map(device=>device.id)}};
     }

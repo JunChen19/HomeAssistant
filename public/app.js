@@ -1,12 +1,13 @@
 'use strict';
 const app=document.querySelector('#app'),nav=document.querySelector('nav'),native=window.NestAndroid;
-const appVersion='0.1.15';
+const appVersion='0.1.16';
 const nativeVoice=['voiceInfo','voicePress','voiceRelease','voiceCancel','voiceSpeak'].every(name=>typeof native?.[name]==='function');
 let session=native?native.account():sessionStorage.getItem('nest.name'),data=null,tab='总览',detail=0,filter='',timer,seq=0,working=false;
 let controlPending=false, autoRefreshing=false, refreshFailed=false, lastRefresh=0;
 const voiceControls=document.querySelector('.voice-controls');
 let voiceSettings=null, voiceSettingsPending=false, voiceSettingsError='', voiceSettingsRequest=0;
 let voiceSettingsDialog=null;
+let deviceNameDialog=null;
 const pending=new Map(), tabs=['总览','设备','记录','设置'];
 const sourceInfo=[
  {id:'xiaomi_home',name:'米家',integration:'Xiaomi Home',icon:'xiaomi.svg'},
@@ -38,6 +39,7 @@ async function api(path,body){
 function navBar(){nav.hidden=!session;nav.innerHTML=tabs.map(t=>'<button data-tab="'+t+'" class="'+(t===tab?'selected':'')+'">'+t+'</button>').join('');}
 function loginPage(){
  closeVoiceSettings(false);
+ closeDeviceName(false);
  nav.hidden=true;
  showVoiceControls(false);
  app.innerHTML='<div class="login"><div class="hero"><strong>我的家庭</strong><h1>登录栖家</h1></div><form id="login" class="card">'+
@@ -146,7 +148,12 @@ function devicesView(open,openHome){
  if(current){
    const branded=current.source==='xiaomi_home'||current.neakasa;
    const player=current.petkit&&petPage==='player';
-   const toolbar='<div class="row between'+(current.roborock||current.petkit?' roborock-toolbar':branded?' home-device-toolbar':'')+'"><button data-back>'+(player?'返回相册':current.petkit&&petPage==='album'?'返回喂食器':'返回设备')+'</button>'+(player?'':'<button data-sync>立即同步</button>')+'</div>';
+   const canRename=typeof current.originalName==='string'&&(!current.petkit||petPage==='device');
+   const tools=player?'':'<div class="row device-toolbar-actions">'+
+     (canRename?'<button type="button" data-device-name="'+current.id+'" aria-haspopup="dialog">重命名</button>':'')+
+     '<button data-sync>立即同步</button></div>';
+   const toolbar='<div class="row between device-toolbar'+(current.roborock||current.petkit?' roborock-toolbar':branded?' home-device-toolbar':'')+'">'+
+     '<button data-back>'+(player?'返回相册':current.petkit&&petPage==='album'?'返回喂食器':'返回设备')+'</button>'+tools+'</div>';
    const visibility='<div class="actions device-visibility">'+visibilityButton(current)+'</div>';
    if(current.roborock)return toolbar+roborockDetails(current,open)+visibility;
    if(current.petkit)return toolbar+petkitDetails(current)+(player?'':visibility);
@@ -172,6 +179,69 @@ function devicesView(open,openHome){
    data.devices.length?'<div class="card">当前没有可显示的设备。</div>':
    '<div class="card"><p>完成品牌授权并同步后，设备将显示在这里。</p><button data-tab="设置" data-brands>前往品牌授权</button></div>')+
  hiddenDevices();
+}
+function openDeviceName(id){
+ if(deviceNameDialog||working||controlPending)return;
+ const current=device(id);
+ if(typeof current?.originalName!=='string')return;
+ const dialog=document.createElement('dialog');
+ dialog.className='device-name-dialog';
+ dialog.setAttribute('aria-labelledby','device-name-title');
+ dialog.innerHTML='<h2 id="device-name-title">设备重命名</h2><form><fieldset>'+
+   '<label for="device-name-input">设备名称</label><input id="device-name-input" type="text" maxlength="40" autocomplete="off" required autofocus aria-describedby="device-name-hint">'+
+   '<p class="sub" id="device-name-hint">已授权给语音助手的设备可以用新名称下达指令。</p>'+
+   '<p class="sub">原名 · '+esc(current.originalName)+'</p><div class="actions">'+
+   '<button type="button" data-cancel-name>取消</button>'+
+   (current.customName?'<button type="button" data-reset-name>恢复原名</button>':'')+
+   '<button type="submit" class="primary">保存</button></div></fieldset><p role="status" class="info" data-name-message></p></form>';
+ const form=dialog.querySelector('form'),input=dialog.querySelector('input');
+ input.value=current.name.length<=input.maxLength?current.name:'';
+ dialog.addEventListener('cancel',event=>{event.preventDefault();closeDeviceName();});
+ dialog.querySelector('[data-cancel-name]').addEventListener('click',()=>closeDeviceName());
+ dialog.querySelector('[data-reset-name]')?.addEventListener('click',()=>void saveDeviceName(dialog,current.id,''));
+ form.addEventListener('submit',event=>{
+   event.preventDefault();event.stopPropagation();
+   const name=input.value.trim();
+   if(name)void saveDeviceName(dialog,current.id,name);
+   else{deviceNameMessage(dialog,'请输入设备名称。',true);input.focus();}
+ });
+ dialog.dataset.device=String(current.id);
+ deviceNameDialog=dialog;
+ document.body.append(dialog);
+ dialog.showModal();
+ input.select();
+}
+function closeDeviceName(restoreFocus=true){
+ const dialog=deviceNameDialog;
+ if(!dialog)return false;
+ if(restoreFocus&&dialog.querySelector('fieldset').disabled)return true;
+ dialog.close();dialog.remove();deviceNameDialog=null;
+ if(restoreFocus)app.querySelector('[data-device-name="'+dialog.dataset.device+'"]')?.focus({preventScroll:true});
+ return true;
+}
+function deviceNameMessage(dialog,text,error=false){
+ const message=dialog.querySelector('[data-name-message]');
+ message.classList.toggle('error',error);
+ message.textContent=text;
+}
+async function saveDeviceName(dialog,id,name){
+ const fields=dialog.querySelector('fieldset');
+ if(fields.disabled)return;
+ fields.disabled=true;deviceNameMessage(dialog,'正在保存…');
+ try{
+   const {name:displayName,originalName,customName}=await api('device-name',{device:id,name});
+   if(dialog!==deviceNameDialog)return;
+   data={...data,devices:data.devices.map(item=>item.id===id?{...item,name:displayName,originalName,customName}:item)};
+   fields.disabled=false;
+   draw();closeDeviceName();
+   toast(name?'设备名称已保存':'已恢复原名');
+ }catch(error){
+   if(dialog===deviceNameDialog){
+     fields.disabled=false;
+     deviceNameMessage(dialog,error.message,true);
+     dialog.querySelector('input').focus();
+   }
+ }
 }
 function settings(){
  const b=data.bridge;
@@ -299,7 +369,7 @@ function draw(){if(!session)return loginPage();navBar();if(!data)return;
    next?.focus({preventScroll:true});
  }
 }
-const editingControl=()=>editingPetkit()||document.activeElement?.matches('.control-editor input, .control-editor select');
+const editingControl=()=>deviceNameDialog||editingPetkit()||document.activeElement?.matches('.control-editor input, .control-editor select');
 async function refresh(automatic=false){
  const before=session,previous=data;
  const next=await api('home');
@@ -410,6 +480,7 @@ document.addEventListener('click',async e=>{
     return;
   }
   if(b.dataset.device){tab='设备';detail=Number(b.dataset.device);resetPetkitDetail();draw();window.scrollTo(0,0);return;}
+  if(b.dataset.deviceName)return openDeviceName(Number(b.dataset.deviceName));
   if(Object.hasOwn(b.dataset,'filter')){
     filter=b.dataset.filter;draw();app.querySelector('.filters [aria-pressed="true"]')?.focus({preventScroll:true});return;
   }
@@ -446,7 +517,7 @@ window.nestUpdateChanged=()=>{
 window.nestPushChanged=()=>{if(session&&tab==='设置')draw();};
 window.nestVoiceChanged=updateNativeVoice;
 window.nestResume=()=>{void refreshVisible();};
-window.nestBack=()=>{if(closeVoiceSettings()||closeVoiceConversation())return true;if(petPage==='player'){closePetPlayer();return true;}if(petPage==='album'){resetPetkitDetail();draw();return true;}if(detail){detail=0;resetPetkitDetail();draw();return true;}if(session&&tab!=='总览'){tab='总览';draw();return true;}return false;};
+window.nestBack=()=>{if(closeDeviceName()||closeVoiceSettings()||closeVoiceConversation())return true;if(petPage==='player'){closePetPlayer();return true;}if(petPage==='album'){resetPetkitDetail();draw();return true;}if(detail){detail=0;resetPetkitDetail();draw();return true;}if(session&&tab!=='总览'){tab='总览';draw();return true;}return false;};
 async function loadHome(){try{await refresh();}catch(e){if(!session)return failure(e);resetVoice();showVoiceControls(false);app.innerHTML='<div class="card"><h2>家庭服务暂时不可达</h2><p>'+esc(e.message)+'</p><button data-retry>重试</button> <button data-localexit>退出本机并更换地址</button></div>';nav.hidden=true;}}
 if(session)loadHome();else loginPage();
 document.addEventListener('visibilitychange',()=>{if(document.hidden)cancelVoiceCapture();else void refreshVisible();});

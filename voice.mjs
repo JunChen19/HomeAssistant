@@ -60,10 +60,11 @@ function safeOperations(device, group) {
   if(!['xiaomi_home','roborock'].includes(device.source)||group.remote) return [];
   const domain=group.entity.split('.')[0];
   if(device.source==='roborock'&&!(device.roborock?.kind==='vacuum'&&domain==='vacuum')) return [];
-  if(/门锁|门禁|阀门|报警|防盗|断路器|总闸|燃气|lock|valve|alarm|breaker/i.test(`${device.name} ${group.name??''}`))return [];
+  if(/门锁|门禁|阀门|报警|防盗|断路器|总闸|燃气|lock|valve|alarm|breaker/i.test(`${device.originalName} ${group.name??''}`))return [];
   const primary=xiaomiDomains[device.xiaomi?.kind];
   if(primary&&!primary.includes(domain))return [];
-  const riskyHeat=/取暖|热水器|电暖|暖风|heater|kettle/i.test(`${device.name} ${device.model}`)&&!/空调|aircondition|\.airc\./i.test(`${device.name} ${device.model}`);
+  const hardware=`${device.originalName} ${device.model}`;
+  const riskyHeat=/取暖|热水器|电暖|暖风|heater|kettle/i.test(hardware)&&!/空调|aircondition|\.airc\./i.test(hardware);
   if(riskyHeat&&domain!=='climate') return [];
   return group.operations.flatMap(op=>{
     if(!controlsByDomain[domain]?.includes(op.key)||op.confirm) return [];
@@ -80,22 +81,51 @@ function safeOperations(device, group) {
   });
 }
 
+function areaAliases(area, names) {
+  return [...new Set(names.filter(Boolean).flatMap(name=>area?[name,area+name,area+'的'+name]:[name]).map(normalize).filter(Boolean))];
+}
+
 export function voiceDevice(row) {
-  const device={...JSON.parse(row.snapshot),id:row.id,source:row.source,name:row.name,brand:row.brand};
+  const device={...JSON.parse(row.snapshot),id:row.id,source:row.source,name:row.name,
+    originalName:row.originalName??row.name,brand:row.brand};
   const kind=device.roborock?.kind||device.petkit?.kind||(device.neakasa?'litter':device.xiaomi?.kind);
-  const type=kind==='heater'&&/空调|aircondition|\.airc\./i.test(`${device.name} ${device.model}`)?'空调':types[kind];
+  const type=kind==='heater'&&/空调|aircondition|\.airc\./i.test(`${device.originalName} ${device.model}`)?'空调':types[kind];
   const controls=(device.controls??[]).flatMap(group=>safeOperations(device,group).map(operation=>({entity:group.entity,operation})));
   const common={feeder:['粮机'],fountain:['宠物饮水机'],litter:['猫厕所'],vacuum:['扫地机器人'],dock:['充电基座'],speaker:['音响']};
-  const names=[device.name,type,...(common[kind]??[])].filter(Boolean);
-  const aliases=names.flatMap(name=>device.area?[name,device.area+name,device.area+'的'+name]:[name]).map(normalize);
-  return {...device,aliases:[...new Set(aliases)],reads:readouts(device),voiceControls:controls};
+  const nameAliases=areaAliases(device.area,[device.name,device.originalName]);
+  const customAliases=areaAliases(device.area,[row.customName]);
+  const aliases=[...new Set([...nameAliases,...areaAliases(device.area,[type,...(common[kind]??[])])])];
+  return {...device,nameAliases,customAliases,aliases,reads:readouts(device),voiceControls:controls};
+}
+
+function bestVoiceAliases(matches) {
+  const longest=Math.max(0,...matches.map(({alias})=>alias.length));
+  const longestMatches=matches.filter(({alias})=>alias.length===longest);
+  if(longestMatches.some(({device,alias})=>device.customAliases?.includes(alias))) {
+    return longestMatches.filter(({device,alias})=>
+      device.nameAliases?.includes(alias)||normalize(device.name)===alias);
+  }
+  return longestMatches;
+}
+
+export function voiceAliasMatches(text, devices, minLength=1) {
+  const phrase=normalize(text);
+  return bestVoiceAliases(devices.flatMap(device=>(device.aliases??[normalize(device.name)])
+    .filter(alias=>alias&&(alias.length>=minLength||device.customAliases?.includes(alias))&&phrase.includes(alias))
+    .map(alias=>({device,alias}))));
+}
+
+export function withoutVoiceAlias(phrase, alias) {
+  const offset=phrase.indexOf(alias);
+  return offset<0?phrase:phrase.slice(0,offset)+phrase.slice(offset+alias.length).replace(/^的/u,'');
 }
 
 export function voiceTargets(devices) {
   const targets=[];
   const add=(device, action, handle, value)=>{
-    const {name:deviceName,area}=device;
-    targets.push({id:`a${targets.length+1}`,device,action,handle,option:{deviceName,area,action,...(value&&{value})}});
+    const {name:deviceName,originalName,area}=device;
+    targets.push({id:`a${targets.length+1}`,device,action,handle,option:{deviceName,area,action,
+      ...(originalName&&originalName!==deviceName&&{originalDeviceName:originalName}),...(value&&{value})}});
   };
   for(const device of devices) {
     for(const [key,label] of device.reads)add(device,`查询${label}`,{read:key});
@@ -177,20 +207,24 @@ function phraseValue(target, phrase) {
 
 export function localVoice(text, targets) {
   const phrase=normalize(text).replace(/^(?:请|帮我)/u,'').replace(/(?:一下|吧)$/u,'');
+  const devices=[...new Set(targets.map(target=>target.device))];
+  const named=voiceAliasMatches(phrase,devices);
+  const explicit=named.some(({device,alias})=>device.customAliases?.includes(alias));
+  const allowed=new Set(named.map(({device})=>device));
   const matches=[];
   for(const target of targets) {
+    if(explicit&&!allowed.has(target.device))continue;
     for(const alias of target.device.aliases) {
       if(!alias||!phrase.includes(alias))continue;
-      const offset=phrase.indexOf(alias);
-      const value=phraseValue(target,phrase.slice(0,offset)+phrase.slice(offset+alias.length));
-      if(value)matches.push({targetId:target.id,...value,device:target.device,score:alias.length});
+      const value=phraseValue(target,withoutVoiceAlias(phrase,alias));
+      if(value)matches.push({targetId:target.id,...value,device:target.device,alias});
     }
   }
   if(!matches.length)return null;
-  const best=Math.max(...matches.map(match=>match.score));
-  const distinct=[...new Map(matches.filter(match=>match.score===best).map(match=>[match.targetId,match])).values()];
-  if(distinct.length===1)return {targetId:distinct[0].targetId,value:distinct[0].value};
-  const labels=[...new Set(distinct.map(({device})=>`${device.area?device.area+'的':''}${device.name}`))].slice(0,4);
+  const distinct=[...new Map(bestVoiceAliases(matches).map(match=>[match.targetId,match])).values()];
+  if(distinct.length===1&&(!explicit||allowed.size===1))return {targetId:distinct[0].targetId,value:distinct[0].value};
+  const possible=explicit?allowed:distinct.map(({device})=>device);
+  const labels=[...new Set([...possible].map(device=>`${device.area?device.area+'的':''}${device.name}`))].slice(0,4);
   return {question:labels.length>1?`你指的是${labels.join('，还是')}？`:'这台设备有多个同类控制，请说得更具体一些？'};
 }
 

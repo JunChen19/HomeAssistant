@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {planDialog} from '../voice-dialog.mjs';
-import {voiceDevice,voiceTargets} from '../voice.mjs';
+import {localVoice,voiceDevice,voiceTargets} from '../voice.mjs';
 import {voiceScope} from '../voice-learning.mjs';
 
 function device(id,source,name,data){
@@ -102,4 +102,27 @@ test('ambiguous commands accept a follow-up room selection',async()=>{
   assert.deepEqual(first.choices,['客厅的风扇','卧室的风扇']);
   const next=await planDialog({text:'卧室',devices,targets,previous:first.state});
   assert.equal(targets.find(t=>t.id===next.decision.targetId).device.id,2);
+});
+
+test('custom names preserve provider aliases and cannot change hardware safety or select a homonym',async()=>{
+  const make=(id,name,originalName,area,kind='plug')=>voiceDevice({id,name,originalName,
+    customName:name===originalName?undefined:name,source:'xiaomi_home',snapshot:JSON.stringify({
+      area,status:'online',xiaomi:{kind},controls:[{entity:'switch.demo'+id,
+        operations:[{key:'power',kind:'power',canTurnOn:true,canTurnOff:true}]}],
+    })});
+  const devices=[make(1,'阅读灯','灯光插座','书房'),make(2,'阅读灯','床头插座','卧室')];
+  const targets=voiceTargets(devices);
+  const invoke=text=>planDialog({text,devices,targets});
+  assert.deepEqual((await invoke('打开阅读灯')).choices,['书房的阅读灯','卧室的阅读灯']);
+  const selected=text=>targets.find(t=>t.id===localVoice(text,targets)?.targetId)?.device.id;
+  assert.equal(selected('打开书房的阅读灯'),1);
+  assert.equal(selected('打开床头插座'),2);
+  const risky=make(3,'普通插座','燃气阀门','客厅');
+  assert.equal(risky.voiceControls.length,0);
+  assert.ok(risky.aliases.includes('燃气阀门'));
+  const category=make(4,'演示插座','演示插座','演示房间');
+  const custom=make(5,'插座','演示开关','书房');
+  const categoryTargets=voiceTargets([category,custom]);
+  assert.equal(categoryTargets.find(t=>t.id===localVoice('打开插座',categoryTargets)?.targetId).device.id,5);
+  assert.equal(categoryTargets.find(t=>t.id===localVoice('打开演示房间插座',categoryTargets)?.targetId).device.id,4);
 });

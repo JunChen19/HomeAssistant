@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {handleFeed} from '../voice-feed.mjs';
+import {voiceDevice} from '../voice.mjs';
 
 const feeder=(id=1,name='测试喂食器')=>({id,name,source:'petkit',sourceKey:'demo'+id,status:'online',
   aliases:[name,'喂食器'],petkit:{kind:'feeder',hoppers:[{feed:{available:true}},{feed:{available:true}}]}});
@@ -71,4 +72,20 @@ test('only direct utterances execute and competing recognition candidates requir
   }
   await ask('二号仓出两份');
   assert.deepEqual(calls.at(-1).servings,[{hopper:2,amount:2}]);
+});
+
+test('calls the customized feeder by either name and never treats another device alias as a feeding command',async()=>{
+  const makeFeeder=(id,name,originalName,area)=>({...voiceDevice({id,name,customName:name,originalName,source:'petkit',
+    snapshot:JSON.stringify({petkit:feeder().petkit,area,status:'online'})}),sourceKey:'demo'+id});
+  const devices=[makeFeeder(1,'团团','喂食器甲','客厅'),makeFeeder(2,'团团','喂食器乙','书房'),
+    voiceDevice({id:3,name:'加餐',customName:'加餐',originalName:'插座丙',source:'xiaomi_home',snapshot:'{}'})];
+  const {ask,calls}=setup(devices);
+  assert.equal(await ask('打开加餐'),null);
+  assert.equal(calls.length,0);
+  assert.equal((await ask('给团团出粮')).followUp,true);
+  assert.equal(calls.length,0);
+  await ask('给书房的团团出粮');
+  assert.equal(calls.at(-1).id,2);
+  await ask('给喂食器甲出粮');
+  assert.equal(calls.at(-1).id,1);
 });
