@@ -2,15 +2,15 @@ package cn.nesthub.home;
 
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
+import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
 import android.net.Uri;
 import android.os.Build;
-import android.os.SystemClock;
 import android.provider.Settings;
-import android.widget.Toast;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -28,24 +28,32 @@ import org.json.JSONObject;
 
 final class AppUpdate {
     static final int INSTALL_PERMISSION = 62;
-    private static final long CHECK_INTERVAL = 30 * 60 * 1000L;
+    static final String REQUIRED_UPDATE = "requiredUpdate";
     private static final int MAX_APK_SIZE = 32 * 1024 * 1024;
     private static final int SIGNING_FLAGS = Build.VERSION.SDK_INT >= 28
             ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
 
     private final Activity activity;
     private final Runnable changed;
+    private final Runnable sessionExpired;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final PackageInfo installed;
     private volatile String info;
+    private volatile boolean blocked;
     private String phase;
+    private String summary;
+    private String requiredServer = "";
+    private Release required;
+    private Release ready;
+    private boolean downloadable;
     private int generation;
-    private long nextCheck;
     private boolean waitingForPermission;
+    private boolean checkAfterDownload;
 
-    AppUpdate(Activity activity, Runnable changed) {
+    AppUpdate(Activity activity, Runnable changed, Runnable sessionExpired) {
         this.activity = activity;
         this.changed = changed;
+        this.sessionExpired = sessionExpired;
         try {
             installed = activity.getPackageManager().getPackageInfo(activity.getPackageName(), SIGNING_FLAGS);
         } catch (PackageManager.NameNotFoundException e) {
@@ -55,60 +63,227 @@ final class AppUpdate {
     }
 
     String info() { return info; }
+    boolean blocksUse() { return blocked; }
+    boolean hasRequiredUpdate() { return required != null; }
+    boolean canChangeServer() { return blocked && required == null && "idle".equals(phase); }
+    String installedVersion() { return installed.versionName; }
+    String requiredVersion() { return required == null ? "" : required.version; }
+    String summary() { return summary; }
+    String phase() { return phase; }
 
     void action() {
+        requiredChanged();
         if ("ready".equals(phase)) install();
-        else check(true);
+        else if (downloadable && "idle".equals(phase)) prepareDownload();
+        else check();
     }
 
-    void check(boolean manual) {
-        if (waitingForPermission || "checking".equals(phase) || "downloading".equals(phase)) return;
-        if (!manual && SystemClock.elapsedRealtime() < nextCheck) return;
+    String actionLabel() {
+        if ("ready".equals(phase)) return "安装更新";
+        return downloadable ? "下载更新" : "重试";
+    }
+
+    void check() {
+        if ("downloading".equals(phase)) {
+            checkAfterDownload = true;
+            return;
+        }
+        if (waitingForPermission || "checking".equals(phase)) return;
         JSONObject auth = Local.auth(activity);
         if (!auth.has("token")) return;
+        syncRequired(auth.optString("server"));
+        Release known = required, alreadyVerified = ready;
+        blocked = true;
+        downloadable = false;
         int request = ++generation;
-        nextCheck = SystemClock.elapsedRealtime() + CHECK_INTERVAL;
         setState("checking", "正在检查更新…", true);
-        worker.execute(() -> checkRelease(auth, request));
+        worker.execute(() -> checkRelease(auth, request, known, alreadyVerified));
     }
 
     void signedOut() {
         generation++;
         waitingForPermission = false;
-        nextCheck = 0;
+        checkAfterDownload = false;
+        blocked = false;
+        requiredServer = "";
+        required = null;
+        ready = null;
+        downloadable = false;
         setState("idle", "", true);
     }
 
-    void close() { worker.shutdownNow(); }
+    void close() {
+        generation++;
+        worker.shutdownNow();
+    }
 
-    private void checkRelease(JSONObject auth, int request) {
+    static SharedPreferences prefs(Context context) {
+        // A new login must still honor a release already seen on this server.
+        return context.getSharedPreferences("nest-android-update", Context.MODE_PRIVATE);
+    }
+
+    static long installedVersionCode(Context context) {
+        try {
+            return versionCode(context.getPackageManager().getPackageInfo(context.getPackageName(), 0));
+        } catch (PackageManager.NameNotFoundException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    static synchronized boolean recordRequired(Context context, String server, JSONObject manifest) {
+        long installedCode = installedVersionCode(context);
+        try {
+            Release release = new Release(manifest);
+            if (release.code <= installedCode) return false;
+            Release previous = readRequired(context, server, installedCode);
+            if (previous != null && previous.code > release.code) return false;
+            if (release.matches(previous)) return true;
+            JSONObject item = new JSONObject().put("server", server).put("version", release.version)
+                    .put("versionCode", release.code).put("size", release.size).put("sha256", release.sha256);
+            prefs(context).edit().putString(REQUIRED_UPDATE, item.toString()).commit();
+            return true;
+        } catch (JSONException | UpdateException invalid) {
+            return false;
+        }
+    }
+
+    private static Release readRequired(Context context, String server, long installedCode) {
+        try {
+            JSONObject record = new JSONObject(prefs(context).getString(REQUIRED_UPDATE, "{}"));
+            if (!server.equals(record.optString("server"))) return null;
+            Release release = new Release(record);
+            return release.code > installedCode ? release : null;
+        } catch (JSONException | UpdateException invalid) {
+            return null;
+        }
+    }
+
+    void requiredChanged() {
+        JSONObject auth = Local.auth(activity);
+        if (!auth.has("token")) return;
+        Release previous = required;
+        syncRequired(auth.optString("server"));
+        if (required == null || required.matches(previous)) return;
+        blocked = true;
+        if ("checking".equals(phase) || "downloading".equals(phase)) changed.run();
+        else showRequired(true, "请更新后继续使用栖家。");
+    }
+
+    private void syncRequired(String server) {
+        Release stored = readRequired(activity, server, versionCode(installed));
+        if (!server.equals(requiredServer) || required == null || (stored != null && stored.code >= required.code)) {
+            required = stored;
+        }
+        requiredServer = server;
+    }
+
+    private void checkRelease(JSONObject auth, int request, Release known, Release alreadyVerified) {
+        Release cached = restoreCachedPackage(known, alreadyVerified);
         try {
             String server = auth.getString("server"), token = auth.getString("token");
             Net.Reply response = Net.call(server, token, "android-update", "GET", new JSONObject());
-            if (response.status == 404) {
-                report(request, "idle", "家庭服务器暂未发布安卓更新。", false);
+            if (response.status == 401) {
+                forSession(request, auth, sessionExpired);
                 return;
             }
-            if (response.status != 200) throw new IOException();
-            Release release = new Release(new JSONObject(response.text));
-            if (release.code <= versionCode(installed)) {
-                report(request, "idle", "当前已是最新版本。", false);
-                return;
-            }
-            File apk = UpdatePackageProvider.apkFile(activity);
-            boolean download = !apk.isFile() || apk.length() != release.size || !checksum(apk).equals(release.sha256);
-            if (download) {
-                report(request, "downloading", "正在下载 " + release.version + "…", false);
-                download(server, token, release, apk);
+            JSONObject manifest = new JSONObject(response.text);
+            if (response.status == 200) {
+                Release release = new Release(manifest);
+                forSession(request, auth, () -> checked(server, release, manifest, cached));
+            } else if (response.status == 404 &&
+                    ("ANDROID_UPDATE_NOT_PUBLISHED".equals(manifest.optString("code")) ||
+                     "家庭服务器暂未发布安卓更新。".equals(manifest.optString("error")))) {
+                forSession(request, auth, () -> checked(server, null, null, cached));
             } else {
-                verifyPackage(apk, release);
+                throw new IOException();
             }
-            report(request, "ready", "新版 " + release.version + " 已下载。", download);
-        } catch (UpdateException e) {
-            report(request, "idle", e.getMessage(), false);
         } catch (Exception e) {
-            report(request, "idle", "更新失败，请确认家庭服务器可访问后重试。", false);
+            String message = e instanceof UpdateException ? e.getMessage() :
+                    "无法核对当前版本，请连接家庭服务器后重试。";
+            forSession(request, auth, () -> {
+                ready = cached;
+                showRequired(false, message);
+            });
         }
+    }
+
+    private void checked(String server, Release release, JSONObject manifest, Release cached) {
+        long installedCode = versionCode(installed);
+        if (release != null && release.code > installedCode && (required == null || release.code >= required.code)) {
+            required = release;
+            recordRequired(activity, server, manifest);
+        }
+        syncRequired(server);
+        ready = cached;
+        if (required != null) {
+            boolean available = required.matches(release);
+            showRequired(available, available ? "请更新后继续使用栖家。" :
+                    "所需版本暂时无法下载，请稍后重试。");
+            return;
+        }
+        blocked = false;
+        ready = null;
+        downloadable = false;
+        setState("idle", release == null ? "家庭服务器暂未发布安卓更新。" : "当前已是最新版本。", true);
+    }
+
+    private void showRequired(boolean available, String message) {
+        downloadable = available;
+        boolean canInstall = required != null && required.matches(ready) && UpdatePackageProvider.apkFile(activity).isFile();
+        setState(canInstall ? "ready" : "idle", canInstall ? "安装包已就绪，请在系统界面完成安装。" : message, true);
+    }
+
+    private void prepareDownload() {
+        JSONObject auth = Local.auth(activity);
+        if (!auth.has("token") || required == null) return;
+        Release release = required;
+        int request = ++generation;
+        setState("downloading", "正在下载并校验安装包…", true);
+        worker.execute(() -> {
+            try {
+                File apk = UpdatePackageProvider.apkFile(activity);
+                if (!isCachedPackage(apk, release)) {
+                    download(auth.getString("server"), auth.getString("token"), release, apk);
+                }
+                forSession(request, auth, () -> {
+                    ready = release;
+                    downloadFinished(true, "服务器上的版本已更新，请下载新版安装包。");
+                });
+            } catch (SessionExpiredException e) {
+                forSession(request, auth, sessionExpired);
+            } catch (ReleaseChangedException e) {
+                forSession(request, auth, () -> downloadFinished(!release.matches(required), e.getMessage()));
+            } catch (Exception e) {
+                String message = e instanceof UpdateException ? e.getMessage() :
+                        "下载失败，请确认家庭服务器可访问后重试。";
+                forSession(request, auth, () -> downloadFinished(true, message));
+            }
+        });
+    }
+
+    private void downloadFinished(boolean available, String message) {
+        showRequired(available, message);
+        if (checkAfterDownload) {
+            checkAfterDownload = false;
+            check();
+        }
+    }
+
+    private Release restoreCachedPackage(Release known, Release alreadyVerified) {
+        if (known == null) return null;
+        File apk = UpdatePackageProvider.apkFile(activity);
+        if (known.matches(alreadyVerified) && apk.isFile()) return known;
+        try {
+            return isCachedPackage(apk, known) ? known : null;
+        } catch (Exception unavailable) {
+            return null;
+        }
+    }
+
+    private boolean isCachedPackage(File apk, Release release) throws Exception {
+        if (!apk.isFile() || apk.length() != release.size || !checksum(apk).equals(release.sha256)) return false;
+        verifyPackage(apk, release);
+        return true;
     }
 
     private void download(String server, String token, Release release, File apk) throws Exception {
@@ -117,7 +292,8 @@ final class AppUpdate {
         File pending = null;
         try {
             int status = connection.getResponseCode();
-            if (status == 409) throw new UpdateException("服务器上的版本已变更，请重新检查更新。");
+            if (status == 401) throw new SessionExpiredException();
+            if (status == 409) throw new ReleaseChangedException();
             if (status != 200) throw new IOException();
             pending = File.createTempFile("nesthub-update-", ".apk", apk.getParentFile());
             try (InputStream input = connection.getInputStream(); FileOutputStream output = new FileOutputStream(pending)) {
@@ -175,16 +351,18 @@ final class AppUpdate {
         return info.signingInfo == null ? null : info.signingInfo.getApkContentsSigners();
     }
 
-    private void report(int request, String phase, String summary, boolean downloaded) {
+    private void forSession(int request, JSONObject auth, Runnable result) {
         activity.runOnUiThread(() -> {
             if (request != generation || activity.isDestroyed()) return;
-            setState(phase, summary, true);
-            if (downloaded) Toast.makeText(activity, "新版栖家已下载，可在设置中安装。", Toast.LENGTH_LONG).show();
+            if (!auth.optString("token").equals(Local.auth(activity).optString("token"))) return;
+            syncRequired(auth.optString("server"));
+            result.run();
         });
     }
 
     private void setState(String phase, String summary, boolean notify) {
         this.phase = phase;
+        this.summary = summary;
         try {
             info = new JSONObject().put("version", installed.versionName).put("phase", phase)
                     .put("summary", summary).toString();
@@ -197,7 +375,7 @@ final class AppUpdate {
     private void install() {
         if (!UpdatePackageProvider.apkFile(activity).isFile()) {
             setState("idle", "安装包已清理，请重新下载。", true);
-            check(true);
+            check();
             return;
         }
         try {
@@ -219,6 +397,7 @@ final class AppUpdate {
     void permissionReturned() {
         boolean waiting = waitingForPermission;
         waitingForPermission = false;
+        requiredChanged();
         if (!waiting || !"ready".equals(phase)) return;
         if (activity.getPackageManager().canRequestPackageInstalls()) install();
         else setState("ready", "请允许栖家安装应用后重试。", true);
@@ -233,9 +412,25 @@ final class AppUpdate {
             sha256 = info.getString("sha256");
             code = info.getLong("versionCode");
             size = info.getLong("size");
-            if (!version.matches("[0-9]+\\.[0-9]+\\.[0-9]+") || !sha256.matches("[a-f0-9]{64}") ||
+            if (!isInteger(info.get("versionCode")) || !isInteger(info.get("size")) ||
+                    !version.matches("[0-9]+\\.[0-9]+\\.[0-9]+") || !sha256.matches("[a-f0-9]{64}") ||
                     code <= 0 || size <= 0 || size > MAX_APK_SIZE) throw new UpdateException("服务器上的更新信息无效。");
         }
+
+        private static boolean isInteger(Object value) {
+            return value instanceof Integer || value instanceof Long;
+        }
+
+        boolean matches(Release other) {
+            return other != null && code == other.code && size == other.size &&
+                    version.equals(other.version) && sha256.equals(other.sha256);
+        }
+    }
+
+    private static final class SessionExpiredException extends IOException {}
+
+    private static final class ReleaseChangedException extends IOException {
+        ReleaseChangedException() { super("服务器上的版本已变更，请重新检查更新。"); }
     }
 
     private static final class UpdateException extends IOException {

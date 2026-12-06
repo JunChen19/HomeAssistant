@@ -1,6 +1,6 @@
 'use strict';
 const app=document.querySelector('#app'),nav=document.querySelector('nav'),native=window.NestAndroid;
-const appVersion='0.1.20';
+const appVersion='0.1.21';
 const nativeVoice=['voiceInfo','voicePress','voiceRelease','voiceCancel','voiceSpeak'].every(name=>typeof native?.[name]==='function');
 let session=native?native.account():sessionStorage.getItem('nest.name'),data=null,tab='总览',detail=0,filter='',timer,seq=0,working=false;
 let controlPending=false, autoRefreshing=false, refreshFailed=false, lastRefresh=0;

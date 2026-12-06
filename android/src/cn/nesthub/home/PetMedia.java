@@ -242,6 +242,7 @@ final class PetMedia {
     }
 
     private void toast(String text){activity.runOnUiThread(()->{if(!activity.isDestroyed())Toast.makeText(activity,text,Toast.LENGTH_LONG).show();});}
+    void hideSaveProgress(){if(saveDialog!=null)saveDialog.dismiss();}
     void close(){
         if(saveDialog!=null){saveDialog.dismiss();saveDialog=null;}
         downloads.shutdownNow();

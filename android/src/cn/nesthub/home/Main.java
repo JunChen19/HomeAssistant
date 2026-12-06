@@ -7,6 +7,7 @@ import android.os.*;
 import android.graphics.Color;
 import android.net.Uri;
 import android.view.*;
+import android.view.inputmethod.InputMethodManager;
 import android.webkit.*;
 import android.widget.FrameLayout;
 import android.widget.Toast;
@@ -18,6 +19,15 @@ import org.json.*;
 public class Main extends Activity {
     private WebView web;
     private AppUpdate updates;
+    private UpdateGate updateGate;
+    private boolean webLoaded;
+    private boolean webCommitted;
+    private AlertDialog webConfirmation;
+    private Runnable pendingLoginReply;
+    private final Handler ui=new Handler(Looper.getMainLooper());
+    private final SharedPreferences.OnSharedPreferenceChangeListener updateListener=(prefs,key)->{
+        if(AppUpdate.REQUIRED_UPDATE.equals(key))ui.post(()->{if(!isDestroyed())updates.requiredChanged();});
+    };
     private PetMedia petMedia;
     private PetPlayback petPlayback;
     private VoiceInput voice;
@@ -29,7 +39,7 @@ public class Main extends Activity {
     @Override public void onCreate(Bundle state){
         super.onCreate(state);Listener.channels(this);
         pendingVoiceCsv=(String)getLastNonConfigurationInstance();
-        web=new WebView(this);web.setBackgroundColor(Color.rgb(244,247,244));
+        web=new WebView(this);web.setBackgroundColor(Color.rgb(244,247,244));web.setVisibility(View.GONE);
         FrameLayout container=new FrameLayout(this);
         container.setBackgroundColor(Color.rgb(244,247,244));
         container.addView(web,new FrameLayout.LayoutParams(-1,-1));
@@ -44,54 +54,133 @@ public class Main extends Activity {
         getWindow().setStatusBarColor(Color.rgb(244,247,244));
         web.getSettings().setJavaScriptEnabled(true);web.getSettings().setDomStorageEnabled(false);
         web.getSettings().setAllowFileAccess(false);web.getSettings().setAllowContentAccess(false);
-        web.getSettings().setSupportMultipleWindows(false);web.setWebChromeClient(new WebChromeClient());
+        web.getSettings().setSupportMultipleWindows(false);
+        web.setWebChromeClient(new WebChromeClient(){
+            @Override public boolean onJsConfirm(WebView view,String url,String text,JsResult result){
+                if(updates.blocksUse()){result.cancel();return true;}
+                AlertDialog dialog=new AlertDialog.Builder(Main.this).setTitle("栖家").setMessage(text)
+                    .setPositiveButton(android.R.string.ok,(ignored,which)->result.confirm())
+                    .setNegativeButton(android.R.string.cancel,(ignored,which)->result.cancel()).create();
+                dialog.setOnCancelListener(ignored->result.cancel());
+                dialog.setOnDismissListener(ignored->{if(webConfirmation==dialog)webConfirmation=null;});
+                webConfirmation=dialog;
+                dialog.show();
+                return true;
+            }
+        });
         petMedia=new PetMedia(this);
         petPlayback=new PetPlayback(this,worker,petMedia);
         web.setWebViewClient(new WebViewClient(){
             @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){return true;}
+            @Override public void onPageCommitVisible(WebView v,String url){
+                webCommitted=true;
+                if(!updates.blocksUse())web.setVisibility(View.VISIBLE);
+            }
             @Override public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest r){
                 String path=r.getUrl().getPath();
                 if("https".equals(r.getUrl().getScheme())&&"appassets.androidplatform.net".equals(r.getUrl().getHost())&&path!=null&&path.matches("/[a-zA-Z0-9_/.-]+")&&!path.contains("..")){
-                    if(path.startsWith("/api/petkit-media/"))return petMedia.open(r,path.substring(5));
+                    if(path.startsWith("/api/petkit-media/")){
+                        if(updates.blocksUse())return new WebResourceResponse("text/plain","UTF-8",null);
+                        return petMedia.open(r,path.substring(5));
+                    }
                     String mime=path.endsWith(".js")?"application/javascript":path.endsWith(".css")?"text/css":path.endsWith(".svg")?"image/svg+xml":path.endsWith(".jpg")?"image/jpeg":"text/html";
                     try{return new WebResourceResponse(mime,"UTF-8",getAssets().open(path.substring(1)));}catch(IOException ignored){}
                 }
                 return new WebResourceResponse("text/plain","UTF-8",new ByteArrayInputStream(new byte[0]));
             }
         });
-        updates=new AppUpdate(this,()->web.evaluateJavascript("window.nestUpdateChanged && window.nestUpdateChanged()",null));
+        updates=new AppUpdate(this,this::renderUpdateGate,this::updateSessionExpired);
+        updateGate=new UpdateGate(this,updates::action,()->{if(updates.canChangeServer())returnToLogin();});
+        container.addView(updateGate,new FrameLayout.LayoutParams(-1,-1));
         voice=new VoiceInput(this,()->web.evaluateJavascript("window.nestVoiceChanged && window.nestVoiceChanged()",null));
+        AppUpdate.prefs(this).registerOnSharedPreferenceChangeListener(updateListener);
         web.addJavascriptInterface(new Bridge(),"NestAndroid");setContentView(container);
-        web.loadUrl("https://appassets.androidplatform.net/index.html");
-        if(Local.prefs(this).getBoolean("enabled",false)&&Listener.permitted(this))
+        if(Local.prefs(this).getBoolean("enabled",false)&&Listener.canReceive(this))
             startForegroundService(new Intent(this,Listener.class));
+    }
+    private void renderUpdateGate(){
+        if(isDestroyed())return;
+        boolean wasBlocked=updateGate.getVisibility()==View.VISIBLE;
+        updateGate.show(updates);
+        if(updates.blocksUse()){
+            if(!wasBlocked){
+                getSystemService(InputMethodManager.class).hideSoftInputFromWindow(web.getWindowToken(),0);
+                if(webConfirmation!=null)webConfirmation.cancel();
+                voice.cancel();
+                petPlayback.close();
+                petMedia.hideSaveProgress();
+            }
+            web.setVisibility(View.GONE);
+            return;
+        }
+        if(!webLoaded){
+            webLoaded=true;
+            webCommitted=false;
+            web.setVisibility(View.INVISIBLE);
+            web.loadUrl("https://appassets.androidplatform.net/index.html");
+        }else if(webCommitted){
+            web.setVisibility(View.VISIBLE);
+        }
+        if(pendingLoginReply!=null){
+            Runnable reply=pendingLoginReply;pendingLoginReply=null;reply.run();
+        }else if(wasBlocked)resumeWeb();
+        web.evaluateJavascript("window.nestUpdateChanged && window.nestUpdateChanged()",null);
+    }
+    private void resumeWeb(){
+        voice.refreshVocabulary();
+        web.evaluateJavascript("window.nestResume && window.nestResume()",null);
+    }
+    private void clearSession(){
+        Local.clear(this);stopService(new Intent(this,Listener.class));
+        getSystemService(NotificationManager.class).cancelAll();
+    }
+    private void resetSessionViews(){
+        voice.cancel();voice.refreshVocabulary();pendingVoiceCsv=null;petPlayback.close();
+        pendingLoginReply=null;updates.signedOut();
+    }
+    private void returnToLogin(){
+        clearSession();
+        webLoaded=false;
+        resetSessionViews();
+    }
+    private void updateSessionExpired(){
+        returnToLogin();
+        message("家庭登录已过期，请重新登录。");
+    }
+    private void whenUsable(Runnable action){
+        runOnUiThread(()->{
+            if(!isDestroyed()&&!isFinishing()&&!updates.blocksUse())action.run();
+        });
+    }
+    private void reply(int id,int status,String body){
+        web.evaluateJavascript("window.nestReply("+id+","+status+",JSON.parse("+JSONObject.quote(body)+"))",null);
     }
     final class Bridge {
         @JavascriptInterface public String account(){return Local.auth(Main.this).optString("name");}
         @JavascriptInterface public String address(){return Local.prefs(Main.this).getString("address","");}
         @JavascriptInterface public String updateInfo(){return updates.info();}
-        @JavascriptInterface public void updateAction(){runOnUiThread(updates::action);}
+        @JavascriptInterface public void updateAction(){whenUsable(updates::action);}
         @JavascriptInterface public String voiceInfo(){return voice.info();}
-        @JavascriptInterface public void voicePress(){runOnUiThread(voice::press);}
-        @JavascriptInterface public void voiceRelease(){runOnUiThread(voice::release);}
-        @JavascriptInterface public void voiceSpeak(String reply){runOnUiThread(()->voice.speak(reply));}
+        @JavascriptInterface public void voicePress(){whenUsable(voice::press);}
+        @JavascriptInterface public void voiceRelease(){whenUsable(voice::release);}
+        @JavascriptInterface public void voiceSpeak(String reply){whenUsable(()->voice.speak(reply));}
         @JavascriptInterface public void voiceCancel(){runOnUiThread(voice::cancel);}
         @JavascriptInterface public String pushStatus(){
             boolean enabled=Local.prefs(Main.this).getBoolean("enabled",false);
-            if(!Listener.permitted(Main.this))return "通知权限或告警通知类别未开启";
+            if(!Listener.canReceive(Main.this))return "通知权限或通知类别未开启";
             return enabled?Local.prefs(Main.this).getString("status","正在连接家庭服务器"):"此手机尚未开启持续接收";
         }
         @JavascriptInterface public void signOut(){
-            Local.clear(Main.this);stopService(new Intent(Main.this,Listener.class));
-            getSystemService(NotificationManager.class).cancelAll();
-            runOnUiThread(()->{voice.cancel();voice.refreshVocabulary();pendingVoiceCsv=null;petPlayback.close();updates.signedOut();});
-        }
-        @JavascriptInterface public void notificationAction(String action){runOnUiThread(()->notifications(action));}
-        @JavascriptInterface public void playPetkitMedia(String path){runOnUiThread(()->{if(!isDestroyed()&&!isFinishing())petPlayback.play(path);});}
-        @JavascriptInterface public void playPetkitPlaylist(String raw,int index){runOnUiThread(()->{if(!isDestroyed()&&!isFinishing())petPlayback.playlist(raw,index);});}
-        @JavascriptInterface public void savePetkitToGallery(String path,String name){runOnUiThread(()->petMedia.saveToGallery(path,name));}
-        @JavascriptInterface public void saveVoiceReviewCsv(String csv){
             runOnUiThread(()->{
+                if(!isDestroyed()){clearSession();resetSessionViews();}
+            });
+        }
+        @JavascriptInterface public void notificationAction(String action){whenUsable(()->notifications(action));}
+        @JavascriptInterface public void playPetkitMedia(String path){whenUsable(()->petPlayback.play(path));}
+        @JavascriptInterface public void playPetkitPlaylist(String raw,int index){whenUsable(()->petPlayback.playlist(raw,index));}
+        @JavascriptInterface public void savePetkitToGallery(String path,String name){whenUsable(()->petMedia.saveToGallery(path,name));}
+        @JavascriptInterface public void saveVoiceReviewCsv(String csv){
+            whenUsable(()->{
                 if(!Local.auth(Main.this).has("token") || pendingVoiceCsv!=null) return;
                 if(csv==null||csv.isEmpty()||csv.length()>4*1024*1024){message("表格无法导出，请刷新后重试。");return;}
                 Intent picker=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
@@ -103,7 +192,7 @@ public class Main extends Activity {
         }
         @JavascriptInterface public void viewPetkitCamera(String server,String id){
             if(!id.matches("[a-f0-9]{32}"))return;
-            runOnUiThread(()->{
+            whenUsable(()->{
                 try{
                     Uri page=Uri.parse(Net.address(server)).buildUpon().encodedPath("/config/devices/device/"+id).build();
                     startActivity(new Intent(Intent.ACTION_VIEW,page));
@@ -112,7 +201,7 @@ public class Main extends Activity {
         }
         @JavascriptInterface public void openIntegration(String domain,String configured){
             if(!domain.matches("xiaomi_home|petkit|neakasa|roborock"))return;
-            runOnUiThread(()->{
+            whenUsable(()->{
                 try{
                     JSONObject auth=Local.auth(Main.this);
                     if(!auth.has("token"))return;
@@ -128,6 +217,11 @@ public class Main extends Activity {
         }
         @JavascriptInterface public void request(int id,String path,String method,String raw){
             worker.execute(()->{
+                String updateBlocked="{\"error\":\"请完成版本校验并更新后继续使用栖家。\"}";
+                if(updates.blocksUse()){
+                    runOnUiThread(()->{if(!isDestroyed())reply(id,426,updateBlocked);});
+                    return;
+                }
                 int status=503;String body="{\"error\":\"无法连接家庭服务器，请检查地址、网络和证书。\"}";boolean start=false;
                 try{
                     if(!(method.equals("GET")&&path.matches("home|voice/settings|voice/learning")||method.equals("POST")&&path.matches("login|logout|bridge|sync|control|device-map|device-name|device-visibility|petkit-action|petkit-care|petkit-camera|petkit-album|washer-history|voice/command|voice/habits/reset|voice/settings|voice/learning/remove|voice/unsupported/status")))throw new IOException();
@@ -143,15 +237,21 @@ public class Main extends Activity {
                         body=new JSONObject().put("name",session.getString("name")).toString();start=true;
                     }
                 }catch(Exception ex){status=503;}
-                final String script="window.nestReply("+id+","+status+",JSON.parse("+JSONObject.quote(body)+"))";
+                final String response=body;
+                final int responseStatus=status;
                 final boolean enable=start;
                 final boolean refreshWords=status==200&&method.equals("POST")&&
-                    (enable||path.equals("device-name")||path.equals("voice/command")||path.equals("voice/settings")||path.equals("voice/learning/remove"));
+                    (path.equals("device-name")||path.equals("voice/command")||path.equals("voice/settings")||path.equals("voice/learning/remove"));
                 runOnUiThread(()->{
                     if(isDestroyed())return;
-                    web.evaluateJavascript(script,null);
-                    if(refreshWords)voice.refreshVocabulary();
-                    if(enable){notifications("start");updates.check(false);}
+                    if(enable){
+                        pendingLoginReply=()->{reply(id,responseStatus,response);voice.refreshVocabulary();};
+                        updates.check();
+                        notifications("start");
+                    }else{
+                        reply(id,responseStatus,response);
+                        if(refreshWords&&!updates.blocksUse())voice.refreshVocabulary();
+                    }
                 });
             });
         }
@@ -163,7 +263,9 @@ public class Main extends Activity {
             if(Build.VERSION.SDK_INT>=33&&checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=PackageManager.PERMISSION_GRANTED){
                 permissionAction=action;requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},61);return;
             }
-            if(!Listener.permitted(this)){message("请在系统设置中允许栖家通知并开启「设备告警」类别。");return;}
+            if(!("test".equals(action)?Listener.permitted(this):Listener.canReceive(this))){
+                message("请在系统设置中允许栖家通知并开启相应类别。");return;
+            }
             if("test".equals(action))Listener.notify(this,7,"栖家 · 测试通知","此消息仅验证手机显示通知。真实告警需要连接家庭服务器。",System.currentTimeMillis());
             else if(Local.auth(this).has("token")){
                 Local.prefs(this).edit().putBoolean("enabled",true).apply();startForegroundService(new Intent(this,Listener.class));
@@ -174,21 +276,27 @@ public class Main extends Activity {
     @Override public void onRequestPermissionsResult(int code,String[] perms,int[] results){
         super.onRequestPermissionsResult(code,perms,results);
         boolean granted=results.length>0&&results[0]==PackageManager.PERMISSION_GRANTED;
-        if(code==PetMedia.SAVE_PERMISSION)petMedia.galleryPermissionReturned(granted);
+        if(code==PetMedia.SAVE_PERMISSION){
+            petMedia.galleryPermissionReturned(granted);
+            if(updates.blocksUse())petMedia.hideSaveProgress();
+        }
         if(code==VoiceInput.RECORD_PERMISSION)voice.permissionReturned(granted);
         if(code==61){
             if(granted)notifications(permissionAction);
             else message("通知权限未开启，可在设置页重新启用。");
         }
     }
-    @Override public void onBackPressed(){web.evaluateJavascript("window.nestBack && window.nestBack()",v->{if(!"true".equals(v))super.onBackPressed();});}
+    @Override public void onBackPressed(){
+        if(updates.blocksUse()){super.onBackPressed();return;}
+        web.evaluateJavascript("window.nestBack && window.nestBack()",v->{if(!"true".equals(v))super.onBackPressed();});
+    }
     @Override protected void onActivityResult(int request,int result,Intent payload){
         super.onActivityResult(request,result,payload);
         if(request==AppUpdate.INSTALL_PERMISSION)updates.permissionReturned();
         if(request==EXPORT_VOICE_REVIEW){
             String csv=pendingVoiceCsv;
             pendingVoiceCsv=null;
-            if(result!=RESULT_OK||payload==null||payload.getData()==null)return;
+            if(updates.blocksUse()||result!=RESULT_OK||payload==null||payload.getData()==null)return;
             if(csv==null){message("请重新导出语音表格。");return;}
             Uri destination=payload.getData();
             worker.execute(()->{
@@ -201,12 +309,21 @@ public class Main extends Activity {
         }
     }
     @Override public Object onRetainNonConfigurationInstance(){return pendingVoiceCsv;}
+    @Override protected void onNewIntent(Intent intent){
+        super.onNewIntent(intent);
+        setIntent(intent);
+        updates.check();
+    }
     @Override public void onResume(){
         super.onResume();
-        if(voice!=null)voice.refreshVocabulary();
-        if(web!=null)web.evaluateJavascript("window.nestResume && window.nestResume()",null);
-        if(updates!=null)updates.check(false);
+        updates.check();
+        if(!updates.blocksUse()){renderUpdateGate();resumeWeb();}
     }
     @Override protected void onStop(){voice.cancel();petPlayback.close();super.onStop();}
-    @Override public void onDestroy(){voice.close();updates.close();petMedia.close();worker.shutdownNow();web.removeJavascriptInterface("NestAndroid");web.destroy();super.onDestroy();}
+    @Override public void onDestroy(){
+        AppUpdate.prefs(this).unregisterOnSharedPreferenceChangeListener(updateListener);
+        if(webConfirmation!=null)webConfirmation.cancel();
+        voice.close();updates.close();petMedia.close();worker.shutdownNow();
+        web.removeJavascriptInterface("NestAndroid");web.destroy();super.onDestroy();
+    }
 }

@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {once} from 'node:events';
-import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createInterface} from 'node:readline';
+import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
+import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {checkAndroidUpdate} from '../scripts/check-android-update.mjs';
 
@@ -17,7 +19,9 @@ const apkBytes = Buffer.from('new Android APK fixture');
 function saveRelease(directory, release, contents) {
   const manifest = {...release, size: contents.length, sha256: createHash('sha256').update(contents).digest('hex')};
   writeFileSync(join(directory, `NestHub-${release.version}.apk`), contents);
-  writeFileSync(join(directory, 'android-update.json'), JSON.stringify(manifest));
+  const pendingManifest = join(directory, '.android-update.json.tmp');
+  writeFileSync(pendingManifest, JSON.stringify(manifest));
+  renameSync(pendingManifest, join(directory, 'android-update.json'));
   return manifest;
 }
 
@@ -53,7 +57,7 @@ test('a local Android build passes the release gate only after the published man
   assert.deepEqual(await check(), expected);
 });
 
-test('the phone update API switches from the old Android release to the new manifest and download without a restart', {timeout: 15000}, async t => {
+test('a published Android release wakes the authenticated phone listener and becomes downloadable without a restart', {timeout: 15000}, async t => {
   const {root, buildDir, publishedDir, expected} = fixture();
   const password = 'android-update-demo-password';
   const entrypoint = fileURLToPath(new URL('../server.mjs', import.meta.url));
@@ -81,11 +85,46 @@ test('the phone update API switches from the old Android release to the new mani
     body: JSON.stringify({name: 'demo', password})});
   assert.equal(login.status, 200);
   const {token} = await login.json();
+  const request = (path, authenticated = true) => fetch(`${server}/api/${path}`, {
+    headers: authenticated ? {Authorization: 'Bearer ' + token} : {}, signal: AbortSignal.timeout(8000),
+  });
   const check = () => checkAndroidUpdate({version: target.version, buildDir, server, token});
 
+  const updateQuery = `updates?after=0&androidVersionCode=${previous.versionCode}`;
+  assert.equal((await request(updateQuery, false)).status, 401);
+  assert.equal((await request('updates?after=0&androidVersionCode=-1')).status, 400);
   await assert.rejects(check(), /提供 1\.4\.11，预期 1\.4\.12/);
+  let delivered = false;
+  const pendingUpdate = request(updateQuery).then(response => {
+    delivered = true;
+    return response;
+  });
+  await delay(200);
+  assert.equal(delivered, false, 'the current release must keep the listener waiting');
   saveRelease(publishedDir, target, apkBytes);
+  const notification = await pendingUpdate;
+  assert.equal(notification.status, 200);
+  assert.deepEqual(await notification.json(), {events: [], androidUpdate: expected});
   assert.deepEqual(await check(), expected);
+
+  const eventsDb = new DatabaseSync(join(root, 'data', 'nesthub.sqlite'));
+  try {
+    const uid = eventsDb.prepare('SELECT id FROM users WHERE name=?').get('demo').id;
+    eventsDb.prepare('INSERT INTO events(uid,kind,title,message,time) VALUES(?,?,?,?,?)')
+      .run(uid, 'alarm', '演示设备', '演示设备需要处理。', Date.now());
+  } finally {
+    eventsDb.close();
+  }
+  const legacy = await (await request('updates?after=0')).json();
+  assert.equal(legacy.events.length, 1);
+  assert.equal(legacy.androidUpdate, undefined);
+  assert.deepEqual(await (await request(`updates?after=0&androidVersionCode=${target.versionCode}`)).json(), legacy);
+  assert.deepEqual(await (await request(`updates?after=0&androidVersionCode=${target.versionCode + 1}`)).json(), legacy);
+  assert.deepEqual(await (await request(updateQuery)).json(), {...legacy, androidUpdate: expected});
+
   writeFileSync(join(publishedDir, `NestHub-${target.version}.apk`), Buffer.alloc(apkBytes.length));
   await assert.rejects(check(), /下载接口的安装包大小或 SHA-256/);
+  rmSync(join(publishedDir, `NestHub-${target.version}.apk`));
+  assert.equal((await request('android-update')).status, 503);
+  assert.deepEqual(await (await request(updateQuery)).json(), legacy);
 });

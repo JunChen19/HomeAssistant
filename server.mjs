@@ -1067,20 +1067,36 @@ function ticketSession(ticket,path){
 
 const bundledReleases=resolve(root,'release');
 function readAndroidUpdate(releases){
+  let manifest;
   try{
-    const {version,versionCode,size,sha256}=JSON.parse(readFileSync(resolve(releases,'android-update.json'),'utf8'));
-    if(typeof version!=='string'||!/^\d+\.\d+\.\d+$/.test(version)||!Number.isSafeInteger(versionCode)||versionCode<=0||
-      !Number.isSafeInteger(size)||size<=0||size>32*1024*1024||typeof sha256!=='string'||!/^[a-f0-9]{64}$/.test(sha256))return null;
-    const name='NestHub-'+version+'.apk',file=resolve(releases,name);
-    const stat=statSync(file);
-    if(!stat.isFile()||stat.size!==size)return null;
-    return {info:{version,versionCode,size,sha256},name,file};
-  }catch{return null;}
+    manifest=readFileSync(resolve(releases,'android-update.json'),'utf8');
+  }catch(error){
+    if(error.code==='ENOENT')return null;
+    throw error;
+  }
+  const {version,versionCode,size,sha256}=JSON.parse(manifest);
+  if(typeof version!=='string'||!/^\d+\.\d+\.\d+$/.test(version)||!Number.isSafeInteger(versionCode)||versionCode<=0||
+    !Number.isSafeInteger(size)||size<=0||size>32*1024*1024||typeof sha256!=='string'||!/^[a-f0-9]{64}$/.test(sha256))
+    throw Error('Invalid Android update manifest');
+  const name='NestHub-'+version+'.apk',file=resolve(releases,name);
+  const stat=statSync(file);
+  if(!stat.isFile()||stat.size!==size)throw Error('Invalid Android update package');
+  return {info:{version,versionCode,size,sha256},name,file};
 }
 function androidUpdate(){
   const localReleases=process.env.NEST_ANDROID_RELEASE_DIR;
   return (localReleases&&readAndroidUpdate(localReleases))||readAndroidUpdate(bundledReleases);
 }
+function androidUpdateForNotifications(){
+  try{return androidUpdate()?.info;}catch{return undefined;}
+}
+const androidUpdateWaiters=new Map();
+setInterval(()=>{
+  if(!androidUpdateWaiters.size)return;
+  const release=androidUpdateForNotifications();
+  if(!release)return;
+  for(const [finish,versionCode] of androidUpdateWaiters)if(release.versionCode>versionCode)finish();
+},2000).unref();
 const web=resolve(root,'public');
 const server=http.createServer(async(req,res)=>{
  const send=(status,value)=>{if(res.destroyed)return;res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(value));};
@@ -1139,8 +1155,9 @@ const server=http.createServer(async(req,res)=>{
     return send(200,washerHistory.page(device,before));
   }
   if(!post&&(path==='/api/android-update'||path==='/api/android-update/apk')){
-    const release=androidUpdate();
-    if(!release)fail(404,'家庭服务器暂未发布安卓更新。');
+    let release;
+    try{release=androidUpdate();}catch{fail(503,'家庭服务器的安卓更新暂不可用，请稍后重试。');}
+    if(!release)return send(404,{error:'家庭服务器暂未发布安卓更新。',code:'ANDROID_UPDATE_NOT_PUBLISHED'});
     if(path==='/api/android-update')return send(200,release.info);
     if(url.searchParams.get('versionCode')!==String(release.info.versionCode)||url.searchParams.get('sha256')!==release.info.sha256)
       fail(409,'安卓版本已变更，请重新检查更新。');
@@ -1204,16 +1221,32 @@ const server=http.createServer(async(req,res)=>{
   if(post&&path==='/api/unwatch'){run('DELETE FROM rules WHERE id=? AND uid=?',Number(p.id)||0,uid);return send(200,{ok:true});}
   if(!post&&path==='/api/updates'){
     const cursor=Number(url.searchParams.get('after'));if(!Number.isSafeInteger(cursor)||cursor<0)fail(400,'游标无效。');
+    const androidCode=url.searchParams.get('androidVersionCode');
+    const versionCode=androidCode===null?null:Number(androidCode);
+    if(versionCode!==null&&(!/^[1-9]\d*$/.test(androidCode)||!Number.isSafeInteger(versionCode)))fail(400,'安卓版本号无效。');
+    const newerRelease=()=>{
+      const release=versionCode===null?null:androidUpdateForNotifications();
+      return release?.versionCode>versionCode?release:undefined;
+    };
     let events=notificationEvents(uid,cursor);
-    if(!events.length){
+    let release=newerRelease();
+    if(!events.length&&!release){
       await new Promise(done=>{
         const set=waiters.get(uid)||new Set();waiters.set(uid,set);
-        function finish(){clearTimeout(timer);set.delete(finish);res.off('close',finish);done();}
+        function finish(){
+          clearTimeout(timer);set.delete(finish);
+          if(!set.size)waiters.delete(uid);
+          androidUpdateWaiters.delete(finish);res.off('close',finish);done();
+        }
         const timer=setTimeout(finish,22000);set.add(finish);res.once('close',finish);
+        if(versionCode!==null)androidUpdateWaiters.set(finish,versionCode);
       });
+      if(res.destroyed)return;
+      if(!one('SELECT uid FROM sessions WHERE token=? AND until>?',sessionHash,now()))fail(401,'请重新登录家庭账号。');
       events=notificationEvents(uid,cursor);
+      release=newerRelease();
     }
-    return send(200,{events});
+    return send(200,{events,androidUpdate:release});
   }
   fail(404,'未找到接口。');
  }catch(e){if(!res.headersSent)send(e.status||500,{error:e.status?e.message:'服务内部错误。'});if(!e.status)console.error('Request error:',e.name);}
