@@ -1,0 +1,11 @@
+{
+  "domain": "nesthub_roborock",
+  "name": "栖家 · 石头洗护启动",
+  "version": "1.0.0",
+  "documentation": "https://github.com/JunChen19/HomeAssistant",
+  "config_flow": true,
+  "dependencies": ["roborock"],
+  "integration_type": "service",
+  "iot_class": "cloud_push",
+  "codeowners": []
+}

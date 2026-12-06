@@ -93,12 +93,12 @@ if(addon){
   run('INSERT OR IGNORE INTO bridge(uid,url,secret) VALUES(?,?,?)',uid,'http://supervisor/core','supervisor');
 }
 function bridgeToken(row){return row.secret==='supervisor'&&addon?process.env.SUPERVISOR_TOKEN:decrypt(row.secret);}
-function haFetch(url,token,path,payload){
+function haFetch(url,token,path,payload,timeout=8000){
   return fetch(url+path,{
     method:payload===undefined?'GET':'POST',
     headers:{Authorization:'Bearer '+token,...(payload===undefined?{}:{'Content-Type':'application/json'})},
     body:payload===undefined?undefined:JSON.stringify(payload),
-    redirect:'error',signal:AbortSignal.timeout(8000),
+    redirect:'error',signal:AbortSignal.timeout(timeout),
   });
 }
 async function states(url,token){
@@ -970,6 +970,16 @@ function registeredControls(source,key,entity,registry){
   return {hardware,entries,entry};
 }
 
+async function washerStartServiceAvailable(url,token,command){
+  try{
+    const response=await haFetch(url,token,'/api/services',undefined,3000);
+    if(!response.ok){await response.body?.cancel();return null;}
+    const services=await response.json();
+    if(!Array.isArray(services))return null;
+    return services.some(row=>row?.domain===command.domain&&row.services&&Object.hasOwn(row.services,command.service));
+  }catch{return null;}
+}
+
 async function controlDevice(uid,{device,entity,control,value,confirmed},authorize){
   if(!Number.isSafeInteger(device)||device<=0||!str(entity,200)||!/^\w+\.\w+$/.test(entity)||!str(control,40))
     fail(400,'请选择设备和有效的控制项。');
@@ -977,7 +987,8 @@ async function controlDevice(uid,{device,entity,control,value,confirmed},authori
   if(!row)fail(404,'未找到此设备。');
   const saved=JSON.parse(row.snapshot);
   const group=saved.controls?.find(c=>c.entity===entity);
-  if(!group||!group.operations.some(c=>c.key===control))fail(404,'此设备不支持该控制项。');
+  const savedOperation=group?.operations.find(c=>c.key===control);
+  if(!savedOperation)fail(404,'此设备不支持该控制项。');
   if(row.source==='xiaomi_home'&&saved.xiaomi?.plug?.switch===entity&&control==='power'&&confirmed!==true)
     fail(409,'请在栖家确认插座通电或断电后重试。');
   const {b,catalog}=currentCatalog(uid);
@@ -1020,8 +1031,14 @@ async function controlDevice(uid,{device,entity,control,value,confirmed},authori
     if(!current||current.state==='unavailable'||(!roborock&&!neakasa&&!remote&&!isAvailable(current)))
       fail(409,'设备离线或状态未知。');
     const activity=roborock?.activity===entity?current:roborock?.activity?await readState(roborock.activity):null;
-    if(roborock&&!listRoborockControls(current,roborock,activity).some(op=>op.key===control&&op.enabled))
-      fail(409,'石头设备状态已变化或当前无法执行此操作。');
+    if(roborock){
+      const currentOperation=listRoborockControls(current,roborock,activity).find(op=>op.key===control&&op.enabled);
+      if(!currentOperation)fail(409,'石头设备状态已变化或当前无法执行此操作。');
+      if(roborock.kind==='washer'&&roborock.key==='start'&&currentOperation.label!==savedOperation.label){
+        void refreshAfterControl(uid);
+        fail(409,'洗衣机状态已变化，请查看设备状态后重新确认。');
+      }
+    }
     let command;
     if(neakasa){
       const motionEntries=entity.startsWith('button.')?neakasaMotionEntries(registered.entries):[];
@@ -1035,12 +1052,14 @@ async function controlDevice(uid,{device,entity,control,value,confirmed},authori
       command=roborock?roborockControlRequest(current,roborock,activity,control,value):controlRequest(current,control,value);
     }
     if(!command)fail(400,'该设备当前不支持此操作或参数超出可用范围。');
+    const startingWasher=command.domain==='nesthub_roborock'&&command.service==='start_washer';
     if(one('SELECT secret FROM bridge WHERE uid=?',uid)?.secret!==b.secret||snapshots.get(uid)!==catalog)
       fail(409,'设备清单正在更新，请确认设备后重试。');
     authorize?.();
     let response;
     try{
-      response=await haFetch(b.url,token,'/api/services/'+command.domain+'/'+command.service,command.data);
+      response=await haFetch(b.url,token,'/api/services/'+command.domain+'/'+command.service,command.data,
+        startingWasher?18000:undefined);
     }catch{
       void refreshAfterControl(uid);
       fail(502,'未能确认指令是否送达，请查看设备状态后再试。');
@@ -1050,14 +1069,34 @@ async function controlDevice(uid,{device,entity,control,value,confirmed},authori
     if(response.status===401||response.status===403)fail(502,'Home Assistant 的当前授权没有控制权限。');
     if(!response.ok){
       void refreshAfterControl(uid);
+      if(startingWasher){
+        if(response.status===400||response.status===404){
+          const validationError=response.headers.get('content-type')?.split(';',1)[0].trim()==='application/json';
+          if(!validationError||response.status===404){
+            const available=await washerStartServiceAvailable(b.url,token,command);
+            if(available===false)fail(409,'请先在 Home Assistant 启用「栖家 · 石头洗护启动」集成。');
+            if(available===null)fail(502,'无法核对 Home Assistant 的洗护启动服务，请同步后重试。');
+          }
+          fail(409,'洗衣机当前无法启动，请检查设备是否已开机待机及洗护参数。');
+        }
+        fail(502,'未能确认洗护启动指令的下发结果，请查看洗衣机状态后再试。');
+      }
       fail(502,'Home Assistant 未确认执行此操作（HTTP '+response.status+'）。');
     }
     if(command.acceptedOnly){
       void refreshAfterControl(uid);
       return {confirmed:false,acceptedOnly:true,home:home(uid)};
     }
+    const confirmEntity=command.confirmEntity||entity;
+    const deadline=now()+5000;
     const latest=await Promise.race([refreshAfterControl(uid),delay(5000,undefined,{ref:false})]);
-    const observed=latest?.secret===b.secret?latest.map.get(command.confirmEntity||entity):null;
+    let observed=latest?.secret===b.secret?latest.map.get(confirmEntity):null;
+    if(startingWasher&&latest?.secret===b.secret&&!command.confirmed(observed)&&now()+1000<deadline){
+      // The service publishes before the machine reports its next state.
+      await delay(1000,undefined,{ref:false});
+      const next=await Promise.race([refreshAfterControl(uid),delay(Math.max(0,deadline-now()),undefined,{ref:false})]);
+      observed=next?.secret===b.secret?next.map.get(confirmEntity):null;
+    }
     return {confirmed:command.confirmed(observed),home:home(uid)};
   }finally{controlling.delete(key);}
 }

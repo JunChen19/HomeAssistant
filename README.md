@@ -1,6 +1,6 @@
 # 栖家 NestHub
 
-栖家把 Home Assistant 已接入的家庭设备、状态和告警汇总到一个界面。网页和 Android 客户端共用同一套家庭账号、设备清单和历史。当前源码为项目 **0.1.23**，HAOS 和 Android 的安装版本均为 **1.4.22**。
+栖家把 Home Assistant 已接入的家庭设备、状态和告警汇总到一个界面。网页和 Android 客户端共用同一套家庭账号、设备清单和历史。当前源码为项目 **0.1.24**，HAOS 和 Android 的安装版本均为 **1.4.23**。
 
 ## 最新页面预览
 
@@ -54,6 +54,8 @@
 | 石头 | P20 Pro 可查看地图、清扫状态、电量、耗材并使用集成支持的清扫指令。基座独立显示水箱、故障及集尘、洗拖布和烘干选项。Z1 显示洗护阶段、剩余时间、故障和逐次洗护记录，并按实机能力提供程序、温度、漂洗、脱水、烘干及启停操作。 | [Home Assistant Roborock](https://www.home-assistant.io/integrations/roborock/)，洗护控制需要集成实际注册对应实体。 |
 
 在「设备 → 石头 → Z1 → 洗护记录」查看每次作业的开始、结束、结果及可读取的程序和参数，点击「更早记录」继续查看。栖家优先读取 Home Assistant Recorder 最近 10 天内仍可查询的实体历史，并持续用实体实时状态补记。数据保存在栖家服务端的 `nesthub.sqlite` 中。连接中断且 Recorder 没有保存对应状态时，可能漏记作业，或只显示首次观测时间及待确认的结束结果。
+
+启动新一轮洗护需要 Home Assistant 启用「栖家 · 石头洗护启动」集成。洗衣机开机待机后，确认舱门关紧，在设备页选择「启动洗护」，也可以对已授权的语音助手说“启动洗衣机”并确认。集成读取洗衣机当前上报的程序、模式和参数，随启动指令一并下发。以设备回报的洗护阶段确认结果。若状态暂未更新，先查看设备状态。暂停后可用「继续洗护」恢复当前作业。
 
 设备离线、无状态接口或集成尚未授权时，页面会显示对应提示。自动告警只使用有明确含义的信号，例如缺粮、缺水和集便仓已满。「设备」页将「全部」「米家」「宠物」「石头」的可用分类排在同一行，小佩和 Neakasa 设备都归在「宠物」，两者各自授权。「隐藏设备」可恢复显示已隐藏的设备，「记录」保留异常和恢复历史。
 
@@ -113,6 +115,8 @@ Neakasa 猫砂余量 **≤60%** 时显示「猫砂不足」，有效读数超过
 发布新版 HAOS 时，为对应源码推送 `haos-v<版本>` 标签，GitHub Actions 构建并测试镜像。确认 GHCR 上对应版本可匿名拉取后，把新版 `config.yaml` 放入原目录。首次发布需要在包设置中将镜像设为公开。在 Home Assistant「设置 → 应用」执行「检查更新」，从栖家应用详情核对可用版本。有授权时，使用 `check-haos-release.mjs --supervisor <Supervisor API 地址>` 读取更新目录，通过环境变量 `SUPERVISOR_TOKEN` 提供令牌。安装后使用 `--server <栖家地址>` 核对实际运行网页和发布标签一致。
 
 米家云端清单为可选项。将 `ha/custom_components/nesthub_inventory` 放入 Home Assistant 的 `custom_components/`，重启后添加「栖家 · 米家设备清单」。组件沿用 Xiaomi Home 的授权读取该账号可见的设备，令牌保存在 Home Assistant。已发现但缺少可控实体的设备依然可以列在清单里。
+
+石头洗护启动集成沿用 Home Assistant 中原生 Roborock 集成的账号授权。将 [`ha/custom_components/nesthub_roborock`](ha/custom_components/nesthub_roborock) 放入 Home Assistant 的 `custom_components/`。重启 Home Assistant Core 后，进入「设置 → 设备与服务 → 添加集成」，启用「栖家 · 石头洗护启动」，再回到栖家同步设备。该集成适配 Home Assistant Core 2026.12.0 的原生 Roborock 接口。
 
 ### 语音助手
 
@@ -206,6 +210,12 @@ node --test
 
 提交前应运行 API、设备实体映射、网页控制与媒体归档测试。媒体测试需要 `PATH` 中有 `ffmpeg`，也可用 `NEST_TEST_FFMPEG` 指定可执行文件。实机验收需要相应设备在线、集成授权有效、状态可读及该功能实际可执行。
 
+改动「栖家 · 石头洗护启动」集成时，用与家庭端一致的 Home Assistant 和 Roborock 依赖运行服务测试。测试模拟 MQTT，校验设备选择、授权、参数和下发结果。
+
+```bash
+uv run --python 3.14 --with 'homeassistant==2026.12.0' --with 'python-roborock==7.26.1' python -m unittest discover -s test -p 'test_roborock_washer.py'
+```
+
 Android 在 Windows 上使用 JDK 17、Android SDK Platform 35 和 Build Tools 35 构建。将下列路径换成对应目录。
 
 ```powershell
@@ -220,7 +230,8 @@ macOS 上使用 [`android/build-macos.sh`](android/build-macos.sh) 构建同签�
 
 | 版本 | 新增与变更 |
 | --- | --- |
-| **项目 0.1.23 / 安装 1.4.22** | HAOS 安装版本对齐 Android 1.4.22。 |
+| **项目 0.1.24 / 安装 1.4.23** | 修复石头洗衣机待机时启动新一轮洗护。Home Assistant 启用「栖家 · 石头洗护启动」后，网页、Android 和语音使用设备上报的洗护参数启动，并以设备阶段确认结果。 |
+| 项目 0.1.23 / 安装 1.4.22 | HAOS 安装版本对齐 Android 1.4.22。 |
 | 项目 0.1.23 / Android 1.4.22 / HAOS 1.4.18 | 「最近动态」和「记录」新增洗护完成、清扫结束等设备作业，语音助手可查询最近作业记录。 |
 | 项目 0.1.22 / Android 1.4.21 / HAOS 1.4.17 | 米家油汀、13L 除湿机、智能插座、音箱、摄像机、门铃和红外电视改用专用详情。插座新增用电概览、用电详情、通断电确认及语音查询。 |
 | 项目 0.1.21 / Android 1.4.20 / HAOS 1.4.16 | Android 打开 App 或收到新版推送时执行 APK 版本校验，安装最新版本后才能继续使用。HAOS 通过现有通知连接发送新版信号。 |

@@ -811,10 +811,15 @@ test('discovery and sync verify Roborock maps and controls and record reported d
  }).flat();
  let historyQuery;
  let mapResponseType='image/png';
+ let washerStart='missing';
+ const washerStartPath='/api/services/nesthub_roborock/start_washer';
  const ha=createServer(async(req,res)=>{
    const json=(status,data)=>res.writeHead(status,{'Content-Type':'application/json'}).end(JSON.stringify(data));
    if(req.headers.authorization!=='Bearer '+secret)return json(401,{});
    if(req.url==='/api/states')return json(200,[...states.values()]);
+   if(req.url==='/api/services')return json(200,washerStart==='missing'?[]:[
+     {domain:'nesthub_roborock',services:{start_washer:{}}}
+   ]);
    if(req.url.startsWith('/api/history/period/')){
      historyQuery=new URL(req.url,'http://localhost').searchParams;
      return json(200,[cycleHistory,[occurred('select.z1_program','quick',priorStart)],
@@ -830,6 +835,13 @@ test('discovery and sync verify Roborock maps and controls and record reported d
      for await(const chunk of req)chunks.push(chunk);
      const body=JSON.parse(Buffer.concat(chunks));
      commands.push([req.url,body]);
+     if(req.url===washerStartPath){
+       if(washerStart==='missing')return res.writeHead(400,{'Content-Type':'text/plain'}).end('400: Bad Request');
+       if(washerStart==='reject')return json(400,{message:'Private diagnostic'});
+       if(washerStart==='error')return json(500,{message:'Private diagnostic'});
+       if(washerStart==='delayed')setTimeout(()=>{states.get('sensor.z1_state').state='washing';},250).unref();
+       return json(200,[]);
+     }
      const robotStates={'/api/services/vacuum/start':'cleaning','/api/services/vacuum/pause':'paused',
        '/api/services/vacuum/return_to_base':'docked','/api/services/vacuum/clean_spot':'cleaning','/api/services/vacuum/stop':'idle'};
      if(Object.hasOwn(robotStates,req.url))states.get('vacuum.p20').state=robotStates[req.url];
@@ -850,7 +862,7 @@ test('discovery and sync verify Roborock maps and controls and record reported d
  ha.listen(0,'127.0.0.1');await once(ha,'listening');
  t.after(()=>{ha.closeAllConnections();ha.close();});
  const child=spawn(process.execPath,[fileURLToPath(new URL('../server.mjs',import.meta.url))],{
-   env:{...process.env,PORT:'0',HUB_HOST:'127.0.0.1',NEST_USER:'owner',NEST_PASSWORD:password,DATA_DIR:folder},stdio:['ignore','pipe','pipe'],
+   env:{...process.env,PORT:'0',HUB_HOST:'127.0.0.1',NEST_USER:'owner',NEST_PASSWORD:password,DATA_DIR:folder,POLL_MS:'300000'},stdio:['ignore','pipe','pipe'],
  });
  t.after(()=>child.kill());
  const [line]=await once(child.stdout,'data');
@@ -933,9 +945,35 @@ test('discovery and sync verify Roborock maps and controls and record reported d
  assert.equal((await set(washer,'button.z1_start','press')).status,409);
  assert.equal((await set(washer,'button.z1_diag','press')).status,404);
  assert.equal((await set(washer,'button.z1_pause','press')).data.confirmed,true);
- states.get('sensor.z1_state').state='standby';
- assert.equal((await set(washer,'select.z1_program','option','quick')).data.confirmed,true);
  assert.equal((await set(washer,'button.z1_start','press')).data.confirmed,true);
+ assert.equal((await set(washer,'button.z1_pause','press')).data.confirmed,true);
+ states.get('sensor.z1_state').state='standby';
+ const changedStart=await set(washer,'button.z1_start','press');
+ assert.equal(changedStart.status,409);
+ assert.match(changedStart.data.error,/状态已变化/);
+ assert.equal((await call('sync',{},token)).status,200);
+ assert.equal((await set(washer,'select.z1_program','option','quick')).data.confirmed,true);
+ const missingStart=await set(washer,'button.z1_start','press');
+ assert.equal(missingStart.status,409);
+ assert.match(missingStart.data.error,/启用「栖家 · 石头洗护启动」集成/);
+ washerStart='reject';
+ const rejectedStart=await set(washer,'button.z1_start','press');
+ assert.equal(rejectedStart.status,409);
+ assert.match(rejectedStart.data.error,/已开机待机及洗护参数/);
+ washerStart='error';
+ const uncertainStart=await set(washer,'button.z1_start','press');
+ assert.equal(uncertainStart.status,502);
+ assert.match(uncertainStart.data.error,/未能确认洗护启动指令的下发结果/);
+ washerStart='waiting';
+ const unconfirmed=await set(washer,'button.z1_start','press');
+ assert.equal(unconfirmed.status,200);
+ assert.equal(unconfirmed.data.confirmed,false);
+ assert.equal(unconfirmed.data.home.devices.find(d=>d.id===washer.id).roborock.activity,'standby');
+ washerStart='delayed';
+ const delayed=await set(washer,'button.z1_start','press');
+ assert.equal(delayed.status,200);
+ assert.equal(delayed.data.confirmed,true);
+ assert.equal(delayed.data.home.devices.find(d=>d.id===washer.id).roborock.activity,'washing');
  assert.equal((await set(washer,'button.z1_shutdown','press')).data.confirmed,true);
  const stopped=(await getWasherHistory()).rows[0];
  assert.equal(stopped.result,'unconfirmed');
@@ -951,8 +989,10 @@ test('discovery and sync verify Roborock maps and controls and record reported d
    ['/api/services/vacuum/clean_spot',{entity_id:'vacuum.p20'}],
    ['/api/services/vacuum/stop',{entity_id:'vacuum.p20'}],
    ['/api/services/button/press',{entity_id:'button.z1_pause'}],
-   ['/api/services/select/select_option',{entity_id:'select.z1_program',option:'quick'}],
    ['/api/services/button/press',{entity_id:'button.z1_start'}],
+   ['/api/services/button/press',{entity_id:'button.z1_pause'}],
+   ['/api/services/select/select_option',{entity_id:'select.z1_program',option:'quick'}],
+   ...Array.from({length:5},()=>[washerStartPath,{entity_id:'button.z1_start'}]),
    ['/api/services/button/press',{entity_id:'button.z1_shutdown'}],
  ]);
 
@@ -1020,6 +1060,18 @@ test('discovery and sync verify Roborock maps and controls and record reported d
  assert.match(fullReply,/P20 Pro.*清扫已结束/);
  assert.match(fullReply,/Z1.*洗护已完成/);
  assert.doesNotMatch(fullReply,/演示米家扫地机/);
+ states.get('sensor.z1_state').state='standby';
+ await sync();
+ const beforeVoiceStart=commands.length;
+ const pendingVoiceStart=await call('voice/command',{text:'启动洗衣机'},token);
+ assert.equal(pendingVoiceStart.status,200);
+ assert.equal(pendingVoiceStart.data.followUp,true);
+ assert.match(pendingVoiceStart.data.reply,/舱门已关紧/);
+ assert.equal(commands.length,beforeVoiceStart);
+ const acceptedVoiceStart=await call('voice/command',{text:'确认执行',followUp:true},token);
+ assert.equal(acceptedVoiceStart.status,200);
+ assert.match(acceptedVoiceStart.data.reply,/启动洗护.*设备状态已更新/);
+ assert.deepEqual(commands.slice(beforeVoiceStart),[[washerStartPath,{entity_id:'button.z1_start'}]]);
  states.get('vacuum.p20').state='unavailable';
  assert.equal((await operate('start')).status,409);
 });

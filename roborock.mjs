@@ -96,7 +96,9 @@ export function roborockControlRequest(item,context,activity,key,value){
   const domain=item.entity_id.split('.')[0];
   const data={entity_id:item.entity_id};
   if(key==='press'&&value===undefined){
-    return {domain,service:'press',data,confirmEntity:context.activity,
+    const newCycle=context.key==='start'&&activityState(activity)!=='paused';
+    const target=newCycle?{domain:'nesthub_roborock',service:'start_washer'}:{domain,service:'press'};
+    return {...target,data,confirmEntity:context.activity,
       confirmed:observed=>isAvailable(observed)&&washerActions[context.key].observed.includes(observed.state)};
   }
   if(key==='suction'&&operation.choices.includes(value)){

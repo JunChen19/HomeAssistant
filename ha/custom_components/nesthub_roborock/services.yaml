@@ -1,0 +1,12 @@
+start_washer:
+  name: 启动石头洗护
+  description: 读取洗衣机当前程序和参数并启动新的洗护。
+  fields:
+    entity_id:
+      name: 洗衣机的启动按钮
+      required: true
+      selector:
+        entity:
+          filter:
+            - integration: roborock
+              domain: button

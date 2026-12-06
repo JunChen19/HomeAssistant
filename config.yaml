@@ -1,6 +1,6 @@
 name: 栖家设备监控
 description: 家庭设备状态与控制、小佩影像归档、安卓告警和 DeepSeek 语音
-version: "1.4.22"
+version: "1.4.23"
 slug: nesthub_monitor
 image: ghcr.io/junchen19/homeassistant-haos
 arch:
