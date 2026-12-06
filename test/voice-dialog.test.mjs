@@ -4,6 +4,9 @@ import {DatabaseSync} from 'node:sqlite';
 import {planDialog} from '../voice-dialog.mjs';
 import {localVoice,voiceDevice,voiceTargets} from '../voice.mjs';
 import {voiceScope} from '../voice-learning.mjs';
+import '../public/device-summary.js';
+
+const statusesFor=devices=>()=>devices.map(device=>({device,...globalThis.deviceSummary(device)}));
 
 function device(id,source,name,data){
   return voiceDevice({id,source,name,snapshot:JSON.stringify({status:'online',...data})});
@@ -51,7 +54,7 @@ test('pet and whole-house queries read current authorized snapshots across integ
     device(4,'roborock','扫地机',{status:'offline',roborock:{kind:'vacuum',battery:{value:40,unit:'%'}}}),
   ];
   const targets=voiceTargets(devices);
-  const invoke=text=>planDialog({text,devices,targets});
+  const invoke=text=>planDialog({text,devices,targets,statuses:statusesFor(devices)});
   assert.match((await invoke('宠物设备状态')).reply,/饮水机.*缺水.*猫砂盆.*已满/);
   assert.match((await invoke('家里都还好吗')).reply,/风扇，在线.*扫地机，离线/);
   const fix=await invoke('饮水鸡还有水吗');
@@ -80,11 +83,11 @@ test('natural queries report attention indicators and disclose unavailable consu
     device(3,'roborock','扫地机',{roborock:{kind:'vacuum',activity:'cleaning'},controls:[
       {entity:'vacuum.room',operations:[{key:'pause',kind:'action'}]},
     ]}),
-    device(4,'neakasa','猫砂盆',{neakasa:{litterState:'insufficient'}}),
+    device(4,'neakasa','猫砂盆',{neakasa:{litterLevel:60}}),
   ];
   const targets=voiceTargets(devices);
-  const invoke=text=>planDialog({text,devices,targets});
-  assert.match((await invoke('家里有什么需要处理的吗')).reply,/缺粮.*猫砂不足/);
+  const invoke=text=>planDialog({text,devices,targets,statuses:statusesFor(devices)});
+  assert.match((await invoke('家里有什么需要处理的吗')).reply,/1 号粮仓缺粮.*猫砂.*60%/);
   assert.match((await invoke('猫今天吃了多少')).reply,/无法确认/);
   assert.match((await invoke('下一顿几点')).reply,/暂未回传/);
   assert.match((await invoke('猫粮还够吗')).reply,/缺粮/);
@@ -125,4 +128,15 @@ test('custom names preserve provider aliases and cannot change hardware safety o
   const categoryTargets=voiceTargets([category,custom]);
   assert.equal(categoryTargets.find(t=>t.id===localVoice('打开插座',categoryTargets)?.targetId).device.id,5);
   assert.equal(categoryTargets.find(t=>t.id===localVoice('打开演示房间插座',categoryTargets)?.targetId).device.id,4);
+});
+
+test('washer aliases understand general status and preserve the remaining-time readout',()=>{
+  const washer=device(1,'roborock','洗烘一体机 Z1',{roborock:{kind:'washer',remaining:{value:12,unit:'min'}}});
+  const targets=voiceTargets([washer]);
+  for(const name of ['洗衣机','洗烘一体机','洗烘机','洗烘一体机 Z1']){
+    const status=localVoice(name+'怎么样了',targets);
+    assert.equal(targets.find(target=>target.id===status?.targetId)?.handle.read,'status');
+  }
+  const time=localVoice('洗衣机还剩多久',targets);
+  assert.equal(targets.find(target=>target.id===time?.targetId)?.handle.read,'remaining');
 });

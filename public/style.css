@@ -156,3 +156,26 @@ html:has(.voice-settings[open]){overflow:hidden}
 .device-name-dialog [role=status]:empty{margin:0}
 .filters{display:flex;gap:8px}
 .filters button{flex:0 1 80px;min-width:0;min-height:44px;padding-inline:4px;white-space:nowrap}
+
+.device-list-card{text-align:left}
+.device-list-card img{flex:none}
+.device-card-info{min-width:0;overflow-wrap:anywhere}
+.device-card-info>strong,.device-card-info>.sub,.device-summary{display:block}
+.device-summary{margin-top:4px;color:#28593e;font-size:13px;font-weight:600;overflow-wrap:anywhere}
+.device-summary-warn{color:#87491f}
+.device-summary-error{color:#8e3023}
+.device-summary-run{color:#235b88}
+.device-summary-muted{color:#536858}
+.overview-group{margin:0 0 14px}
+.overview-group-header{margin-bottom:8px;padding:8px 12px;border-radius:10px;font-size:13px}
+.overview-group.warn .overview-group-header{background:#faeee1;color:#87491f}
+.overview-group.run .overview-group-header{background:#e5eff8;color:#235b88}
+.overview-group-header h3{font-size:14px}
+.overview-device-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.overview-device.card{min-width:0;margin:0;padding:10px;text-align:left;overflow-wrap:anywhere;display:flex;flex-direction:column;align-items:flex-start}
+.overview-device img{width:44px;height:44px;object-fit:contain;margin-bottom:6px}
+.overview-device>strong{font-size:14px;line-height:1.35}
+.overview-detail-summary .device-summary{margin:0}
+.overview-alert{display:block;margin-top:6px;color:#87491f;font-size:12px}
+.overview-alert span{display:block}
+.overview-empty{color:#536858}

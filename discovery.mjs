@@ -150,7 +150,7 @@ function roborockReading(item){
   return {value,unit:tidy(item.attributes?.unit_of_measurement,16)};
 }
 
-function roborockProfile(device,entries,docks,states,configEntries,parentVacuum){
+function roborockProfile(device,entries,docks,states,configEntries,parentVacuum,parentEntries){
   const state=(domain,key,rows=entries)=>states.get(rows.find(e=>
     e.entity_id.startsWith(domain+'.')&&(e.translation_key===key||
       key==='battery'&&states.get(e.entity_id)?.attributes?.device_class==='battery'))?.entity_id);
@@ -189,14 +189,19 @@ function roborockProfile(device,entries,docks,states,configEntries,parentVacuum)
   }
   if(parentVacuum)return {
     kind:'dock',activity:roborockReading(states.get(parentVacuum.entity_id))?.value||'',dockFault:sensor('dock_error')?.value,
+    status:sensor('status')?.value||sensor('status',parentEntries)?.value,
     strainer:sensor('strainer_time_left'),cleaningBrush:sensor('cleaning_brush_time_left'),
     mopDryingTime:sensor('mop_drying_remaining_time'),
   };
   const washer=/washer|zeo|washing|\bz1\b/i.test([device.model,device.model_id].filter(Boolean).join(' '))||
     entries.some(e=>['zeo_state','washing_left'].includes(e.translation_key));
   if(!washer)return null;
+  const washerState=state('sensor','zeo_state');
+  const washerActivity=roborockReading(washerState)?.value||'';
+  const completedAt=['done','cloth_ready'].includes(washerActivity)?Date.parse(washerState.last_changed):NaN;
   return {
-    kind:'washer',activity:sensor('zeo_state')?.value||'',remaining:sensor('washing_left'),
+    kind:'washer',activity:washerActivity,remaining:sensor('washing_left'),
+    ...(Number.isFinite(completedAt)&&{completedAt}),
     countdown:sensor('countdown'),fault:sensor('zeo_error')?.value,
     program:reading('select','program')?.value,mode:reading('select','mode')?.value,
     temperature:reading('select','temperature')?.value,spin:reading('select','spin_level')?.value,
@@ -244,9 +249,10 @@ function roborockRelationships(devices,entityMap,configEntries){
     }
     if(!parent||parent===dock)continue;
     const matches=parent.integrations.filter(id=>dock.integrations.includes(id)).flatMap(id=>{
-      const vacuums=entriesFor(parent,id).filter(isVacuum);
+      const parentEntries=entriesFor(parent,id).filter(entry=>integrationLoaded(entry,configEntries));
+      const vacuums=parentEntries.filter(isVacuum);
       const entries=entriesFor(dock,id);
-      return vacuums.length===1&&entries.some(isDock)?[{vacuum:vacuums[0],entries}]:[];
+      return vacuums.length===1&&entries.some(isDock)?[{vacuum:vacuums[0],entries,parentEntries}]:[];
     });
     if(matches.length!==1)continue;
     const match=matches[0];
@@ -284,7 +290,7 @@ export function discover(registry,states){
     const docks=roborockLinks.docks.get(d.id)||[];
     const dock=roborockLinks.parents.get(d.id);
     const parentVacuum=dock?.vacuum;
-    const roborock=source==='roborock'?roborockProfile(d,entries,docks,states,configEntries,parentVacuum):null;
+    const roborock=source==='roborock'?roborockProfile(d,entries,docks,states,configEntries,parentVacuum,dock?.parentEntries):null;
     const washer=roborock?.kind==='washer'?washerEntities(activeEntries):null;
     const activityEntry=roborock?.kind==='vacuum'?entries.find(e=>e.entity_id.startsWith('vacuum.')):
       roborock?.kind==='washer'?entries.find(e=>e.entity_id.startsWith('sensor.')&&e.translation_key==='zeo_state'):parentVacuum;

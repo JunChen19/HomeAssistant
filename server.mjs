@@ -6,6 +6,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {existsSync,readFileSync,writeFileSync,mkdirSync,statSync,createReadStream} from 'node:fs';
 import {dirname,resolve,sep,extname} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import './public/device-summary.js';
 import {brandSources,discover,registrySnapshot} from './discovery.mjs';
 import {controlRequest,isAvailable} from './controls.mjs';
 import {listRoborockControls,roborockControlRequest} from './roborock.mjs';
@@ -300,6 +301,21 @@ function voiceInventory(uid){
       return device;
     });
 }
+function voiceDeviceStatuses(uid,ids){
+  const allowed=new Set(ids);
+  const current=home(uid);
+  const checkedAt=now();
+  return current.devices.filter(device=>allowed.has(device.id)&&!device.hidden).map(device=>{
+    const rules=current.rules.filter(rule=>rule.device===device.id);
+    const summary=globalThis.deviceSummary(device,rules,checkedAt);
+    const alerts=rules.filter(rule=>rule.active);
+    const alertDetails=alerts.flatMap(rule=>{
+      if(!rule.available)return [rule.label+'（状态待确认）'];
+      return summary.text.split(/，| · /).includes(rule.label)?[]:[rule.label];
+    });
+    return {device,...summary,attention:summary.attention||alerts.length>0,alertDetails};
+  });
+}
 function voicePreferences(uid){
   const row=one('SELECT devices,secret FROM voice_settings WHERE uid=?',uid);
   return {devices:row?JSON.parse(row.devices):[],secret:row?.secret??null};
@@ -419,7 +435,9 @@ async function voiceCommand(res,uid,sessionHash,{text,followUp,conversationId=''
         (alerts.length?'低电量告警有'+alerts.join('、')+'。':'当前没有已触发的低电量告警。')+
         (unknown.length?'另有设备电量未知，请检查设备页面。':'')});
     }
-    const ctx={uid,text,alternatives,requestId,devices,targets,previous:prior?.state,db,run,one,refreshDevices,
+    const statuses=()=>voiceDeviceStatuses(uid,devices.map(device=>device.id));
+    const statusQuery=localVoice(text,targets.filter(target=>target.handle.read==='status'));
+    const ctx={statuses,uid,text,alternatives,requestId,devices,targets,previous:prior?.state,db,run,one,refreshDevices,
       signal:controller.signal,feedAction:(device,p)=>petkitAction(uid,{...p,device},controller.signal)};
     ctx.petAction=ctx.feedAction;
     ctx.rockRules=ids=>{
@@ -438,7 +456,7 @@ async function voiceCommand(res,uid,sessionHash,{text,followUp,conversationId=''
     const freshTargets=()=>voiceTargets(authorizedVoiceDevices(uid));
     if(washerTerm&&restrictedVoiceRequest(text))
       return respond(await rockVoice(ctx)??{reply:'未匹配到洗衣机的烘干模式或倒计时。'});
-    const mi=await miVoice(ctx);
+    const mi=statusQuery?null:await miVoice(ctx);
     if(mi?.reply)return respond(mi);
     const batch=localBatch(text,targets);
     if(batch?.reply)return {text,reply:batch.reply,followUp:false};
@@ -451,7 +469,8 @@ async function voiceCommand(res,uid,sessionHash,{text,followUp,conversationId=''
       }
       return {text,reply:replies.join('\n'),followUp:false};
     }
-    const plan=await petVoice(ctx)??await rockVoice(ctx)??await guardedAction(ctx)??await petCare(ctx)??await handleFeed(ctx)??await planDialog(ctx);
+    const plan=statusQuery?.targetId?{decision:statusQuery}:statusQuery?await planDialog(ctx):
+      await petVoice(ctx)??await rockVoice(ctx)??await guardedAction(ctx)??await petCare(ctx)??await handleFeed(ctx)??await planDialog(ctx);
     if(plan?.reply)return respond(plan);
     const accepting=/^(?:确认(?:执行)?|确定|可以|是的|好|好的|嗯|行|对)[。！! ]*$/.test(text);
     const proposal=accepting?prior?.state?.proposal:null;
@@ -554,9 +573,10 @@ async function executeVoiceStep(uid,decision,targets,scope,freshTargets,signal){
       const discovery=one('SELECT error FROM discovery_state WHERE uid=?',uid);
       const allowed=authorized();
       const current=!bridge?.error&&bridge?.last_ok&&now()-bridge.last_ok<interval+30000&&!discovery?.error?allowed.device:null;
-      reply=readVoiceTarget(current,target.handle.read);
+      const status=target.handle.read==='status'?voiceDeviceStatuses(uid,[id])[0]:null;
+      reply=status?`${status.device.name}，${status.text}。`:readVoiceTarget(current,target.handle.read);
       const reading=current?.reads.find(row=>row[0]===target.handle.read)?.[2];
-      confirmed=Boolean(reading&&!/未知|暂未同步/.test(reading)&&(target.handle.read==='status'||current.status==='online'));
+      confirmed=Boolean(reading&&!/未知|暂未同步/.test(reading)&&(['status','connection'].includes(target.handle.read)||current.status==='online'));
     }else{
       if(signal.aborted)fail(499,'语音请求已取消。');
       const result=await controlDevice(uid,{device:id,entity:target.handle.entity,control:target.handle.key,value},authorized);
@@ -587,6 +607,7 @@ function home(uid){
     ORDER BY d.brand,coalesce(n.name,d.name),d.id`,uid).map(({snapshot,...row})=>{
     const d=displayDeviceName(row);
     const {washer,batteryAlert,...current}=snapshot?JSON.parse(snapshot):{};
+    current.batteryLevel=!stale&&current.status==='online'&&batteryAlert?.mode==='percent'?batteryAlert.value:null;
     if(current.roborock?.kind==='washer')current.roborock.history={available:Boolean(washer),...washerHistory.page(d.id)};
     if(current.petkit?.kind==='fountain'){
       current.petkit.care=Object.fromEntries(query('SELECT kind,time FROM petkit_care WHERE device=?',d.id).map(item=>[item.kind,item.time]));

@@ -21,6 +21,7 @@ const relative = [
 ];
 const petOverview = /^(?:看看|查(?:看)?(?:一下)?)?(?:宠物设备(?:都)?(?:怎么样|状态(?:怎么样)?|还好吗)|猫咪(?:的)?(?:吃喝拉撒|吃喝)|(?:猫咪|宠物)今天(?:怎么样|还好吗)|看看宠物设备|宠物设备)$/;
 const homeAttention = /^(?:家里|家中|全屋)(?:现在)?(?:有(?:没有|什么)|有啥)(?:什么)?(?:需要处理|要处理|要注意|异常)(?:的)?(?:吗)?$/;
+const statusGroup = /^(?:(?:查|查询|看看)(?:一下)?)?(?:(?:家里|家中|全屋)(?:的)?)?(?:现在)?(?:有)?哪些设备(?:正在工作|在工作|正在运行|在运行|需要处理|要处理|需要关注)(?:吗)?$/;
 const petQuestions = [
   [/^(?:下一顿几点|猫(?:咪)?下一顿几点|(?:猫咪|猫)什么时候吃下一顿|下一餐什么时候)$/, 'next'],
   [/^(?:猫粮还够吗|还有猫粮吗|猫(?:咪)?还有粮吃吗|猫(?:咪)?还缺粮吗)$/, 'food'],
@@ -94,41 +95,6 @@ function summary(devices, keys, empty) {
 }
 
 const createHabits = 'CREATE TABLE IF NOT EXISTS voice_habits (uid INTEGER NOT NULL REFERENCES users, situation TEXT NOT NULL, scope TEXT NOT NULL, target TEXT NOT NULL, PRIMARY KEY(uid,situation))';
-function attention(devices) {
-  const alerts=[], unknown=[];
-  for(const device of devices) {
-    const name=displayName(device);
-    if(device.status!=='online') {
-      (device.status==='offline'?alerts:unknown).push(`${name}${device.status==='offline'?'离线':'状态未确认'}`);
-      continue;
-    }
-    if(device.batteryRule?.active)alerts.push(name+'电池电量低'+(!device.batteryRule.available?'（待确认）':device.batteryRule.battery.charging?'（充电中）':''));
-    const {petkit,neakasa,roborock}=device;
-    for(const [index,hopper] of (petkit?.hoppers??[]).entries()) {
-      if(hopper.low===true)alerts.push(`${name}的${index+1}号仓缺粮`);
-      if(hopper.low==null)unknown.push(`${name}的${index+1}号仓余粮未知`);
-    }
-    if(petkit?.kind==='fountain') {
-      if(petkit.waterLow===true)alerts.push(`${name}缺水`);
-      if(petkit.waterLow==null)unknown.push(`${name}水量未知`);
-      if(petkit.filterLow===true)alerts.push(`${name}滤芯需要更换`);
-    }
-    if(petkit?.fault)alerts.push(`${name}报告${petkit.fault}`);
-    if(neakasa?.binFull===true||neakasa?.binState==='full')alerts.push(`${name}集便仓已满`);
-    if(neakasa?.binState==='missing')alerts.push(`${name}集便仓未安装`);
-    if(neakasa?.litterState==='insufficient')alerts.push(`${name}猫砂不足`);
-    if(neakasa&&!neakasa.binState&&neakasa.binFull==null)unknown.push(`${name}集便仓状态未知`);
-    if(roborock) {
-      for(const [label,fault] of [['设备',roborock.fault],['基座',roborock.dockFault]]) {
-        if(fault&&!['none','ok','no_error'].includes(fault))alerts.push(`${name}${label}报告故障`);
-      }
-    }
-  }
-  if(!devices.length)return {reply:'当前没有授权的家庭设备。'};
-  const findings=alerts.length?`需要关注的有${alerts.join('、')}。`:'当前可读的设备状态里暂未发现告警。';
-  return {reply:findings+(unknown.length?`${unknown.join('、')}。`:'')};
-}
-
 const selectedReply = (target,value,onSuccess) => ({decision:{targetId:target.id,...(value!==undefined&&{value})},onSuccess});
 const choicesFor = (targets, request, scope, situation) => {
   const choices=[...new Set(targets.map(row=>targetLabel(row)))].slice(0,4);
@@ -139,7 +105,7 @@ function ask(candidate,request,scope,situation) {
     state:{dialog:'confirm',scope,request,situation,target:targetIdentity(candidate.target),value:candidate.value}};
 }
 
-export async function planDialog({uid,text,alternatives=[],devices,targets,previous,db,run,one}) {
+export async function planDialog({uid,text,alternatives=[],devices,targets,previous,db,run,one,statuses}) {
   const raw=normalize(text);
   if(raw==='别扫了') {
     const active=candidatesFor(targets,[['pause',undefined]]);
@@ -150,7 +116,16 @@ export async function planDialog({uid,text,alternatives=[],devices,targets,previ
   if(restrictedVoiceRequest(text)||blocked.test(raw))return {reply:'请一次说一件现在要查询或控制的事。'};
   const scope=voiceScope(targets);
   const phrase=raw.replace(/^(?:请|帮我|麻烦你?|能不能|可不可以)+/,'').replace(/(?:一下|吧)$/,'');
-  if(homeAttention.test(phrase))return attention(devices);
+  if(statusGroup.test(phrase)||homeAttention.test(phrase)||homeOverview.test(phrase)&&!/在线|离线/.test(phrase)){
+    const working=/工作|运行/.test(phrase);
+    const needsAttention=/处理|关注|注意|异常/.test(phrase);
+    const matches=statuses().filter(item=>working?item.working:needsAttention?item.attention:true);
+    if(matches.length)return {reply:matches.map(({device,text,alertDetails=[]})=>{
+      const details=needsAttention?[text,...alertDetails].join('，'):text;
+      return `${displayName(device)}，${details}。`;
+    }).join('')};
+    return {reply:working?'当前没有确认正在工作的授权设备。':needsAttention?'当前没有确认需要处理的授权设备。':'当前没有授权的家庭设备。'};
+  }
   if(petFoodToday.test(phrase)){
     const feeders=devices.filter(device=>device.petkit?.kind==='feeder');
     if(!feeders.length)return {reply:'当前没有授权的喂食器可供查询。'};
@@ -259,7 +234,7 @@ export async function planDialog({uid,text,alternatives=[],devices,targets,previ
     const decision=localVoice(fixed,targets);
     if(decision?.targetId)return {decision,correctedText:corrected(text)};
     if(decision?.question){
-      const clarified=await planDialog({uid,text:fixed,devices,targets,previous,db,run,one});
+      const clarified=await planDialog({uid,text:fixed,devices,targets,previous,db,run,one,statuses});
       if(clarified)return {...clarified,correctedText:corrected(text)};
     }
   }

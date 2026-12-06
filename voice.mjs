@@ -13,7 +13,7 @@ const actionLabels = {
   volume_up: '提高音量', volume_down: '降低音量', mute: '设置静音',
 };
 const types = {
-  feeder: '喂食器', fountain: '饮水机', litter: '猫砂盆', washer: '洗衣机', vacuum: '扫地机', dock: '扫地机基座',
+  feeder: '喂食器', fountain: '饮水机', litter: '猫砂盆', washer: '洗衣机', vacuum: '扫地机', dock: '扫地机基座', camera: '摄像头', doorbell: '门铃',
   light: '灯', fan: '风扇', plug: '插座', dryer: '除湿机', heater: '取暖器', speaker: '音箱', tv: '电视',
 };
 const xiaomiDomains={plug:['switch'],fan:['fan'],heater:['climate'],dryer:['humidifier','climate','fan','switch'],
@@ -27,7 +27,7 @@ const metricText = item => item?.value!=null?[item.value,item.unit].filter(Boole
 function readouts(device) {
   const {petkit, neakasa, roborock, xiaomi} = device;
   const state={online:'在线',offline:'离线',unknown:'状态未知',inventory:'暂未同步状态'}[device.status]??null;
-  const rows=[['status','设备状态',state]];
+  const rows=[['status','设备状态',state],['connection','在线状态',state]];
   if(petkit?.kind==='feeder') {
     const [first,second]=petkit.hoppers??[];
     const next=petkit.next;
@@ -109,7 +109,7 @@ export function voiceDevice(row) {
   const kind=device.roborock?.kind||device.petkit?.kind||(device.neakasa?'litter':xiaomiKind);
   const type=kind==='heater'&&/空调|aircondition|\.airc\./i.test(`${device.originalName} ${device.model}`)?'空调':types[kind];
   const controls=(device.controls??[]).flatMap(group=>safeOperations(device,group).map(operation=>({entity:group.entity,operation})));
-  const common={feeder:['粮机'],fountain:['宠物饮水机'],litter:['猫厕所'],vacuum:['扫地机器人'],dock:['充电基座'],speaker:['音响']};
+  const common={feeder:['粮机'],fountain:['宠物饮水机'],litter:['猫厕所'],washer:['洗烘一体机','洗烘机'],camera:['摄像机'],vacuum:['扫地机器人'],dock:['充电基座'],speaker:['音响']};
   const geometry=(device.controls??[]).some(group=>group.entity.startsWith('cover.'));
   const hardware=String(device.originalName)+' '+String(device.model);
   const applianceAliases=kind==='heater'&&type==='取暖器'&&!/热水器|kettle|water.?heater/i.test(hardware)
@@ -162,7 +162,8 @@ export function voiceTargets(devices) {
 }
 
 const readPhrases = {
-  status:/^(?:状态|状态如何|在线吗|离线了吗|在线不在线)$/,
+  status:/^(?:(?:查|查看|查询)?(?:设备)?(?:状态|状态如何|状态怎么样了?)|(?:现在)?怎么样了?)$/,
+  connection:/^(?:在线吗|离线了吗|在线不在线)$/,
   food:/^(?:缺粮吗|缺不缺粮|还有粮吗|两仓都有粮吗|粮还够吗|还有猫粮吗|猫粮够吗|猫粮够不够|要添粮吗)$/,
   next:/^(?:下[一]?餐几点|什么时候喂粮|下顿几点|几点喂猫|几点喂饭|下顿什么时候|下次什么时候喂)$/,
   water:/^(?:缺水吗|缺不缺水|水还够吗|还有水吗|水够不够|要加水吗)$/,
@@ -260,7 +261,7 @@ export function voiceValue(target, provided) {
 }
 
 export function readVoiceTarget(device, key) {
-  if(key!=='status'&&['offline','unknown','inventory'].includes(device?.status))return '当前状态未知。';
+  if(key!=='status'&&key!=='connection'&&['offline','unknown','inventory'].includes(device?.status))return '当前状态未知。';
   const value=device?.reads.find(row=>row[0]===key)?.[2];
   return value==null||value===''?'当前状态未知。':`${device.name}，${value}。`;
 }

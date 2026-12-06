@@ -139,3 +139,14 @@ test('Neakasa displays separate units and checks litter status and bin before mo
   assert.equal(result[2].neakasa, undefined);
   assert.deepEqual(result[2].controls, []);
 });
+
+test('camera summary separates main power, tracking, and explicit storage warnings', () => {
+  const rows=[state('switch.tracking','on',{friendly_name:'摄像机控制 人形追踪'}),
+    state('switch.camera','off',{friendly_name:'摄像机控制 开关'}),
+    state('sensor.card','卡损坏',{friendly_name:'存储卡管理 工作状态'})];
+  const view=items=>xiaomiProfile('摄像机','',items.map(row=>entry(row.entity_id,null,'xiaomi_home')),stateMap(items));
+  assert.equal(view(rows).activity,'off');
+  assert.equal(view(rows).storageWarning,'存储卡异常');
+  assert.equal(view(rows.slice(0,1)).activity,'');
+  assert.equal(view(rows.slice(0,1)).storageWarning,undefined);
+});

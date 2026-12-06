@@ -7,6 +7,7 @@ import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import '../public/device-summary.js';
 
 
 const entity_id='fan.demo';
@@ -104,6 +105,42 @@ test('voice habits confirm within a conversation, use live values and reset thro
   assert.equal(synced.devices.length,2);
   await api('voice/settings',{devices:synced.devices.map(device=>device.id)});
   const say=(text,requestId,conversationId,options={})=>api('voice/command',{text,requestId,conversationId,...options});
+
+  const demoFan=synced.devices.find(device=>device.name==='演示风扇');
+  const fanOnly=await api('voice/settings',{devices:[demoFan.id]});
+  assert.deepEqual(fanOnly.devices,[demoFan.id]);
+  const summary=globalThis.deviceSummary(demoFan,synced.rules.filter(rule=>rule.device===demoFan.id));
+  const status=await say('演示风扇状态怎么样','fan-status','status');
+  assert.equal(status.reply,`演示风扇，${summary.text}。`);
+  assert.equal(status.followUp,false);
+  const working=await say('家里哪些设备正在工作','working','status');
+  assert.equal(working.reply,status.reply);
+  assert.match((await say('哪些设备需要处理','no-alerts','status')).reply,/没有确认需要处理的授权设备/);
+  assert.doesNotMatch((await say('家里设备状态','authorized-only','status')).reply,/取暖器/);
+  assert.match((await say('演示风扇在线吗','fan-online','status')).reply,/在线/);
+
+  fan.state='unavailable';
+  const unavailable=await say('演示风扇状态怎么样','fan-unavailable','status');
+  assert.match(unavailable.reply,/离线|未知|待确认|不可用/);
+  assert.match((await say('哪些设备正在工作','no-working','status')).reply,/没有确认正在工作的授权设备/);
+  fan.state='on';
+  const monitor='演示风扇监控告警';
+  await api('rule',{device:demoFan.id,label:monitor,entity:entity_id,bad:'on',good:'off'});
+  fan.state='unavailable';
+  const pending=await say('哪些设备需要处理','pending-alert','status');
+  assert.match(pending.reply,/演示风扇.*演示风扇监控告警（状态待确认）/);
+  const demoHeater=synced.devices.find(device=>device.id!==demoFan.id);
+  await api('voice/settings',{devices:[demoHeater.id]});
+  assert.doesNotMatch((await say('哪些设备需要处理','unauthorized-alert','status')).reply,/演示风扇/);
+  await api('voice/settings',{devices:synced.devices.map(device=>device.id)});
+  await api('device-visibility',{device:demoFan.id,hidden:true});
+  assert.doesNotMatch((await say('哪些设备需要处理','hidden-alert','status')).reply,/演示风扇/);
+  await api('device-visibility',{device:demoFan.id,hidden:false});
+  fan.state='off';
+  assert.doesNotMatch((await say('哪些设备需要处理','recovered-alert','status')).reply,/演示风扇监控告警/);
+  fan.state='on';
+  assert.deepEqual(services,[]);
+  assert.deepEqual(heating,[]);
 
   const proposal=await say('有点热','first','initial');
   assert.equal(proposal.followUp,true);

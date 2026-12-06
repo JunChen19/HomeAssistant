@@ -123,7 +123,7 @@ export function petkitProfile(device,entries,states){
       return option?[[id,{...target,value:option.value,choices:option.choices}]]:[];
     }));
     return {kind,...alarms,haDevice,plan,mediaId:plan?.mediaId||null,next:nextMeal(plan),
-      camera:action('camera','camera'),switches,feeding:on('binary_sensor','feeding'),
+      camera:action('camera','camera'),switches,feeding:on('binary_sensor','feeding'),eating:on('binary_sensor','eating'),
       hoppers:[1,2].map(i=>({low:on('binary_sensor','food_level_'+i,'food_level_hopper_'+(i===1?'one':'two')),
         total:n('total_dispensed_hopper_'+i),planned:n('total_planned_hopper_'+i),manual:n('manual_dispensed_hopper_'+i),
         feed:action('text','manual_feed_dual_h'+i)})),
@@ -135,7 +135,7 @@ export function petkitProfile(device,entries,states){
   const power=action('switch','power'),pause=action('button','pause'),resume=action('button','resume');
   // The integration enables only the matching pause or resume button when it knows the power state.
   const running=on('switch','power')??(pause&&resume&&pause.available!==resume.available?pause.available:null);
-  return {kind,...alarms,waterLow:on('binary_sensor','lack_warning'),pump:on('binary_sensor','pump_running'),
+  return {kind,...alarms,waterLow:on('binary_sensor','lack_warning'),pump:on('binary_sensor','pump_running'),drinking:on('binary_sensor','drinking'),
     drinkCount:n('drink_times'),filter:n('filter_percent'),filterDays:n('filter_left_days'),
     filterLow:on('binary_sensor','replace_filter'),battery:n('battery'),batteryLow:on('binary_sensor','low_battery'),
     ac:on('binary_sensor','on_ac_power'),updated:Date.parse(read('sensor','last_update'))||null,

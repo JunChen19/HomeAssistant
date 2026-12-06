@@ -121,6 +121,8 @@ test('battery alerts confirm sustained readings and deliver one Beijing-time rem
  ({token}=await api('login',{name:'demo',password}));
  await api('bridge',{url:`http://127.0.0.1:${ha.address().port}`,token:secret});
  let home=await api('sync',{});
+ assert.equal(home.devices.find(d=>d.name==='米家门锁').batteryLevel,18);
+ assert.equal(home.devices.find(d=>d.name==='小佩饮水机').batteryLevel,null);
  assert.equal(batteryRules(home).length,3);
  assert.ok(batteryRules(home).every(r=>!r.active));
 
@@ -170,6 +172,7 @@ test('battery alerts confirm sustained readings and deliver one Beijing-time rem
 
  reachable=false;
  home=await sync(time('03','09:00'));
+ assert.ok(home.devices.every(d=>d.batteryLevel===null));
  assert.ok(batteryRules(home).every(r=>!r.available));
  assert.equal(eventsOf(home,'reminder').length,1);
  const caughtUp=(await api(`updates?after=${cursor}`)).events;
@@ -987,7 +990,8 @@ test('the shared Android page groups devices, opens brand authorization in setti
    rules:[],events:[],sync:{},sources:[]};
  let activeHome={...home,devices:[]},openedBrand,scrolledToAuthorization=false;
  const window={
-   scrollTo(){},
+   scrollY:0,
+   scrollTo(_x,y){this.scrollY=y;},
    NestAndroid:{
      account:()=> 'qa',
      pushStatus:()=> '通知已开启',
@@ -1032,7 +1036,41 @@ test('the shared Android page groups devices, opens brand authorization in setti
 
  activeHome=home;
  await runInContext('refresh()',context);
+ activeHome={...home,devices:[...home.devices.map(d=>d.id===10?{...d,roborock:{...d.roborock,activity:'washing'}}:d),
+   {id:13,name:'隐藏设备',source:'xiaomi_home',image:'plug',status:'offline',hidden:true}],
+   rules:[{device:7,label:'测试告警甲',active:true,available:true},{device:7,label:'测试告警乙',active:true,available:true},
+     {device:13,label:'隐藏设备告警',active:true,available:true}]};
+ await runInContext('refresh()',context);
+ await click({tab:'总览'});
+ assert.match(app.innerHTML,/2 台待处理/);
+ assert.match(app.innerHTML,/需要处理.*正在工作/);
+ assert.match(app.innerHTML,/测试告警甲/);
+ assert.match(app.innerHTML,/测试告警乙/);
+ assert.match(app.innerHTML,/隐藏设备告警/);
+ assert.equal(Array.from(app.innerHTML.matchAll(/data-device="7"/g)).length,1);
+ runInContext('refreshFailed=true;draw()',context);
+ assert.match(app.innerHTML,/状态暂不可确认/);
+ assert.doesNotMatch(app.innerHTML,/正在工作/);
+ assert.match(app.innerHTML,/测试告警乙/);
+ runInContext('refreshFailed=false;draw()',context);
+ window.scrollY=321;
+ await click({device:'7'});
+ assert.match(app.innerHTML,/返回总览/);
+ assert.match(app.innerHTML,/测试告警乙/);
+ assert.equal(window.scrollY,0);
+ await click({},['data-back']);
+ assert.match(app.innerHTML,/最近动态/);
+ assert.equal(window.scrollY,321);
+ await click({device:'7'});
+ assert.equal(window.nestBack(),true);
+ assert.equal(window.scrollY,321);
+ await click({device:'7'});
  await click({tab:'设备'});
+ await click({device:'7'});
+ assert.match(app.innerHTML,/返回设备/);
+ await click({},['data-back']);
+ activeHome=home;
+ await runInContext('refresh()',context);
  assert.doesNotMatch(app.innerHTML,/data-authorize=|石头 Roborock/);
  await click({filter:'pets'});
  assert.match(app.innerHTML,/data-filter="pets" aria-pressed="true"/);

@@ -42,8 +42,11 @@ const sensorClasses = {
 };
 const readingAttributes = [
   ['current_temperature', '当前温度', null],
+  ['temperature', '目标温度', null],
   ['current_humidity', '当前湿度', '%'],
+  ['humidity', '目标湿度', '%'],
   ['battery_level', '电量', '%'],
+  ['percentage', '风速', '%'],
 ];
 const tvButtons = new Map([
   ['channel_down_a_2_1', '频道 −'],
@@ -116,7 +119,37 @@ export function xiaomiProfile(name, model, entries, states, temperatureUnit) {
       time,
     }] : [];
   }).sort((a, b) => b.time - a.time).slice(0, 6);
-  return {kind, activity: active?.state || '', metrics: [...metrics.values()].slice(0, 6), events, ...(voiceReadings.length&&{voiceReadings})};
+  const chargingStates = visible.flatMap(entry => {
+    const item = states.get(entry.entity_id);
+    if (!isAvailable(item)) return [];
+    if (item.attributes?.device_class === 'battery_charging') {
+      return item.state === 'on' ? [true] : item.state === 'off' ? [false] : [];
+    }
+    const identity = [entry.name,entry.original_name,item.attributes?.friendly_name,entry.entity_id].join(' ');
+    if (!entry.entity_id.startsWith('sensor.') || !/charg(?:e|ing)|充电/i.test(identity)) return [];
+    const value = item.state.trim().toLowerCase().replace(/[-_]+/g,' ');
+    if (['charging','充电中','正在充电'].includes(value)) return [true];
+    if (['not charging','discharging','未充电','未在充电'].includes(value)) return [false];
+    return [];
+  });
+  // Xiaomi Home exposes camera power separately from tracking and indicator switches.
+  let cameraPower, storageWarning;
+  if (kind === 'camera' || kind === 'doorbell') {
+    for (const entry of visible) {
+      const item = states.get(entry.entity_id);
+      if (!isAvailable(item)) continue;
+      const label = item.attributes?.friendly_name || entry.original_name || '';
+      if (kind === 'camera' && entry.entity_id.startsWith('switch.') &&
+          /摄像机控制\s*开关$/.test(label) && ['on','off'].includes(item.state)) cameraPower = item.state;
+      if (entry.entity_id.startsWith('sensor.') && /存储卡.*工作状态/.test(label)) {
+        if (['卡已满','空间不足','容量低（SD卡）'].includes(item.state)) storageWarning = '存储卡空间不足';
+        if (['存在异常文件','不兼容','卡损坏','异常','异常（SD卡）','格式不兼容（SD卡）'].includes(item.state)) storageWarning = '存储卡异常';
+      }
+    }
+  }
+  return {kind, activity: cameraPower || active?.state || '', ...(storageWarning&&{storageWarning}), metrics: [...metrics.values()].slice(0, 6), events,
+    ...(chargingStates.length&&{charging:chargingStates.includes(true)}),
+    ...(xiaomiIsInfraredTv(model)&&{infrared:true}), ...(voiceReadings.length&&{voiceReadings})};
 }
 
 export function xiaomiImage(kind) {

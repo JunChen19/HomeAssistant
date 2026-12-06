@@ -45,7 +45,7 @@ const intro='我是栖家语音助手，可以查询和操作你授权的家庭�
 function deviceGuide(d){
   const examples=examplesFor(d);
   const views=pages.filter(([, , ,supports])=>supports(d)).map(([,title])=>'打开'+d.name+title);
-  const lines=[...new Set([...examples,d.name+'在线吗',...views])];
+  const lines=[...new Set([...examples,d.name+'状态怎么样',d.name+'在线吗',...views])];
   const temperature=d.controls?.flatMap(group=>group.operations).find(op=>op.key==='temperature'&&op.kind==='number');
   const notes=[temperature&&'目标温度可设为 '+temperature.min+'–'+temperature.max+(temperature.unit||'℃')+'，每次可调 '+temperature.step+' 度。',
     feeder(d)&&d.petkit.hoppers?.some(h=>h.feed?.available)&&'加餐发送后直接出粮，请先核对粮仓和份量。'].filter(Boolean);
@@ -69,7 +69,7 @@ export function guideVoice({text,devices,previous}){
     if(found.length===1)return deviceGuide(found[0]);
     if(found.length>1)return pick(found,'guidePick');
   }
-  const reply=(general?intro:'没有匹配到已授权设备。')+'\n\n问状态，可以说“家里有哪些离线设备”或“低电量告警”。\n查用法，可以问“我可以如何操作'+devices[0].name+'？”\n需要看画面、地图或记录时，我会先问你是否跳转。\n\n选择设备或说出序号查看用法。查看手册不会执行操作。';
+  const reply=(general?intro:'没有匹配到已授权设备。')+'\n\n问状态，可以说“家里哪些设备正在工作”“哪些设备需要处理”“家里有哪些离线设备”或“低电量告警”。\n查用法，可以问“我可以如何操作'+devices[0].name+'？”\n需要看画面、地图或记录时，我会先问你是否跳转。\n\n选择设备或说出序号查看用法。查看手册不会执行操作。';
   return {...pick(devices,'guidePick'),reply,speech:reply};
 }
 

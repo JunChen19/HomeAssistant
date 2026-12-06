@@ -1,9 +1,10 @@
 'use strict';
 const app=document.querySelector('#app'),nav=document.querySelector('nav'),native=window.NestAndroid;
-const appVersion='0.1.19';
+const appVersion='0.1.20';
 const nativeVoice=['voiceInfo','voicePress','voiceRelease','voiceCancel','voiceSpeak'].every(name=>typeof native?.[name]==='function');
 let session=native?native.account():sessionStorage.getItem('nest.name'),data=null,tab='总览',detail=0,filter='',timer,seq=0,working=false;
 let controlPending=false, autoRefreshing=false, refreshFailed=false, lastRefresh=0;
+let overviewReturn=null;
 const voiceControls=document.querySelector('.voice-controls');
 let voiceSettings=null, voiceSettingsPending=false, voiceSettingsError='', voiceSettingsRequest=0;
 let voiceSettingsDialog=null;
@@ -29,7 +30,7 @@ function finish(status,payload,ok,no){
  if(status===401&&session){clearLogin();loginPage();}
  no(Error(payload.error||'请求失败，请稍后再试。'));
 }
-function clearLogin(){resetVoice();voiceSettings=null;voiceSettingsPending=false;voiceSettingsError='';voiceSettingsRequest++;if(native)native.signOut();else{sessionStorage.removeItem('nest.token');sessionStorage.removeItem('nest.name');}session='';data=null;detail=0;tab='总览';filter='';refreshFailed=false;lastRefresh=0;robotMapRequest=null;washerOlder=null;resetPetkitDetail();}
+function clearLogin(){resetVoice();voiceSettings=null;voiceSettingsPending=false;voiceSettingsError='';voiceSettingsRequest++;if(native)native.signOut();else{sessionStorage.removeItem('nest.token');sessionStorage.removeItem('nest.name');}session='';data=null;detail=0;overviewReturn=null;tab='总览';filter='';refreshFailed=false;lastRefresh=0;robotMapRequest=null;washerOlder=null;resetPetkitDetail();}
 async function api(path,body){
  const method=body===undefined?'GET':'POST';
  if(native)return new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});native.request(id,path,method,JSON.stringify(body||{}));});
@@ -59,8 +60,14 @@ function deviceStatus(device){
 }
 const device=id=>data.devices.find(d=>d.id===Number(id));
 const deviceBrand=d=>d.source==='roborock'?'石头':d.brand;
+const rulesFor=d=>data.rules.filter(r=>r.device===d.id);
+const deviceDataStale=()=>refreshFailed||Boolean(data.bridge?.error||data.sync?.error);
+const currentSummary=(d,rules)=>deviceDataStale()?{text:'状态暂不可确认',tone:'muted'}:deviceSummary(d,rules);
+function summaryText(summary){
+ return '<span class="device-summary device-summary-'+esc(summary.tone)+'">'+esc(summary.text)+'</span>';
+}
 function deviceCard(d){
- return '<button class="card row" data-device="'+d.id+'">'+picture(d)+'<div><span class="brand">'+esc(deviceBrand(d))+'</span><h3>'+esc(d.name)+'</h3><div class="sub">'+esc([d.home,d.area,d.model].filter(Boolean).join(' · '))+'</div>'+deviceStatus(d)+'</div></button>';
+ return '<button type="button" class="card row device-list-card" data-device="'+d.id+'">'+picture(d)+'<span class="device-card-info"><span class="brand">'+esc(deviceBrand(d))+'</span><strong>'+esc(d.name)+'</strong><span class="sub">'+esc([d.home,d.area,d.model].filter(Boolean).join(' · '))+'</span>'+summaryText(currentSummary(d,rulesFor(d)))+'</span></button>';
 }
 function visibilityButton(d){
  return '<button data-visibility="'+d.id+'" data-hidden="'+!d.hidden+'">'+(d.hidden?'恢复显示':'隐藏设备')+'</button>';
@@ -78,11 +85,44 @@ function alertSummary(rule){
  const level=typeof value==='number'?'当前电量 '+value+'%':'设备报告低电量';
  return charging?level+' · 充电中，复提醒已暂停':level;
 }
+function alertDetails(r,summary){
+ const levelShown=r.available&&typeof r.battery?.value==='number'&&summary.text.includes(r.battery.value+'%');
+ const message=levelShown?(r.battery.charging?'充电中，复提醒已暂停':''):alertSummary(r);
+ const labelShown=summary.text.includes(r.label);
+ const messageShown=summary.text.includes(message)||labelShown&&r.available&&!r.battery;
+ if(labelShown&&messageShown)return '';
+ return '<span class="overview-alert">'+
+   (labelShown?'':'<strong>'+esc(r.label)+'</strong>')+
+   (messageShown?'':'<span>'+esc(message)+'</span>')+'</span>';
+}
+function overviewGroup(rows,kind,title){
+ if(!rows.length)return '';
+ return '<section class="overview-group '+kind+'" aria-labelledby="overview-'+kind+'">'+
+ '<div class="row between overview-group-header"><h3 id="overview-'+kind+'">'+title+'</h3><span>'+rows.length+' 台</span></div>'+
+ '<div class="overview-device-grid">'+rows.map(({d,summary,active})=>
+   '<button type="button" class="card overview-device" data-device="'+d.id+'">'+
+   picture(d)+'<strong>'+esc(d.name)+'</strong>'+summaryText(summary)+
+   active.map(r=>alertDetails(r,summary)).join('')+
+   '</button>').join('')+'</div></section>';
+}
 function overview(){
- const active=data.rules.filter(r=>r.active);
- return '<section class="hero"><strong>家庭设备监控</strong><h1>'+active.length+' 项待处理</h1><small>'+data.devices.length+' 台设备 · '+data.rules.length+' 项监控</small></section>'+
+ const attention=[],running=[];
+ const stale=deviceDataStale();
+ for(const d of data.devices){
+   const rules=rulesFor(d),active=rules.filter(r=>r.active);
+   if(d.hidden&&!active.length)continue;
+   const summary=currentSummary(d,rules);
+   const entry={d,summary,active};
+   if(active.length||summary.attention)attention.push(entry);
+   else if(summary.working)running.push(entry);
+ }
+ const status=stale?'状态暂不可确认':!data.devices.length?'尚未连接设备':
+   attention.length?attention.length+' 台待处理':running.length?running.length+' 台工作中':'暂无待处理';
+ return '<section class="hero"><strong>家庭设备监控</strong><h1>'+status+'</h1><small>'+data.devices.length+' 台设备 · '+data.rules.length+' 项监控'+(attention.length?' · '+running.length+' 台工作中':'')+'</small></section>'+
  (!data.devices.length?'<div class="card"><h3>连接你的品牌账号</h3><p class="info">在 Home Assistant 授权一次，设备和支持的告警会自动同步到这个家庭账号。</p><button data-tab="设置" data-brands>连接品牌</button></div>':'')+
- '<h2>需要关注</h2>'+(active.map(r=>'<button class="card" data-device="'+r.device+'"><b>'+esc(device(r.device)?.name)+' · '+esc(r.label)+'</b><br><small>'+esc(alertSummary(r))+'</small></button>').join('')||'<div class="card">'+(data.rules.length?'当前没有待处理的异常。':'目前没有可自动监控的告警。')+'</div>')+
+ '<h2>需要关注</h2>'+overviewGroup(attention,'warn','需要处理')+overviewGroup(running,'run','正在工作')+
+ (!attention.length&&!running.length?'<div class="card overview-empty">'+(stale?'暂时无法确认设备异常和运行状态。':
+   data.devices.length?'暂无异常或需要关注的运行任务':'连接并同步设备后，异常和运行任务将在这里显示。')+'</div>':'')+
  '<div class="row between"><h2>最近动态</h2><button class="link" data-tab="记录">全部记录</button></div>'+historyRows(data.events.slice(0,3));
 }
 function historyRows(rows){return rows.length?rows.map(e=>'<article class="card">'+badge(({alarm:'异常',offline:'连接中断',recovery:'恢复',reminder:'复提醒'})[e.kind]||'记录',e.kind==='recovery'?'':'bad')+'<h3>'+esc(e.title)+'</h3><div>'+esc(e.message)+'</div><small>'+when(e.time)+'</small></article>').join(''):'<div class="card">暂无告警记录</div>';}
@@ -160,13 +200,16 @@ function devicesView(open,openHome){
      (canRename?'<button type="button" data-device-name="'+current.id+'" aria-haspopup="dialog">重命名</button>':'')+
      '<button data-sync>立即同步</button></div>';
    const toolbar='<div class="row between device-toolbar'+(current.roborock||current.petkit?' roborock-toolbar':branded?' home-device-toolbar':'')+'">'+
-     '<button data-back>'+(player?'返回相册':current.petkit&&petPage==='album'?'返回喂食器':'返回设备')+'</button>'+tools+'</div>';
+     '<button data-back>'+(player?'返回相册':current.petkit&&petPage==='album'?'返回喂食器':overviewReturn?'返回总览':'返回设备')+'</button>'+tools+'</div>';
+   const rs=rulesFor(current);
+   const summary=overviewReturn&&(!current.petkit||petPage==='device')?currentSummary(current,rs):null;
+   const context=summary&&(summary.attention||rs.some(r=>r.active))?'<div class="card overview-detail-summary">'+summaryText(summary)+
+     rs.filter(r=>r.active).map(r=>alertDetails(r,summary)).join('')+'</div>':'';
    const visibility='<div class="actions device-visibility">'+visibilityButton(current)+'</div>';
-   if(current.roborock)return toolbar+roborockDetails(current,open)+visibility;
-   if(current.petkit)return toolbar+petkitDetails(current)+(player?'':visibility);
-   if(branded)return toolbar+homeDeviceDetails(current,openHome)+visibility;
-   const rs=data.rules.filter(r=>r.device===current.id);
-   return toolbar+'<section class="card"><div class="row">'+picture(current)+'<div><small>'+esc(deviceBrand(current))+'</small><h2>'+esc(current.name)+'</h2><div class="sub">'+esc([current.home,current.area,current.model].filter(Boolean).join(' · '))+'</div>'+deviceStatus(current)+'</div></div></section>'+
+   if(current.roborock)return toolbar+context+roborockDetails(current,open)+visibility;
+   if(current.petkit)return toolbar+context+petkitDetails(current)+(player?'':visibility);
+   if(branded)return toolbar+context+homeDeviceDetails(current,openHome)+visibility;
+   return toolbar+context+'<section class="card"><div class="row">'+picture(current)+'<div><small>'+esc(deviceBrand(current))+'</small><h2>'+esc(current.name)+'</h2><div class="sub">'+esc([current.home,current.area,current.model].filter(Boolean).join(' · '))+'</div>'+deviceStatus(current)+'</div></div></section>'+
    visibility+
    deviceControls(current)+
    (data.bridge?.last_ok?'<p class="sub">状态读取 '+when(data.bridge.last_ok)+'</p>':'')+
@@ -376,6 +419,18 @@ function draw(){if(!session)return loginPage();navBar();if(!data)return;
    next?.focus({preventScroll:true});
  }
 }
+function leaveDevice(){
+ const origin=overviewReturn;
+ overviewReturn=null;
+ detail=0;
+ resetPetkitDetail();
+ if(origin)tab='总览';
+ draw();
+ if(origin){
+   app.querySelector('[data-device="'+origin.id+'"]')?.focus({preventScroll:true});
+   window.scrollTo(0,origin.scroll);
+ }
+}
 const editingControl=()=>deviceNameDialog||editingPetkit()||document.activeElement?.matches('.control-editor input, .control-editor select');
 async function refresh(automatic=false){
  const before=session,previous=data;
@@ -416,8 +471,8 @@ async function changeDeviceVisibility(button){
  finally{working=false;button.disabled=false;}
  if(before!==session)return;
  data=next;lastRefresh=Date.now();refreshFailed=false;
- if(hidden&&detail===device){detail=0;resetPetkitDetail();}
- draw();
+ if(hidden&&detail===device)leaveDevice();
+ else draw();
  toast(hidden?'已移到隐藏设备':'已恢复显示');
 }
 function failure(e){const node=document.querySelector('#error');if(node){node.className='error';node.textContent=e.message;}else toast(e.message);}
@@ -480,13 +535,17 @@ document.addEventListener('click',async e=>{
   if(b.dataset.washerOlder)return await loadOlderWasherHistory(Number(b.dataset.washerOlder));
   if(b.hasAttribute('data-control'))return await sendControl(b,b.hasAttribute('data-value')?b.dataset.value==='true':undefined);
   if(b.dataset.tab){
-    tab=b.dataset.tab;detail=0;resetPetkitDetail();draw();
+    tab=b.dataset.tab;detail=0;overviewReturn=null;resetPetkitDetail();draw();
     const heading=b.hasAttribute('data-brands')&&document.getElementById('brand-authorization');
     if(heading){heading.focus({preventScroll:true});heading.scrollIntoView();}
     else window.scrollTo(0,0);
     return;
   }
-  if(b.dataset.device){tab='设备';detail=Number(b.dataset.device);resetPetkitDetail();draw();window.scrollTo(0,0);return;}
+  if(b.dataset.device){
+    detail=Number(b.dataset.device);
+    overviewReturn=tab==='总览'?{id:detail,scroll:window.scrollY||0}:null;
+    tab='设备';resetPetkitDetail();draw();window.scrollTo(0,0);return;
+  }
   if(b.dataset.deviceName)return openDeviceName(Number(b.dataset.deviceName));
   if(Object.hasOwn(b.dataset,'filter')){
     filter=b.dataset.filter;draw();app.querySelector('.filters [aria-pressed="true"]')?.focus({preventScroll:true});return;
@@ -524,7 +583,7 @@ window.nestUpdateChanged=()=>{
 window.nestPushChanged=()=>{if(session&&tab==='设置')draw();};
 window.nestVoiceChanged=updateNativeVoice;
 window.nestResume=()=>{void refreshVisible();};
-window.nestBack=()=>{if(closeDeviceName()||closeVoiceSettings()||closeVoiceConversation())return true;if(petPage==='player'){closePetPlayer();return true;}if(petPage==='album'){resetPetkitDetail();draw();return true;}if(detail){detail=0;resetPetkitDetail();draw();return true;}if(session&&tab!=='总览'){tab='总览';draw();return true;}return false;};
+window.nestBack=()=>{if(closeDeviceName()||closeVoiceSettings()||closeVoiceConversation())return true;if(petPage==='player'){closePetPlayer();return true;}if(petPage==='album'){resetPetkitDetail();draw();return true;}if(detail){leaveDevice();return true;}if(session&&tab!=='总览'){tab='总览';draw();return true;}return false;};
 async function loadHome(){try{await refresh();}catch(e){if(!session)return failure(e);resetVoice();showVoiceControls(false);app.innerHTML='<div class="card"><h2>家庭服务暂时不可达</h2><p>'+esc(e.message)+'</p><button data-retry>重试</button> <button data-localexit>退出本机并更换地址</button></div>';nav.hidden=true;}}
 if(session)loadHome();else loginPage();
 document.addEventListener('visibilitychange',()=>{if(document.hidden)cancelVoiceCapture();else void refreshVisible();});
