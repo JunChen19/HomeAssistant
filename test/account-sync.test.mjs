@@ -326,10 +326,12 @@ test('discovered brands, alerts and device names survive cross-phone logins and 
  assert.equal((await call('device-visibility',first,visibility)).data.devices.find(d=>d.id===devId).hidden,true);
  assert.equal((await get(second)).devices.find(d=>d.id===devId).hidden,true);
  const plug=home.devices.find(d=>d.name==='智能插座');
- const plugCommand={device:plug.id,entity:'switch.xiaomi_plug',control:'power',value:true};
+ const plugCommand={device:plug.id,entity:'switch.xiaomi_plug',control:'power',value:true,confirmed:true};
  assert.deepEqual(plug.controls.map(c=>c.entity),['switch.xiaomi_plug','light.xiaomi_indicator']);
  assert.equal(home.devices.find(d=>d.name==='米家门铃').controls?.length||0,0);
  assert.equal((await call('control','',plugCommand)).status,401);
+ for(const value of [true,false])
+   assert.equal((await call('control',first,{...plugCommand,value,confirmed:false})).status,409);
  assert.equal((await call('control',first,{...plugCommand,device:devId})).status,404);
  assert.equal((await call('control',first,{...plugCommand,entity:'switch.xiaomi_diagnostics'})).status,404);
  assert.equal((await call('control',first,{...plugCommand,value:'on'})).status,400);
@@ -440,10 +442,22 @@ test('discovered brands, alerts and device names survive cross-phone logins and 
  const voiceConfig=(await call('voice/settings',first,{devices:[plug.id,litter.id],apiKey:voiceKey})).data;
  assert.equal(voiceConfig.configured,true);assert.ok(!JSON.stringify(voiceConfig).includes(voiceKey));
  assert.deepEqual((await call('voice/settings',second)).data.devices,[plug.id,litter.id]);
+ const beforeUsage=commands.length;
+ const usage=(await call('voice/command',second,{text:'打开客厅插座用电详情'})).data;
+ assert.equal(usage.followUp,true);
+ assert.deepEqual((await call('voice/command',second,{text:'确认跳转',followUp:true})).data.navigate,
+   {kind:'plug_usage',device:plug.id});
+ assert.equal(commands.length,beforeUsage);
+ const sayPlug=async text=>{
+   const pending=await call('voice/command',second,{text});
+   assert.equal(pending.data.followUp,true);
+   assert.match(pending.data.reply,/确认/);
+   return (await call('voice/command',second,{text:'确认执行',followUp:true})).data.reply;
+ };
  const beforeVoice=commands.length;
- assert.equal((await call('voice/command',second,{text:'关闭客厅插座'})).data.reply,'智能插座已执行关闭电源。');
+ assert.match(await sayPlug('关闭客厅插座'),/关闭电源.*设备状态已更新/);
  assert.deepEqual(commands[beforeVoice],['/api/services/switch/turn_off',{entity_id:'switch.xiaomi_plug'}]);
- assert.equal((await call('voice/command',second,{text:'帮我让客厅接台灯的那个通一下电'})).data.reply,'智能插座已执行打开电源。');
+ assert.equal(await sayPlug('帮我让客厅接台灯的那个通一下电'),'智能插座已执行打开电源。');
  assert.deepEqual(commands[beforeVoice+1],['/api/services/switch/turn_on',{entity_id:'switch.xiaomi_plug'}]);
  assert.equal((await call('voice/command',second,{text:'不要打开客厅插座'})).status,200);
  assert.equal(commands.length,beforeVoice+2);
@@ -454,7 +468,7 @@ test('discovered brands, alerts and device names survive cross-phone logins and 
  assert.deepEqual(voiceRenamed.devices,[plug.id,litter.id]);
  assert.equal(voiceRenamed.candidates.find(d=>d.id===plug.id).name,plugCustomName);
  assert.ok((await call('voice/vocabulary',second)).data.words.includes(plugCustomName));
- assert.equal((await call('voice/command',second,{text:'关闭'+plugCustomName})).data.reply,plugCustomName+'已执行关闭电源。');
+ assert.match(await sayPlug('关闭'+plugCustomName),/阅读角.*关闭电源.*设备状态已更新/);
  assert.deepEqual(commands[beforeVoice+2],['/api/services/switch/turn_off',{entity_id:'switch.xiaomi_plug'}]);
  assert.equal((await get(second)).devices.find(d=>d.id===plug.id).controls[0].operations[0].value,false);
  removed=true;await until(async()=>!(await get(second)).devices.some(d=>d.id===devId));

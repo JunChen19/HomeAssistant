@@ -14,6 +14,7 @@ import {createWasherHistory} from './washer-history.mjs';
 import {batteryDayStart,createBatteryAlerts} from './battery-alerts.mjs';
 import {neakasaControlRequest,neakasaMotionEntries,neakasaProfile} from './neakasa.mjs';
 import {xiaomiIsInfraredTv,xiaomiRemoteRequest} from './xiaomi.mjs';
+import {getXiaomiPlugUsage,getXiaomiPlugRecorderStatistics} from './xiaomi-plug-usage.mjs';
 import {cameraLiveFrame,dayMs,dayOffset,feedingPlan,localDay,mealRequest,mealTimeline,petkitControlAvailable} from './petkit.mjs';
 import {createPetkitAlbum,petkitThumbnail,servePetkitAsset} from './petkit-album.mjs';
 import {chooseVoiceAction,validateDeepSeekKey} from './voice-deepseek.mjs';
@@ -107,6 +108,54 @@ async function states(url,token){
 const waiters=new Map(),busy=new Map();
 const snapshots=new Map();
 const controlling=new Set();
+const plugStatistics=new Map();
+
+function plugCalendarDay(at,timeZone){
+  try{return new Intl.DateTimeFormat('en-CA',{timeZone,dateStyle:'short'}).format(at);}
+  catch{return localDay(at);}
+}
+
+function plugUsageView(id,plug,timeZone,stale){
+  if(!plug)return undefined;
+  const cached=plugStatistics.get(id);
+  const signature=JSON.stringify([plug.model,plug.switch,plug.power,plug.energy,timeZone]);
+  const stats=cached?.signature===signature&&cached.day===plugCalendarDay(now(),timeZone)?cached.value:null;
+  return {...stats,currentPowerW:stale?null:plug.powerW};
+}
+
+function updatePlugStatistics(uid,b,states,timeZone,at,readHistory,isCurrent){
+  const rows=query(`SELECT device id,json_extract(snapshot,'$.xiaomi.plug') plug FROM discovered
+    WHERE uid=? AND listed=1 AND source='xiaomi_home' AND json_type(snapshot,'$.xiaomi.plug')='object'`,uid);
+  const listed=new Set(rows.map(row=>row.id));
+  for(const [id,entry] of plugStatistics)if(entry.uid===uid&&!listed.has(id))plugStatistics.delete(id);
+  const day=plugCalendarDay(at,timeZone);
+  const token=bridgeToken(b);
+  for(const {id,plug} of rows){
+    const {model,switch:mainSwitch,power,energy}=JSON.parse(plug);
+    if(!mainSwitch&&!power&&!energy)continue;
+    const switchState=states.get(mainSwitch);
+    const transition=switchState?.last_changed??switchState?.state;
+    const signature=JSON.stringify([model,mainSwitch,power,energy,timeZone]);
+    const prior=plugStatistics.get(id);
+    const same=prior?.signature===signature&&prior.secret===b.secret&&prior.day===day;
+    if(same&&(prior.pending||prior.transition===transition&&at-prior.at<5*60000))continue;
+    const entry={uid,signature,secret:b.secret,day,at,transition,pending:true,value:same?prior.value:null};
+    plugStatistics.set(id,entry);
+    void getXiaomiPlugUsage({
+      entities:{power:states.get(power),energy:states.get(energy),switch:switchState},model,timeZone,now:at,
+      getHistory:({entityIds,start,end})=>{
+        const parameters=new URLSearchParams({filter_entity_id:entityIds.join(','),end_time:end,
+          minimal_response:'1',no_attributes:'1',significant_changes_only:'0'});
+        return readHistory('/api/history/period/'+start+'?'+parameters);
+      },
+      getStatistics:({statisticId,start,end})=>getXiaomiPlugRecorderStatistics({
+        url:b.url,token,supervisor:b.secret==='supervisor'&&addon,statisticId,start,end,
+      }),
+    }).then(value=>{
+      if(isCurrent()&&plugStatistics.get(id)===entry)entry.value=value;
+    }).catch(error=>console.error('Plug statistics failed:',error.name)).finally(()=>{entry.pending=false;});
+  }
+}
 const albumSource=process.env.PETKIT_MEDIA_DIR||(addon?'/media':'');
 const album=createPetkitAlbum(db,{root:resolve(data,'petkit-album'),source:albumSource&&resolve(albumSource),deviceRows:()=>
   query(`SELECT s.uid,s.device,b.secret,json_extract(s.snapshot,'$.petkit.mediaId') mediaId
@@ -241,7 +290,7 @@ async function poll(uid,force=false){
       if(b.error)event(uid,null,'recovery','家庭数据源已恢复','设备监控已继续。');
       run("UPDATE bridge SET last_ok=?,error='' WHERE uid=?",now(),uid);db.exec('COMMIT');
     }catch(e){db.exec('ROLLBACK');throw e;}wake(uid);
-    if(washers.length){
+    if(washers.length||snapshot){
       const current=()=>one('SELECT secret FROM bridge WHERE uid=?',uid)?.secret===b.secret;
       const readHistory=async path=>{
         let res;try{res=await haFetch(b.url,bridgeToken(b),path);}catch{return null;}
@@ -250,6 +299,7 @@ async function poll(uid,force=false){
       };
       for(const {id,entities} of washers)
         washerHistory.backfill(id,entities,readHistory,current,checked).catch(e=>console.error('Washer history import failed:',e.name));
+      if(snapshot)updatePlugStatistics(uid,b,map,snapshot.registry.timeZone||'Asia/Shanghai',checked,readHistory,current);
     }
     return {map,secret:b.secret};
   })().finally(()=>busy.delete(uid));busy.set(uid,work);return work;
@@ -298,6 +348,8 @@ function voiceInventory(uid){
         device.reads.find(r=>r[0]==='next')[2]=nextMealReply({...device.petkit,timeline});
       }
       if(device.roborock?.kind==='washer')device.roborock.history={available:Boolean(device.washer)};
+      if(device.xiaomi?.plug)
+        device.xiaomi.plugUsage=plugUsageView(device.id,device.xiaomi.plug,snapshots.get(uid)?.registry.timeZone||'Asia/Shanghai',device.status!=='online');
       return device;
     });
 }
@@ -461,6 +513,8 @@ async function voiceCommand(res,uid,sessionHash,{text,followUp,conversationId=''
     const batch=localBatch(text,targets);
     if(batch?.reply)return {text,reply:batch.reply,followUp:false};
     if(batch?.steps){
+      if(batch.steps.some(step=>voicePlugPower(targets.find(target=>target.id===step.targetId))))
+        return {text,reply:'插座通电或断电需要单独确认，请单独说出设备和操作。',followUp:false};
       const replies=[];
       for(const step of batch.steps){
         if(controller.signal.aborted)break;
@@ -522,20 +576,23 @@ async function voiceCommand(res,uid,sessionHash,{text,followUp,conversationId=''
       remember(undefined,history,60000);
       return {text,reply:decision.question,followUp:true};
     }
-    if(fromModel&&decision?.contextual){
-      const proposed=targets.find(t=>t.id===decision.targetId);
-      if(proposed&&!proposed.handle.read){
-        remember({proposal:{...decision,identity:targetIdentity(proposed)}},undefined,60000);
-        return {text,reply:`要对${proposed.device.name}执行“${proposed.action}${decision.value??''}”吗？`,
-          choices:['确认执行','取消'],followUp:true};
-      }
+    const proposed=targets.find(t=>t.id===decision?.targetId);
+    const plugPower=voicePlugPower(proposed);
+    if(!accepted&&proposed&&!proposed.handle.read&&(plugPower||fromModel&&decision.contextual)){
+      const {valid,value}=voiceValue(proposed,decision.value);
+      if(!valid)fail(400,'该设备不支持这个设定值。');
+      const reply=plugPower?`确认${proposed.device.name}${value?'通电':'断电'}吗？`:
+        `要对${proposed.device.name}执行“${proposed.action}${decision.value??''}”吗？`;
+      remember({proposal:{...decision,identity:targetIdentity(proposed),
+        ...(plugPower&&fromModel&&!decision.contextual&&{learningPhrase:text})}},undefined,60000);
+      return {text,reply,choices:['确认执行','取消'],followUp:true};
     }
-    let {target,id,value,reply,confirmed}=await executeVoiceStep(uid,decision,targets,scope,freshTargets,controller.signal);
-    if(confirmed&&!followUp&&!controller.signal.aborted){
+    let {target,id,value,reply,confirmed}=await executeVoiceStep(uid,decision,targets,scope,freshTargets,controller.signal,Boolean(accepted));
+    if(confirmed&&(!followUp||accepted?.learningPhrase||accepted?.learnedId)&&!controller.signal.aborted){
       try{
         if(decision.learnedId)voiceLearning.used(uid,decision.learnedId);
-        else if(fromModel&&!decision.contextual&&voiceScope(freshTargets())===scope)
-          voiceLearning.remember(uid,text,target,decision.value,scope);
+        else if((accepted?.learningPhrase||fromModel&&!decision.contextual)&&voiceScope(freshTargets())===scope)
+          voiceLearning.remember(uid,accepted?.learningPhrase||text,target,decision.value,scope);
       }catch(error){
         console.error('Could not update voice learning',error.name);
         reply+='本次学习记录未能保存。';
@@ -551,7 +608,9 @@ async function voiceCommand(res,uid,sessionHash,{text,followUp,conversationId=''
     res.off('close',abort);
   }
 }
-async function executeVoiceStep(uid,decision,targets,scope,freshTargets,signal){
+const voicePlugPower=target=>target?.device.xiaomi?.plug?.switch===target?.handle.entity&&target?.handle.key==='power';
+
+async function executeVoiceStep(uid,decision,targets,scope,freshTargets,signal,confirmedPower=false){
     const target=targets.find(item=>item.id===decision?.targetId);
     if(!target)fail(409,'没有找到相符的语音操作，请说出设备和想做的事。');
     const {valid,value}=voiceValue(target,decision.value);
@@ -579,7 +638,8 @@ async function executeVoiceStep(uid,decision,targets,scope,freshTargets,signal){
       confirmed=Boolean(reading&&!/未知|暂未同步/.test(reading)&&(['status','connection'].includes(target.handle.read)||current.status==='online'));
     }else{
       if(signal.aborted)fail(499,'语音请求已取消。');
-      const result=await controlDevice(uid,{device:id,entity:target.handle.entity,control:target.handle.key,value},authorized);
+      const result=await controlDevice(uid,{device:id,entity:target.handle.entity,control:target.handle.key,value,
+        ...(confirmedPower&&{confirmed:true})},authorized);
       confirmed=result.confirmed;
       const setting=value===undefined||typeof value==='boolean'?'':String(value)+(target.handle.key==='temperature'?' 度':'');
       reply=confirmed?`${target.device.name}已执行${target.action}${setting}。`:`已向${target.device.name}发送指令，设备状态待确认。`;
@@ -609,6 +669,8 @@ function home(uid){
     const {washer,batteryAlert,...current}=snapshot?JSON.parse(snapshot):{};
     current.batteryLevel=!stale&&current.status==='online'&&batteryAlert?.mode==='percent'?batteryAlert.value:null;
     if(current.roborock?.kind==='washer')current.roborock.history={available:Boolean(washer),...washerHistory.page(d.id)};
+    if(current.xiaomi?.plug)
+      current.xiaomi.plugUsage=plugUsageView(d.id,current.xiaomi.plug,snapshots.get(uid)?.registry.timeZone||'Asia/Shanghai',stale);
     if(current.petkit?.kind==='fountain'){
       current.petkit.care=Object.fromEntries(query('SELECT kind,time FROM petkit_care WHERE device=?',d.id).map(item=>[item.kind,item.time]));
       current.petkit.trend=query('SELECT day,count FROM petkit_daily WHERE device=? AND day>=? ORDER BY day',d.id,localDay(now()-6*dayMs));
@@ -903,13 +965,16 @@ function registeredControls(source,key,entity,registry){
   return {hardware,entries,entry};
 }
 
-async function controlDevice(uid,{device,entity,control,value},authorize){
+async function controlDevice(uid,{device,entity,control,value,confirmed},authorize){
   if(!Number.isSafeInteger(device)||device<=0||!str(entity,200)||!/^\w+\.\w+$/.test(entity)||!str(control,40))
     fail(400,'请选择设备和有效的控制项。');
   const row=one("SELECT source,source_key,snapshot FROM discovered WHERE uid=? AND device=? AND listed=1 AND source IN ('xiaomi_home','roborock','neakasa')",uid,device);
   if(!row)fail(404,'未找到此设备。');
-  const group=JSON.parse(row.snapshot).controls?.find(c=>c.entity===entity);
+  const saved=JSON.parse(row.snapshot);
+  const group=saved.controls?.find(c=>c.entity===entity);
   if(!group||!group.operations.some(c=>c.key===control))fail(404,'此设备不支持该控制项。');
+  if(row.source==='xiaomi_home'&&saved.xiaomi?.plug?.switch===entity&&control==='power'&&confirmed!==true)
+    fail(409,'请在栖家确认插座通电或断电后重试。');
   const {b,catalog}=currentCatalog(uid);
   const roborock=row.source==='roborock'?(group.roborockControl||{kind:'vacuum',activity:entity}):null;
   const neakasa=row.source==='neakasa';

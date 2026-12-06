@@ -43,7 +43,7 @@ test('voice learning reuses confirmed commands and keeps review and vocabulary s
   const folder = await mkdtemp(join(tmpdir(), 'nesthub-voice-learning-'));
   const password = 'voice-fixture-pass';
   const phrase = '让书桌上的东西通上电吧';
-  const missing = '我想看看这个插座本月耗了多少电';
+  const missing = '我想查这个插座本月的电费';
   const unclear = '帮我调调那个';
   const failed = '让工作台恢复供电';
   const invocations = [];
@@ -70,7 +70,7 @@ test('voice learning reuses confirmed commands and keeps review and vocabulary s
     const target = catalog.find(row => row.device === '测试插座' && row.action === '打开电源');
     let name, args;
     if (text === unclear) {name = 'clarify'; args = {question:'你想调整什么？'};}
-    else if (text === missing) {name = 'report_unsupported'; args = {device:target.id, action:'查询月耗电量'};}
+    else if (text === missing) {name = 'report_unsupported'; args = {device:target.id, action:'查询电费'};}
     else if (text === phrase || text === failed) {name = 'select_action'; args = {id:target.id};}
     else return send({}, 400);
     send({choices:[{finish_reason:'tool_calls', message:{tool_calls:[{type:'function', function:{name, arguments:JSON.stringify(args)}}]}}]});
@@ -116,17 +116,22 @@ test('voice learning reuses confirmed commands and keeps review and vocabulary s
   assert.ok(plug);
   await api('voice/settings', owner, {devices:[plug.id], apiKey:'fixture-voice-key'});
   const say = (text, expected) => api('voice/command', owner, {text}, expected);
+  const confirm = (expected) => api('voice/command', owner, {text:'确认执行',followUp:true}, expected);
   const memory = () => api('voice/learning', owner);
   for(const text of ['晚上八点打开测试插座','不打开测试插座','今天七点打开测试插座']){
     assert.match((await say(text)).reply,/没有执行/);
   }
   assert.equal(invocations.length,0);
   assert.equal(serviceCalls,0);
-  await say(phrase);
+  assert.equal((await say(phrase)).followUp,true);
+  assert.equal(serviceCalls,0);
+  await confirm();
   assert.equal((await memory()).learned[0].phrase, phrase);
   assert.equal(serviceCalls, 1);
   power = 'off';
-  await say(phrase);
+  assert.equal((await say(phrase)).followUp,true);
+  assert.equal(serviceCalls,1);
+  await confirm();
   assert.equal(serviceCalls, 2);
   assert.deepEqual(invocations, [phrase]);
   assert.equal((await memory()).learned[0].uses, 2);
@@ -134,7 +139,8 @@ test('voice learning reuses confirmed commands and keeps review and vocabulary s
 
   assert.equal((await say(unclear)).followUp, true);
   allowControl = false;
-  await say(failed, 502);
+  assert.equal((await say(failed)).followUp,true);
+  await confirm(502);
   const callsBeforeFeedback = serviceCalls;
   await say(missing);
   await say(missing);
@@ -143,7 +149,7 @@ test('voice learning reuses confirmed commands and keeps review and vocabulary s
   assert.equal(saved.unsupported.length, 1);
   const [report] = saved.unsupported;
   assert.deepEqual([report.phrase, report.device, report.action, report.count, report.status],
-    [missing, '测试插座', '查询月耗电量', 2, 'pending']);
+    [missing, '测试插座', '查询电费', 2, 'pending']);
   assert.ok(report.lastSeen > 0);
   const review = {id:report.id, status:'native_supported'};
   const reviewed = await api('voice/unsupported/status', owner, review);

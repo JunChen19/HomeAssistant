@@ -71,7 +71,7 @@ function homeDeviceDetails(current,opened){
  const online=fresh&&current.status==='online';
  const activity=online?homeDeviceText(homeDeviceStates,profile.activity):'';
  const remote=(current.controls||[]).some(group=>group.remote&&group.available);
- const status=online?(remote&&!activity?'遥控已接入':'在线'):fresh&&current.status==='offline'?'离线':
+ const status=fresh&&remote?'遥控已接入':online?'在线':fresh&&current.status==='offline'?'离线':
    fresh&&current.status==='inventory'?'已发现':'状态未知';
  const location=[current.brand,current.area,current.model].filter(Boolean).join(' · ');
  const kind=xiaomi?homeDeviceKinds[profile.kind]:'智能猫砂盆';
@@ -104,10 +104,16 @@ function homeDeviceDetails(current,opened){
    [reading.name,fresh&&reading.available?reading.value:'暂无状态']);
  const alertRows=rules.map(rule=>
    '<div class="line row between"><span>'+esc(rule.label)+'</span>'+ruleState(rule)+'</div>').join('');
- return '<article class="home-device-detail '+(xiaomi?'xiaomi-device':'neakasa-device')+'">'+
+ const specialized=xiaomi&&typeof xiaomiPlugDetails==='function'&&(
+   (profile.kind==='plug'?xiaomiPlugDetails(current,opened):'')||
+   xiaomiClimateDetails(current,opened)||xiaomiMediaDetails(current,opened));
+ return '<article class="home-device-detail '+(xiaomi?'xiaomi-device':'neakasa-device')+(specialized?' xiaomi-specialized':'')+'">'+
    '<div class="home-device-heading"><div><p class="sub">'+esc(location)+'</p><h1>'+esc(current.name)+'</h1></div>'+
    badge(status,online?'':'quiet')+'</div>'+
    (alerts.length?'<div class="home-device-alert" role="status">'+alerts.map(alert=>'<strong>'+esc(alert)+'</strong>').join('')+'</div>':'')+
+   (specialized?
+     specialized+'<p class="sub xiaomi-control-feedback" data-xiaomi-adjust-status role="status">'+
+       (controlPending?'正在发送指令并读取状态…':'')+'</p>':
    '<section class="home-device-summary" aria-label="设备概况"><div><small>'+esc(kind||'米家设备')+'</small>'+
    '<strong>'+esc(activity||(status==='已发现'?'等待状态接入':status==='在线'?'设备已连接':status))+'</strong></div>'+
    picture(current)+'</section>'+homeDeviceMetrics(metrics)+
@@ -116,7 +122,7 @@ function homeDeviceDetails(current,opened){
    (xiaomi?xiaomiControlsView(current):
      (controlPending?'<p class="sub" role="status">正在发送指令并读取设备状态…</p>':'')+
      (controls.buttonsHtml?'<section class="home-device-actions" aria-label="猫砂盆操作">'+controls.buttonsHtml+'</section>':'')+
-     homeDevicePanel(current,'settings','猫砂盆设置',controls.settingsHtml,opened))+
+     homeDevicePanel(current,'settings','猫砂盆设置',controls.settingsHtml,opened)))+
    homeDevicePanel(current,'readings','完整状态',homeDeviceMetrics(readings),opened)+
    homeDevicePanel(current,'alerts','告警监控',alertRows,opened)+
    (!xiaomi&&!readings.length&&!controls.settingsHtml&&!controls.buttonsHtml?

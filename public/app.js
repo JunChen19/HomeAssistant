@@ -1,6 +1,6 @@
 'use strict';
 const app=document.querySelector('#app'),nav=document.querySelector('nav'),native=window.NestAndroid;
-const appVersion='0.1.21';
+const appVersion='0.1.22';
 const nativeVoice=['voiceInfo','voicePress','voiceRelease','voiceCancel','voiceSpeak'].every(name=>typeof native?.[name]==='function');
 let session=native?native.account():sessionStorage.getItem('nest.name'),data=null,tab='总览',detail=0,filter='',timer,seq=0,working=false;
 let controlPending=false, autoRefreshing=false, refreshFailed=false, lastRefresh=0;
@@ -30,7 +30,7 @@ function finish(status,payload,ok,no){
  if(status===401&&session){clearLogin();loginPage();}
  no(Error(payload.error||'请求失败，请稍后再试。'));
 }
-function clearLogin(){resetVoice();voiceSettings=null;voiceSettingsPending=false;voiceSettingsError='';voiceSettingsRequest++;if(native)native.signOut();else{sessionStorage.removeItem('nest.token');sessionStorage.removeItem('nest.name');}session='';data=null;detail=0;overviewReturn=null;tab='总览';filter='';refreshFailed=false;lastRefresh=0;robotMapRequest=null;washerOlder=null;resetPetkitDetail();}
+function clearLogin(){resetVoice();if(typeof resetXiaomiDevice==='function')resetXiaomiDevice();voiceSettings=null;voiceSettingsPending=false;voiceSettingsError='';voiceSettingsRequest++;if(native)native.signOut();else{sessionStorage.removeItem('nest.token');sessionStorage.removeItem('nest.name');}session='';data=null;detail=0;overviewReturn=null;tab='总览';filter='';refreshFailed=false;lastRefresh=0;robotMapRequest=null;washerOlder=null;resetPetkitDetail();}
 async function api(path,body){
  const method=body===undefined?'GET':'POST';
  if(native)return new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});native.request(id,path,method,JSON.stringify(body||{}));});
@@ -193,6 +193,8 @@ function deviceControls(current){
 function devicesView(open,openHome){
  const current=device(detail);
  if(current){
+   if(typeof xiaomiUsageDevice!=='undefined'&&detail===xiaomiUsageDevice&&current.xiaomi?.kind==='plug')
+     return '<div class="row home-device-toolbar"><button type="button" data-back>返回插座</button></div>'+xiaomiPlugUsageView(current);
    const branded=current.source==='xiaomi_home'||current.neakasa;
    const player=current.petkit&&petPage==='player';
    const canRename=typeof current.originalName==='string'&&(!current.petkit||petPage==='device');
@@ -418,10 +420,17 @@ function draw(){if(!session)return loginPage();navBar();if(!data)return;
      button.dataset.controlEntity===wasFocused.dataset.controlEntity);
    next?.focus({preventScroll:true});
  }
+ if(current?.source==='xiaomi_home'&&wasFocused?.dataset?.control&&current.id===Number(wasFocused.dataset.target)){
+   const next=Array.from(app.querySelectorAll('button[data-control]')).find(button=>
+     !button.disabled&&['target','control','controlEntity','xiaomiValue','xiaomiAdjust'].every(key=>
+       button.dataset[key]===wasFocused.dataset[key]));
+   next?.focus({preventScroll:true});
+ }
 }
 function leaveDevice(){
  const origin=overviewReturn;
  overviewReturn=null;
+ if(typeof resetXiaomiDevice==='function')resetXiaomiDevice();
  detail=0;
  resetPetkitDetail();
  if(origin)tab='总览';
@@ -431,7 +440,9 @@ function leaveDevice(){
    window.scrollTo(0,origin.scroll);
  }
 }
-const editingControl=()=>deviceNameDialog||editingPetkit()||document.activeElement?.matches('.control-editor input, .control-editor select');
+const editingControl=()=>deviceNameDialog||editingPetkit()||
+ (typeof xiaomiAdjustment!=='undefined'&&(xiaomiAdjustment||xiaomiPowerDialog))||
+ document.activeElement?.matches('.control-editor input, .control-editor select');
 async function refresh(automatic=false){
  const before=session,previous=data;
  const next=await api('home');
@@ -448,19 +459,33 @@ async function refreshVisible(){
    if(session&&data&&!refreshFailed&&!working&&!controlPending){refreshFailed=true;if(!editingControl())draw();}
  }finally{autoRefreshing=false;}
 }
-async function sendControl(element,value){
+async function sendControl(element,value,confirmed=false){
  if(working||controlPending||refreshFailed)return;
  if(element.dataset.controlConfirm&&!confirm(element.dataset.controlConfirm))return;
+ if(typeof clearXiaomiAdjustment==='function')clearXiaomiAdjustment();
  const before=session;
- const {target,control,controlEntity}=element.dataset;
+ const {target,control,controlEntity,xiaomiRemote}=element.dataset;
  controlPending=true;draw();
  try{
-   const result=await api('control',{device:Number(target),entity:controlEntity,control,value});
+   const result=await api('control',{device:Number(target),entity:controlEntity,control,value,...(confirmed&&{confirmed})});
    if(before!==session)return;
    data=result.home;lastRefresh=Date.now();refreshFailed=false;
+   if(xiaomiRemote&&detail===Number(target))
+     xiaomiRemoteResult={device:Number(target),text:'已发送「'+xiaomiRemote+'」· 电视状态不回传'};
    toast(result.confirmed?'设备状态已更新':result.acceptedOnly?'指令已送达 Home Assistant，设备未回传执行结果':'指令已送达 Home Assistant，等待设备状态更新');
- }catch(error){if(before===session)failure(error);}
- finally{controlPending=false;if(before===session)draw();}
+ }catch(error){
+   if(before===session){
+     if(xiaomiRemote&&detail===Number(target))xiaomiRemoteResult={device:Number(target),text:error.message};
+     failure(error);
+   }
+ }
+ finally{
+   controlPending=false;
+   if(before===session){
+     draw();
+     if(confirmed&&detail===Number(target))app.querySelector('[data-xiaomi-plug-power="'+target+'"]')?.focus({preventScroll:true});
+   }
+ }
 }
 async function changeDeviceVisibility(button){
  if(working||controlPending)return;
@@ -493,7 +518,7 @@ document.addEventListener('submit',async e=>{
  if(e.target.matches('form[data-pet-form]'))return petHandleForm(e.target);
  if(e.target.matches('form[data-control]')){
    const field=e.target.elements.namedItem('value');
-   return sendControl(e.target,field.type==='number'?field.valueAsNumber:field.value);
+   return sendControl(e.target,['number','range'].includes(field.type)?field.valueAsNumber:field.value);
  }
  if(working||controlPending)return;working=true;const btn=e.target.querySelector('button');btn.disabled=true;
  try{
@@ -510,6 +535,14 @@ document.addEventListener('submit',async e=>{
   if(e.target.id==='bridge'){await api('bridge',{url:value('url').trim(),token:value('hatoken').trim()});toast('已保存数据源');}
   await refresh();
  }catch(error){failure(error);}finally{working=false;btn.disabled=false;}
+});
+document.addEventListener('input',e=>{
+ if(!e.target.matches?.('[data-xiaomi-range]'))return;
+ const output=e.target.form?.querySelector('output');
+ if(output)output.value=e.target.value+' %';
+});
+document.addEventListener('change',e=>{
+ if(e.target.matches?.('[data-xiaomi-range]')&&e.target.form)void sendControl(e.target.form,e.target.valueAsNumber);
 });
 document.addEventListener('click',async e=>{
  const b=e.target.closest('button');if(!b||b.type==='submit'&&b.closest('form'))return;
@@ -533,8 +566,16 @@ document.addEventListener('click',async e=>{
   }
   if(b.dataset.pet)return await petHandleClick(b);
   if(b.dataset.washerOlder)return await loadOlderWasherHistory(Number(b.dataset.washerOlder));
-  if(b.hasAttribute('data-control'))return await sendControl(b,b.hasAttribute('data-value')?b.dataset.value==='true':undefined);
+  if(b.dataset.xiaomiPlugPower)return openXiaomiPower(Number(b.dataset.xiaomiPlugPower));
+  if(b.dataset.xiaomiUsage){
+    xiaomiUsageDevice=Number(b.dataset.xiaomiUsage);draw();
+    app.querySelector('[data-back]')?.focus({preventScroll:true});window.scrollTo(0,0);return;
+  }
+  if(b.hasAttribute('data-xiaomi-adjust'))return queueXiaomiAdjustment(b);
+  if(b.hasAttribute('data-control'))return await sendControl(b,b.hasAttribute('data-xiaomi-value')?JSON.parse(b.dataset.xiaomiValue):
+    b.hasAttribute('data-value')?b.dataset.value==='true':undefined);
   if(b.dataset.tab){
+    if(typeof resetXiaomiDevice==='function')resetXiaomiDevice();
     tab=b.dataset.tab;detail=0;overviewReturn=null;resetPetkitDetail();draw();
     const heading=b.hasAttribute('data-brands')&&document.getElementById('brand-authorization');
     if(heading){heading.focus({preventScroll:true});heading.scrollIntoView();}
@@ -542,6 +583,7 @@ document.addEventListener('click',async e=>{
     return;
   }
   if(b.dataset.device){
+    if(typeof resetXiaomiDevice==='function')resetXiaomiDevice();
     detail=Number(b.dataset.device);
     overviewReturn=tab==='总览'?{id:detail,scroll:window.scrollY||0}:null;
     tab='设备';resetPetkitDetail();draw();window.scrollTo(0,0);return;
@@ -583,7 +625,18 @@ window.nestUpdateChanged=()=>{
 window.nestPushChanged=()=>{if(session&&tab==='设置')draw();};
 window.nestVoiceChanged=updateNativeVoice;
 window.nestResume=()=>{void refreshVisible();};
-window.nestBack=()=>{if(closeDeviceName()||closeVoiceSettings()||closeVoiceConversation())return true;if(petPage==='player'){closePetPlayer();return true;}if(petPage==='album'){resetPetkitDetail();draw();return true;}if(detail){leaveDevice();return true;}if(session&&tab!=='总览'){tab='总览';draw();return true;}return false;};
+window.nestBack=()=>{
+ if(closeDeviceName()||closeVoiceSettings()||closeVoiceConversation()||typeof closeXiaomiPower==='function'&&closeXiaomiPower())return true;
+ if(typeof xiaomiUsageDevice!=='undefined'&&xiaomiUsageDevice===detail&&detail){
+   xiaomiUsageDevice=0;draw();
+   app.querySelector('[data-xiaomi-usage="'+detail+'"]')?.focus({preventScroll:true});return true;
+ }
+ if(petPage==='player'){closePetPlayer();return true;}
+ if(petPage==='album'){resetPetkitDetail();draw();return true;}
+ if(detail){leaveDevice();return true;}
+ if(session&&tab!=='总览'){tab='总览';draw();return true;}
+ return false;
+};
 async function loadHome(){try{await refresh();}catch(e){if(!session)return failure(e);resetVoice();showVoiceControls(false);app.innerHTML='<div class="card"><h2>家庭服务暂时不可达</h2><p>'+esc(e.message)+'</p><button data-retry>重试</button> <button data-localexit>退出本机并更换地址</button></div>';nav.hidden=true;}}
 if(session)loadHome();else loginPage();
 document.addEventListener('visibilitychange',()=>{if(document.hidden)cancelVoiceCapture();else void refreshVisible();});

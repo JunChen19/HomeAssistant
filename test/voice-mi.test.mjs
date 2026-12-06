@@ -173,3 +173,45 @@ test('temperature follow-up stays bound to the original device even with a polit
   device.id=2;
   assert.match((await request('二十五度',prompt.state)).reply,/授权已变化/);
 });
+
+test('plug usage queries report available, unknown and estimated readings',async()=>{
+  const plug=device(8,'米家智能插座','plug',[],{xiaomi:{kind:'plug',plug:{switch:'switch.main'},plugUsage:{
+    currentPowerW:8.5,todayEnergyKWh:.239,yesterdayEnergyKWh:null,monthEnergyKWh:2.423,last30DaysEnergyKWh:11.2,
+    todaySwitchTransitions:0,energySources:{last30Days:'estimated'},
+  }}});
+  const {request,calls}=fixture([plug]);
+  for(const [command,reported] of [
+    ['米家智能插座现在多少瓦',/当前功率.*8\.5瓦/],
+    ['查一下米家智能插座今天用了多少电',/今日用电.*0\.239度/],
+    ['插座昨天耗电量是多少',/昨日用电.*未知/],
+    ['插座这个月一共用了多少度',/本月用电.*2\.423度/],
+    ['插座最近三十天电量多少',/近一个月用电估算为.*11\.2度/],
+    ['插座今天开关了几次',/今日开关次数.*0次/],
+  ])assert.match((await request(command))?.reply??'',reported,command);
+  assert.ok(miHelp(plug).includes('米家智能插座今日开关次数是多少'));
+  plug.status='offline';
+  assert.match((await request('插座当前功率')).reply,/当前功率.*未知/);
+  assert.deepEqual(calls,[]);
+});
+
+test('only primary plug power is confirmed as a plug operation',async()=>{
+  const plug=device(9,'米家智能插座','plug',[
+    control('switch.main','米家智能插座 开关','on'),
+    control('switch.indicator','米家智能插座 指示灯','on'),
+  ],{xiaomi:{kind:'plug',plug:{switch:'switch.main'}}});
+  const {request,calls}=fixture([plug]);
+  assert.match((await request('插座开了吗')).reply,/已开启/);
+  for(const [command,value] of [['关闭插座',false],['插座通电',true]]){
+    const pending=await request(command);
+    assert.deepEqual(pending?.choices,['确认执行','取消']);
+    assert.equal(calls.length,value?1:0);
+    await request('确认执行',pending.state);
+    assert.deepEqual(calls.at(-1),{device:9,entity:'switch.main',control:'power',value,confirmed:true});
+  }
+  await request('关闭插座指示灯');
+  assert.deepEqual(calls.at(-1),{device:9,entity:'switch.indicator',control:'power',value:false});
+  const pending=await request('插座断电');
+  plug.xiaomi.plug.switch='switch.other';
+  assert.match((await request('确认执行',pending.state)).reply,/已变化/);
+  assert.equal(calls.length,3);
+});

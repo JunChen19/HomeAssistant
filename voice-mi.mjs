@@ -40,6 +40,32 @@ const names = {
 };
 const powerOn=/^(?:打开|开启|启动|开|开机)$/;
 const powerOff=/^(?:关闭|关掉|关|关机)$/;
+const plugPower=(device,{group,op})=>op.key==='power'&&op.kind==='power'&&
+  (group.plugPower===true||device.xiaomi?.plug?.switch===group.entity);
+const plugReadings=[
+  ['currentPowerW','当前功率','瓦',/^(?:功率|当前功率|实时功率|现在多少瓦)$/],
+  ['todayEnergyKWh','今日用电','度',/^(?:今天|今日)(?:用了|用掉了)?(?:用电(?:量)?|耗电(?:量)?|电量|度电|电)$/],
+  ['yesterdayEnergyKWh','昨日用电','度',/^(?:昨天|昨日)(?:用了|用掉了)?(?:用电(?:量)?|耗电(?:量)?|电量|度电|电)$/],
+  ['monthEnergyKWh','本月用电','度',/^(?:这个月|本月|当月)(?:用了|用掉了)?(?:用电(?:量)?|耗电(?:量)?|电量|度电|电)$/],
+  ['last30DaysEnergyKWh','近一个月用电','度',/^(?:近|过去|最近)(?:30天|三十天|一个月|1个月)(?:内)?(?:用了|用掉了)?(?:用电(?:量)?|耗电(?:量)?|电量|度电|电)$/],
+  ['todaySwitchTransitions','今日开关次数','次',/^(?:今天|今日)?(?:开关|通断|切换)(?:了)?(?:次数)?$/],
+];
+function plugReading(device,phrase){
+  if(!(device.xiaomi?.plug||device.xiaomi?.plugUsage))return null;
+  const query=phrase.replace(/^的/,'').replace(/(?:一共|总共)/,'')
+    .replace(/用(?:了|掉了)?(?:多少|几)(?:度电?|电)?$/,'用电')
+    .replace(/(?:是多少|多少次|几次|多少瓦|多少度|多少|呢)$/,'');
+  const row=plugReadings.find(([,label,,pattern])=>label===query||pattern.test(query)||
+    label==='当前功率'&&phrase==='现在多少瓦');
+  if(!row)return null;
+  const [key,label,unit]=row;
+  const usage=device.xiaomi.plugUsage;
+  const value=usage?.[key];
+  if(device.status!=='online'||!Number.isFinite(value))return `${device.name}的${label}当前状态未知。`;
+  const shown=new Intl.NumberFormat('zh-CN',{maximumFractionDigits:unit==='度'?3:1}).format(value);
+  const prefix=usage.energySources?.[key.replace('EnergyKWh','')]==='estimated'?'估算为':'';
+  return `${device.name}，${label}${prefix} ${shown}${unit}。`;
+}
 const remote = {
   开机:powerOn,
   关机:powerOff,
@@ -113,7 +139,7 @@ function available(device,{group,op}) {
   return device.status==='online'&&group.available!==false&&op.enabled!==false;
 }
 
-function requestFor(item, phrase, allowPower, heater) {
+function requestFor(item, phrase, allowPower, heater, primaryPlugPower) {
   const {group,op,domain,groupFields}=item;
   const {key,kind}=op;
   if(group.remote)return remote[op.label]?.test(phrase)?{specific:true}:null;
@@ -124,6 +150,8 @@ function requestFor(item, phrase, allowPower, heater) {
   if(tail)content=phrase.slice(0,-tail.length);
   const specific=Boolean(head||tail);
   if(kind==='power'){
+    if(primaryPlugPower&&content==='通电'&&op.canTurnOn)return {value:true,specific};
+    if(primaryPlugPower&&content==='断电'&&op.canTurnOff)return {value:false,specific};
     if(domain==='switch'&&!specific&&(!allowPower||auxiliary.test(group.name)))return null;
     if(powerQuery.test(content)||specific&&settingQuery.test(content)&&/状态|吗|呢|开没开/.test(content))return {read:true,specific};
     if(remote.开机.test(content)&&op.canTurnOn)return {value:true,specific};
@@ -180,9 +208,12 @@ function candidates(device,phrase) {
     tv:['media_player'],speaker:['media_player'],plug:['switch']}[device.xiaomi?.kind]??[];
   const switches=capability.filter(item=>item.domain==='switch');
   const mainSwitch=!capability.some(item=>powerDomain.includes(item.domain)&&item.domain!=='switch')&&switches.length===1;
+  const hasPrimaryPlugPower=capability.some(item=>plugPower(device,item));
   const heater=isHeatDevice(device);
   let rows=capability.flatMap(item=>{
-    const result=requestFor(item,phrase,mainSwitch,heater);
+    const primaryPlugPower=plugPower(device,item);
+    const result=requestFor(item,phrase,hasPrimaryPlugPower?primaryPlugPower:mainSwitch,heater,primaryPlugPower);
+    if(result&&hasPrimaryPlugPower&&!primaryPlugPower&&!result.specific&&item.op.kind==='power')return [];
     if(result&&powerDomain.length&&item.op.kind==='power'&&!result.specific&&
       !powerDomain.includes(item.domain)&&!(item.domain==='switch'&&mainSwitch))return [];
     return result?[{...item,...result}]:[];
@@ -198,7 +229,7 @@ function valid({value,op,read}) {
     Math.abs((value-op.min)/op.step-Math.round((value-op.min)/op.step))<1e-6;
 }
 
-const confirmRequired=(device,item)=>!item.read&&(Boolean(item.op.confirm)||auxiliary.test(item.group.name)&&['switch','number','select'].includes(item.domain)&&/控制锁|童锁|lock|延时|定时|timer|delay/i.test(item.group.name)||
+const confirmRequired=(device,item)=>!item.read&&(plugPower(device,item)||Boolean(item.op.confirm)||auxiliary.test(item.group.name)&&['switch','number','select'].includes(item.domain)&&/控制锁|童锁|lock|延时|定时|timer|delay/i.test(item.group.name)||
   isHeatDevice(device)&&!(item.op.key==='power'&&item.value===false||item.op.key==='mode'&&item.value==='off')||
   item.op.key==='mode'&&item.domain==='climate'&&['heat','heat_cool','auto'].includes(item.value));
 
@@ -297,7 +328,8 @@ async function handleMi(ctx) {
     const named=[...new Set(matches.map(({device})=>device))];
     if(named.length!==1){
       if(!named.every(isMi)&&!matches.some(({device,alias})=>device.customAliases?.includes(alias)))return null;
-      if(matches.some(({device,alias})=>isMi(device)&&candidates(device,withoutVoiceAlias(parts[0],alias)).length))
+      if(matches.some(({device,alias})=>isMi(device)&&(candidates(device,withoutVoiceAlias(parts[0],alias)).length||
+        plugReading(device,withoutVoiceAlias(parts[0],alias)))))
         return {reply:'有多台设备匹配这个名称，请加上房间或说出设备的完整名称。'};
       return null;
     }
@@ -322,6 +354,8 @@ async function handleMi(ctx) {
     const choices=phrases.map(phrase=>candidates(current,phrase));
     const metrics=[...(current.xiaomi?.metrics??[]),...(current.xiaomi?.voiceReadings??[])];
     if(parts.length===1){
+      const usage=plugReading(current,phrases[0]);
+      if(usage)return {reply:usage};
       let query=settingQuery.exec(phrases[0])?.[1];
       if(/^(?:现在|当前)(?:多少度|温度(?:是多少|多少|呢)?)$/.test(phrases[0]))query='当前温度';
       if(/^(?:现在|当前)湿度(?:是多少|多少|呢)?$/.test(phrases[0]))query='当前湿度';
@@ -368,10 +402,12 @@ async function handleMi(ctx) {
   for(const [index,item] of items.entries()){
     if(ctx.signal?.aborted)break;
     let result;
-    try{result=await ctx.control({device:current.id,entity:item.group.entity,control:item.op.key,value:item.value},()=>{
+    const confirmed=guard&&allowConfirm.test(text)&&plugPower(current,item);
+    try{result=await ctx.control({device:current.id,entity:item.group.entity,control:item.op.key,value:item.value,
+      ...(confirmed&&{confirmed:true})},()=>{
       const latest=ctx.refreshDevices().find(device=>sameIdentity(device,current));
       const [match]=latest?replay(latest,[phrases[index]]):[];
-      if(!match||!sameItem(match,item)||!available(latest,match)||!valid(match))
+      if(!match||!sameItem(match,item)||!available(latest,match)||!valid(match)||confirmed&&!plugPower(latest,match))
         throw Object.assign(Error('设备授权或状态已变化。'),{status:409});
     });}catch(error){
       if(!replies.length)throw error;
@@ -403,6 +439,10 @@ export function miHelp(device) {
       if(op.canTurnOn)commands.push('打开');
       if(op.canTurnOff)commands.push('关闭');
       commands.push('开了吗');
+      if(plugPower(device,item)){
+        if(op.canTurnOn)commands.push('通电');
+        if(op.canTurnOff)commands.push('断电');
+      }
       if(item.domain==='switch')commands.push('打开'+field,'关闭'+field,field+'状态');
     }else if(op.kind==='action')commands.push(actionExamples[op.key]);
     else if(op.kind==='choice'){
@@ -424,6 +464,8 @@ export function miHelp(device) {
     }
   }
   for(const metric of [...(device.xiaomi?.metrics??[]),...(device.xiaomi?.voiceReadings??[])])phrases.add(label+metric.label+'是多少');
+  if(device.xiaomi?.plug||device.xiaomi?.plugUsage)
+    for(const [,reading] of plugReadings)phrases.add(label+reading+'是多少');
   if(device.xiaomi?.activity)phrases.add(label+'运行状态');
   return [...phrases];
 }

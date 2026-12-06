@@ -374,6 +374,7 @@ export async function registrySnapshot(base,token,supervisor){
         results.xiaomi=message.success?message.result:message.error?.code==='unknown_command'?null:{state:'error'};
       }else if(key==='temperatureUnit'){
         results.temperatureUnit=message.success?tidy(message.result?.unit_system?.temperature,16):'';
+        results.timeZone=message.success?tidy(message.result?.time_zone,80):'';
       }else if(message.success&&Array.isArray(message.result)){
         results[key]=message.result;
       }else{settle(Error('Home Assistant 无法提供设备或授权信息。'));return;}

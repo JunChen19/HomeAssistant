@@ -60,6 +60,29 @@ const tvButtons = new Map([
   ['source_switch_a_2_9', '切换输入源'],
 ]);
 
+const plugAuxiliary = /指示灯|灯光|延时|定时|童锁|控制锁|提示音|断电记忆|过载|充电保护|indicator|led|delay|timer|lock|beep|protect|memory|power.on.state/i;
+
+function plugEntities(entries,states,model){
+  const identity=entry=>[entry.name,entry.original_name,states.get(entry.entity_id)?.attributes?.friendly_name,entry.entity_id].join(' ');
+  const switches=entries.filter(entry=>!entry.entity_category&&entry.entity_id.startsWith('switch.')&&!plugAuxiliary.test(identity(entry)));
+  const explicit=switches.filter(entry=>/电源|主开关|供电|通断|power.?switch|outlet/i.test(identity(entry)));
+  const supply=explicit.length===1?explicit[0]:switches.length===1?switches[0]:null;
+  const meter=(deviceClass,units)=>{
+    const matches=entries.filter(entry=>{
+      const attributes=states.get(entry.entity_id)?.attributes;
+      return entry.entity_id.startsWith('sensor.')&&attributes?.device_class===deviceClass&&units.includes(attributes?.unit_of_measurement);
+    });
+    return matches.length===1?matches[0].entity_id:null;
+  };
+  const power=meter('power',['W','kW']);
+  const powerState=states.get(power);
+  const value=isAvailable(powerState)?Number(powerState.state):NaN;
+  return {
+    model,switch:supply?.entity_id??null,power,energy:meter('energy',['Wh','kWh']),
+    powerW:Number.isFinite(value)&&value>=0?value*(powerState.attributes.unit_of_measurement==='kW'?1000:1):null,
+  };
+}
+
 export function xiaomiProfile(name, model, entries, states, temperatureUnit) {
   const visible = entries.filter(entry => !entry.disabled_by && !entry.hidden_by && entry.entity_category !== 'diagnostic');
   const domains = new Set(visible.map(entry => entry.entity_id.split('.')[0]));
@@ -133,14 +156,17 @@ export function xiaomiProfile(name, model, entries, states, temperatureUnit) {
     return [];
   });
   // Xiaomi Home exposes camera power separately from tracking and indicator switches.
-  let cameraPower, storageWarning;
+  let cameraPower, cameraPowerEntity, storageWarning;
   if (kind === 'camera' || kind === 'doorbell') {
     for (const entry of visible) {
       const item = states.get(entry.entity_id);
       if (!isAvailable(item)) continue;
       const label = item.attributes?.friendly_name || entry.original_name || '';
       if (kind === 'camera' && entry.entity_id.startsWith('switch.') &&
-          /摄像机控制\s*开关$/.test(label) && ['on','off'].includes(item.state)) cameraPower = item.state;
+          /摄像机控制\s*开关$/.test(label) && ['on','off'].includes(item.state)) {
+        cameraPower = item.state;
+        cameraPowerEntity = entry.entity_id;
+      }
       if (entry.entity_id.startsWith('sensor.') && /存储卡.*工作状态/.test(label)) {
         if (['卡已满','空间不足','容量低（SD卡）'].includes(item.state)) storageWarning = '存储卡空间不足';
         if (['存在异常文件','不兼容','卡损坏','异常','异常（SD卡）','格式不兼容（SD卡）'].includes(item.state)) storageWarning = '存储卡异常';
@@ -149,6 +175,7 @@ export function xiaomiProfile(name, model, entries, states, temperatureUnit) {
   }
   return {kind, activity: cameraPower || active?.state || '', ...(storageWarning&&{storageWarning}), metrics: [...metrics.values()].slice(0, 6), events,
     ...(chargingStates.length&&{charging:chargingStates.includes(true)}),
+    ...(kind==='plug'&&{plug:plugEntities(visible,states,model)}),...(cameraPowerEntity&&{cameraPowerEntity}),
     ...(xiaomiIsInfraredTv(model)&&{infrared:true}), ...(voiceReadings.length&&{voiceReadings})};
 }
 

@@ -200,7 +200,7 @@ async function sendVoiceTurn(text, alternatives=[], fromCapture=false) {
 
 // Only navigate to local, known views. A late response must never reopen a dismissed conversation.
 async function openVoiceDestination({kind,device:id}, conversation, originPage) {
-  if (!Number.isSafeInteger(id) || !['camera','album','map','history','plan','detail'].includes(kind)) return;
+  if (!Number.isSafeInteger(id) || !['camera','album','map','history','plan','plug_usage','detail'].includes(kind)) return;
   await refresh();
   if (!voicePage || voicePage !== originPage || conversation !== voiceConversation) return;
   const current = device(id);
@@ -209,6 +209,10 @@ async function openVoiceDestination({kind,device:id}, conversation, originPage) 
   tab = '设备';
   detail = id;
   resetPetkitDetail();
+  if(typeof resetXiaomiDevice==='function'){
+    resetXiaomiDevice();
+    if(kind==='plug_usage'&&current.xiaomi?.kind==='plug')xiaomiUsageDevice=id;
+  }
   draw();
   window.scrollTo(0,0);
   if (kind === 'album' && current.petkit?.kind === 'feeder') {

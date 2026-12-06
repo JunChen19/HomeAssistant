@@ -13,6 +13,7 @@ const pages=[
   ['map','清扫地图',/地图/,d=>d.roborock?.kind==='vacuum'&&!!d.roborock.map],
   ['history','洗护记录',/洗护记录|洗衣记录|洗护历史|洗衣历史/,d=>d.roborock?.kind==='washer'],
   ['plan','喂食计划编辑页',/(?:编辑|修改|新增|添加|删除|调整|打开|查看编辑|设置|更改|新建).*(?:喂食计划|餐次|定时喂食|喂食时间)/,d=>feeder(d)&&!!d.petkit.plan],
+  ['plug_usage','用电详情',/用电详情|用电页面/,d=>d.xiaomi?.kind==='plug'],
   ['detail','设备详情',/设备详情|设备页面|详情页/,()=>true],
 ];
 function pageReady(kind,d){
@@ -48,7 +49,8 @@ function deviceGuide(d){
   const lines=[...new Set([...examples,d.name+'状态怎么样',d.name+'在线吗',...views])];
   const temperature=d.controls?.flatMap(group=>group.operations).find(op=>op.key==='temperature'&&op.kind==='number');
   const notes=[temperature&&'目标温度可设为 '+temperature.min+'–'+temperature.max+(temperature.unit||'℃')+'，每次可调 '+temperature.step+' 度。',
-    feeder(d)&&d.petkit.hoppers?.some(h=>h.feed?.available)&&'加餐发送后直接出粮，请先核对粮仓和份量。'].filter(Boolean);
+    feeder(d)&&d.petkit.hoppers?.some(h=>h.feed?.available)&&'加餐发送后直接出粮，请先核对粮仓和份量。',
+    d.xiaomi?.plug?.switch&&'插座通电和断电都需要确认。'].filter(Boolean);
   return {examples:lines,notes,reply:label(d)+' · 操作手册'+(d.status==='online'?'':'（当前离线或状态未知）')+
     '\n'+notes.map(n=>n+'\n').join('')+'可以这样说\n'+lines.map(x=>'· '+x).join('\n')+
     '\n\n需要确认时，请核对设备和操作，再说“确认”或“取消”。',
