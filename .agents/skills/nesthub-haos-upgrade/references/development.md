@@ -39,7 +39,7 @@ DATA_DIR="$nesthub_dev_data" NEST_USER=demo NEST_PASSWORD='nesthub-local-demo-pa
 
 ## 提交和发布入口
 
-1. 从正常用户入口复验，运行 `node --test`。发布功能版本时按 `AGENTS.md` 更新 `public/app.js` 的 `appVersion` 及 `README.md` 的版本记录、功能边界、用法和受影响的页面预览。HAOS 和 Android 安装版本分别按各自发布规则递增。
+1. 从正常用户入口复验，运行 `node --test`。发布功能版本时按 `AGENTS.md` 更新 `public/app.js` 的 `appVersion` 及 `README.md` 的版本记录、功能边界、用法和受影响的页面预览。发布新安装版本时对齐 HAOS 的 `version` 与 Android 的 `versionName`，并递增 Android 的 `versionCode`。
 2. `git diff --check` 并检查 `git status --short`、`git diff`。逐个添加本次涉及的文件，复核 `git diff --cached --stat` 和 `git diff --cached`。检查媒体内容，排除家庭地址、房间和自定义设备名、设备 ID、摄像影像、地图、账号、凭据、数据库、备份和本地交接目录。
 3. 提交并按当前任务确定的分支推送到 `origin`，例如在已核对的当前分支执行 `git push -u origin HEAD`。用 `git rev-parse HEAD` 取本地提交，用 `git ls-remote origin "refs/heads/$(git branch --show-current)"` 回查对应远端分支。远端已有新提交时先核对并整合，避免强制推送。需要分开继续发布时，记录分支、提交、测试结果和待验证项。
 4. 源码推送完成后，按任务范围进入对应的 HAOS 或 Android 发布流程。单独的文档和技能交接无需增加安装版本或触发应用发布。

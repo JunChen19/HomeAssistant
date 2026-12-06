@@ -7,7 +7,7 @@ metadata:
 
 # 栖家 NestHub 开发与发布
 
-从栖家 Git 仓库根目录读取 `AGENTS.md` 和 `README.md`。有用户提供的本地交接 README 时，从中读取已授权的环境信息和项目偏好。每次从实际发布目标读回状态。项目展示版本、HAOS 应用版本、Android `versionName` 和 `versionCode` 按各自升级规则维护。
+从栖家 Git 仓库根目录读取 `AGENTS.md` 和 `README.md`。有用户提供的本地交接 README 时，从中读取已授权的环境信息和项目偏好。每次从实际发布目标读回状态。HAOS 应用版本与 Android `versionName` 对齐，项目展示版本和 Android `versionCode` 单独维护。
 
 - **开发、验证与推送**见 [开发与 Git](references/development.md)。从正常入口验收本次变更，更新版本记录与受影响的公开预览，检查待推送差异并回读远端提交。
 - **HAOS 服务端及网页**见 [HAOS 发布](references/haos.md)。先验证 GHCR 预构建镜像，再备份、同步原应用的 `config.yaml` 并核对 Supervisor 更新目录。用户负责在 Home Assistant 界面备份、更新、安装和还原。

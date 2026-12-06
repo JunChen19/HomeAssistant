@@ -3,7 +3,7 @@
 ## 确认版本和发布范围
 
 - 从私有交接说明取得 Home Assistant、栖家和 SMB 入口，在家庭网络内核实目标主机和当前应用版本。HAOS 清单使用 `nesthub_monitor`，已安装的本地应用是 `local_nesthub_monitor`。沿用应用身份、数据、账号和品牌授权。
-- Node 服务和网页随同一镜像发布。项目版本在 `public/app.js`，HAOS 安装版本在 `config.yaml`，Android 安装版本单独管理。只递增本轮交付的安装版本，并维护 `README.md` 中的版本说明和演示预览。
+- Node 服务和网页随同一镜像发布。项目版本在 `public/app.js`。按 `AGENTS.md` 对齐 `config.yaml` 的 HAOS 安装版本与 Android 的 `versionName`，并维护 `README.md` 中的版本说明和受影响的演示预览。
 - 使用 Node.js 24 和 FFmpeg，按仓库 `AGENTS.md` 运行 `node --test` 并从正常入口验收。FFmpeg 可以通过 `PATH` 或 `NEST_TEST_FFMPEG` 提供，确认本次涉及的归档测试实际执行。确认目标版高于当前安装版，标签与镜像版本尚未发布。如果目标版已运行，直接验收。
 
 ## 发布和核验镜像
