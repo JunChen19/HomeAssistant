@@ -22,6 +22,7 @@ const relative = [
 const petOverview = /^(?:看看|查(?:看)?(?:一下)?)?(?:宠物设备(?:都)?(?:怎么样|状态(?:怎么样)?|还好吗)|猫咪(?:的)?(?:吃喝拉撒|吃喝)|(?:猫咪|宠物)今天(?:怎么样|还好吗)|看看宠物设备|宠物设备)$/;
 const homeAttention = /^(?:家里|家中|全屋)(?:现在)?(?:有(?:没有|什么)|有啥)(?:什么)?(?:需要处理|要处理|要注意|异常)(?:的)?(?:吗)?$/;
 const statusGroup = /^(?:(?:查|查询|看看)(?:一下)?)?(?:(?:家里|家中|全屋)(?:的)?)?(?:现在)?(?:有)?哪些设备(?:正在工作|在工作|正在运行|在运行|需要处理|要处理|需要关注)(?:吗)?$/;
+const recentTaskQuery = /^(?:(?:查|查询|查看|看看)(?:一下)?)?(?:(?:家里|家中|全屋)(?:的)?)?(?:(?:最近|最新)(?:的)?(?:设备)?动态|(?:最近|过去24小时)(?:有)?哪些设备(?:完成|结束)(?:了)?(?:工作|作业|任务)?)(?:吗)?$/;
 const petQuestions = [
   [/^(?:下一顿几点|猫(?:咪)?下一顿几点|(?:猫咪|猫)什么时候吃下一顿|下一餐什么时候)$/, 'next'],
   [/^(?:猫粮还够吗|还有猫粮吗|猫(?:咪)?还有粮吃吗|猫(?:咪)?还缺粮吗)$/, 'food'],
@@ -105,7 +106,7 @@ function ask(candidate,request,scope,situation) {
     state:{dialog:'confirm',scope,request,situation,target:targetIdentity(candidate.target),value:candidate.value}};
 }
 
-export async function planDialog({uid,text,alternatives=[],devices,targets,previous,db,run,one,statuses}) {
+export async function planDialog({uid,text,alternatives=[],devices,targets,previous,db,run,one,statuses,recentTasks}) {
   const raw=normalize(text);
   if(raw==='别扫了') {
     const active=candidatesFor(targets,[['pause',undefined]]);
@@ -116,6 +117,11 @@ export async function planDialog({uid,text,alternatives=[],devices,targets,previ
   if(restrictedVoiceRequest(text)||blocked.test(raw))return {reply:'请一次说一件现在要查询或控制的事。'};
   const scope=voiceScope(targets);
   const phrase=raw.replace(/^(?:请|帮我|麻烦你?|能不能|可不可以)+/,'').replace(/(?:一下|吧)$/,'');
+  if(recentTaskQuery.test(phrase)){
+    const rows=recentTasks();
+    return {reply:rows.length?'最近 24 小时的设备作业记录。'+rows.map(row=>row.title.replace(' · ','，')+'。').join(''):
+      '最近 24 小时没有已授权设备的作业结束记录。'};
+  }
   if(statusGroup.test(phrase)||homeAttention.test(phrase)||homeOverview.test(phrase)&&!/在线|离线/.test(phrase)){
     const working=/工作|运行/.test(phrase);
     const needsAttention=/处理|关注|注意|异常/.test(phrase);

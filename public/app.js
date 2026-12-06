@@ -1,6 +1,6 @@
 'use strict';
 const app=document.querySelector('#app'),nav=document.querySelector('nav'),native=window.NestAndroid;
-const appVersion='0.1.22';
+const appVersion='0.1.23';
 const nativeVoice=['voiceInfo','voicePress','voiceRelease','voiceCancel','voiceSpeak'].every(name=>typeof native?.[name]==='function');
 let session=native?native.account():sessionStorage.getItem('nest.name'),data=null,tab='总览',detail=0,filter='',timer,seq=0,working=false;
 let controlPending=false, autoRefreshing=false, refreshFailed=false, lastRefresh=0;
@@ -125,7 +125,12 @@ function overview(){
    data.devices.length?'暂无异常或需要关注的运行任务':'连接并同步设备后，异常和运行任务将在这里显示。')+'</div>':'')+
  '<div class="row between"><h2>最近动态</h2><button class="link" data-tab="记录">全部记录</button></div>'+historyRows(data.events.slice(0,3));
 }
-function historyRows(rows){return rows.length?rows.map(e=>'<article class="card">'+badge(({alarm:'异常',offline:'连接中断',recovery:'恢复',reminder:'复提醒'})[e.kind]||'记录',e.kind==='recovery'?'':'bad')+'<h3>'+esc(e.title)+'</h3><div>'+esc(e.message)+'</div><small>'+when(e.time)+'</small></article>').join(''):'<div class="card">暂无告警记录</div>';}
+function historyRows(rows){
+ const labels={alarm:'异常',offline:'连接中断',recovery:'恢复',reminder:'复提醒',task_end:'作业结束'};
+ return rows.length?rows.map(e=>'<article class="card">'+
+   badge(labels[e.kind]||'记录',['alarm','offline','reminder'].includes(e.kind)?'bad':'')+
+   '<h3>'+esc(e.title)+'</h3><div>'+esc(e.message)+'</div><small>'+when(e.time)+'</small></article>').join(''):'<div class="card">暂无记录</div>';
+}
 function picture(d){return '<img src="assets/'+(d.image==='generic'?'mark.svg':esc(d.image)+'.jpg')+'" alt="">';}
 function brandAuthorization(){
  const status=new Map((data.sources||[]).map(s=>[s.id,s]));
@@ -404,7 +409,7 @@ function draw(){if(!session)return loginPage();navBar();if(!data)return;
  const openPet=current?.petkit&&Number(previousPet?.dataset.forDevice)===current.id?
    new Set(Array.from(previousPet.querySelectorAll('[data-pet-panel][open]'),node=>node.dataset.petPanel)):null;
  app.innerHTML=errors.filter(Boolean).map(e=>'<p class="error">'+esc(e)+'</p>').join('')+
-  (tab==='总览'?overview():tab==='设备'?devicesView(open,openHome):tab==='记录'?'<h1>告警记录</h1>'+historyRows(data.events):settings());
+  (tab==='总览'?overview():tab==='设备'?devicesView(open,openHome):tab==='记录'?'<h1>设备记录</h1>'+historyRows(data.events):settings());
  showVoiceControls(tab==='总览');
  if(tab==='设置')window.nestUpdateChanged();
  updateRoborockMap(current);

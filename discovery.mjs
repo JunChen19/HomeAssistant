@@ -2,6 +2,7 @@ import {isAvailable,listControls} from './controls.mjs';
 import {petkitProfile} from './petkit.mjs';
 import {roborockControlGroup} from './roborock.mjs';
 import {washerEntities} from './washer-history.mjs';
+import {taskSignals} from './device-tasks.mjs';
 import {neakasaControls,neakasaEntityKey,neakasaProfile} from './neakasa.mjs';
 import {xiaomiImage,xiaomiIsInfraredTv,xiaomiProfile,xiaomiRemoteControl} from './xiaomi.mjs';
 
@@ -313,8 +314,10 @@ export function discover(registry,states){
       controls.some(c=>c.available&&!c.remote&&(!neakasa||!c.entity.startsWith('button.')));
     const offline=details?.online===false||readings.length>0&&readings.every(r=>r.value==='不可用');
     const sourceConfigs=(d.config_entries||[]).map(id=>configEntries.get(id)).filter(config=>config?.domain===source);
-    const batteryAlert=!d.disabled_by&&(!sourceConfigs.length||sourceConfigs.some(config=>config.state==='loaded'&&!config.disabled_by))&&
-      batteryAlertFor(source,activeEntries.filter(e=>!configEntries.get(e.config_entry_id)?.disabled_by),states,petkit?.kind,offline);
+    const enabled=!d.disabled_by&&(!sourceConfigs.length||sourceConfigs.some(config=>config.state==='loaded'&&!config.disabled_by));
+    const monitoringEntries=activeEntries.filter(e=>!configEntries.get(e.config_entry_id)?.disabled_by);
+    const tasks=enabled?taskSignals(source,monitoringEntries,states,roborock,washer):[];
+    const batteryAlert=enabled&&batteryAlertFor(source,monitoringEntries,states,petkit?.kind,offline);
     rows.set(key,{key,source,registry:true,name,model,
       area:tidy(roomMap.get(d.area_id))||tidy(details?.room),home:tidy(details?.home),
       image:roborock?.kind==='dock'?'vacuum':roborock?.kind||petkit?.kind||
@@ -322,7 +325,7 @@ export function discover(registry,states){
       status:available?'online':offline?'offline':readings.length||controls.some(c=>c.remote)?'unknown':details?.online===true?'online':'inventory',
       readings,controls,...(roborock&&{roborock}),...(washer&&{washer}),...(petkit&&{petkit}),...(neakasa&&{neakasa}),...(xiaomi&&{xiaomi}),
       ...(batteryAlert&&{batteryAlert}),
-      rules:entries.map(e=>alarmFor(source,e,states.get(e.entity_id))).filter(Boolean)});
+      tasks,rules:entries.map(e=>alarmFor(source,e,states.get(e.entity_id))).filter(Boolean)});
   }
   for(const d of cloud.values()){
     if(typeof d.id!=='string'||!d.id)continue;

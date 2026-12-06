@@ -17,6 +17,14 @@ const valueOf=item=>typeof item?.state==='string'&&item.state.length<=100&&!inva
 const timestamp=item=>Date.parse(item?.last_changed||item?.last_updated);
 const running=state=>cycleStarts.has(state)||partialStarts.has(state)||aftercare.has(state);
 
+export function washerTaskPhase(item){
+  const state=valueOf(item);
+  if(completed.has(state))return 'done';
+  if(cycleStarts.has(state)||partialStarts.has(state)&&state!=='paused')return 'running';
+  if(idle.has(state)||state==='error')return 'stopped';
+  return null;
+}
+
 export function washerEntities(entries){
   const entities={};
   for(const entry of entries){

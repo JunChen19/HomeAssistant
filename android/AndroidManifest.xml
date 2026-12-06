@@ -1,4 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cn.nesthub.home" android:versionCode="27" android:versionName="1.4.21">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cn.nesthub.home" android:versionCode="28" android:versionName="1.4.22">
  <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
  <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
  <uses-permission android:name="android.permission.RECORD_AUDIO"/>

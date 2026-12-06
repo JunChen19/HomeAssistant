@@ -71,7 +71,7 @@ export function guideVoice({text,devices,previous}){
     if(found.length===1)return deviceGuide(found[0]);
     if(found.length>1)return pick(found,'guidePick');
   }
-  const reply=(general?intro:'没有匹配到已授权设备。')+'\n\n问状态，可以说“家里哪些设备正在工作”“哪些设备需要处理”“家里有哪些离线设备”或“低电量告警”。\n查用法，可以问“我可以如何操作'+devices[0].name+'？”\n需要看画面、地图或记录时，我会先问你是否跳转。\n\n选择设备或说出序号查看用法。查看手册不会执行操作。';
+  const reply=(general?intro:'没有匹配到已授权设备。')+'\n\n问状态，可以说“家里哪些设备正在工作”“哪些设备需要处理”“家里有哪些离线设备”或“低电量告警”。\n查作业记录，可以问“最近有哪些设备完成了工作？”\n查用法，可以问“我可以如何操作'+devices[0].name+'？”\n需要看画面、地图或记录时，我会先问你是否跳转。\n\n选择设备或说出序号查看用法。查看手册不会执行操作。';
   return {...pick(devices,'guidePick'),reply,speech:reply};
 }
 

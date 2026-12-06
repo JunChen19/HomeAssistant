@@ -11,6 +11,7 @@ import {brandSources,discover,registrySnapshot} from './discovery.mjs';
 import {controlRequest,isAvailable} from './controls.mjs';
 import {listRoborockControls,roborockControlRequest} from './roborock.mjs';
 import {createWasherHistory} from './washer-history.mjs';
+import {createDeviceTasks} from './device-tasks.mjs';
 import {batteryDayStart,createBatteryAlerts} from './battery-alerts.mjs';
 import {neakasaControlRequest,neakasaMotionEntries,neakasaProfile} from './neakasa.mjs';
 import {xiaomiIsInfraredTv,xiaomiRemoteRequest} from './xiaomi.mjs';
@@ -50,6 +51,7 @@ CREATE TABLE IF NOT EXISTS rules(id INTEGER PRIMARY KEY, uid INTEGER REFERENCES 
 CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER REFERENCES users, rule INTEGER, kind TEXT, title TEXT, message TEXT, time INTEGER);
 CREATE INDEX IF NOT EXISTS event_user ON events(uid,id);`);
 const washerHistory=createWasherHistory(db);
+const deviceTasks=createDeviceTasks(db);
 const voiceLearning=createVoiceLearning(db);
 const query=(q,...args)=>db.prepare(q).all(...args);
 const one=(q,...args)=>db.prepare(q).get(...args);
@@ -170,7 +172,7 @@ function wake(uid){for(const fn of waiters.get(uid)||[])fn();}
 function event(uid,rule,kind,title,message,time=now()){
   run('INSERT INTO events(uid,rule,kind,title,message,time) VALUES(?,?,?,?,?,?)',uid,rule,kind,title,message,time);
 }
-function syncDevices(uid,result){
+function syncDevices(uid,result,states,checked){
   const washers=[];
   const previous=new Map(query(`SELECT device,source_key,source,listed,snapshot,json_extract(snapshot,'$.registry') AS registered
     FROM discovered WHERE uid=?`,uid).map(row=>[row.source_key,row]));
@@ -179,7 +181,7 @@ function syncDevices(uid,result){
     if(saved.listed&&!keys.has(saved.source_key)&&(!result.preserveXiaomi||saved.source!=='xiaomi_home'||saved.registered===1))
       run('UPDATE discovered SET listed=0 WHERE device=?',saved.device);
   }
-  for(const {rules,...device} of result.devices){
+  for(const {rules,tasks=[],...device} of result.devices){
     const brand=brandSources.find(s=>s.id===device.source).name;
     const saved=previous.get(device.key);
     const id=saved?.device??run('INSERT INTO devices(uid,name,brand,image) VALUES(?,?,?,?)',uid,device.name,brand,device.image).lastInsertRowid;
@@ -197,6 +199,7 @@ function syncDevices(uid,result){
       run(`INSERT INTO discovered VALUES(?,?,?,?,1,?) ON CONFLICT(device) DO UPDATE SET listed=1,snapshot=excluded.snapshot`,
         uid,id,device.key,device.source,encoded);
     if(device.washer)washers.push({id,entities:device.washer});
+    deviceTasks.observe(uid,id,device.name,tasks,states,checked);
     const desired=new Set();
     for(const r of rules){
       const automatic=one('SELECT r.id FROM rules r JOIN auto_rules a ON a.rule=r.id WHERE r.device=? AND a.signal_key=?',id,r.key);
@@ -261,7 +264,7 @@ async function poll(uid,force=false){
     try{
       if(snapshot){
         const result=discover(snapshot.registry,map);
-        washers=syncDevices(uid,result);
+        washers=syncDevices(uid,result,map,checked);
         const continuous=!b.error&&b.last_ok>0&&checked>=b.last_ok&&checked-b.last_ok<=interval+30000;
         batteryAlerts.observe(uid,checked,continuous);
         syncState(uid,result.sources,snapshot.checked,'');
@@ -310,7 +313,7 @@ setInterval(()=>query('SELECT uid FROM bridge').forEach(b=>trigger(b.uid)),inter
 query('SELECT uid FROM bridge').forEach(b=>trigger(b.uid));
 const lastId=uid=>one('SELECT coalesce(max(id),0) id FROM events WHERE uid=?',uid).id;
 const notificationEvents=(uid,cursor)=>query(`SELECT id,kind,title,message,time FROM events
-  WHERE uid=? AND id>? AND (kind<>'reminder' OR time>=?) ORDER BY id LIMIT 100`,uid,cursor,batteryDayStart(now()));
+  WHERE uid=? AND id>? AND kind<>'task_end' AND (kind<>'reminder' OR time>=?) ORDER BY id LIMIT 100`,uid,cursor,batteryDayStart(now()));
 const limits=new Map();
 setInterval(()=>{for(const [key,v] of limits)if(v.until<now())limits.delete(key);run('DELETE FROM sessions WHERE until<?',now());
   run('DELETE FROM petkit_feed_requests WHERE time<?',now()-dayMs);},60000).unref();
@@ -487,9 +490,11 @@ async function voiceCommand(res,uid,sessionHash,{text,followUp,conversationId=''
         (alerts.length?'低电量告警有'+alerts.join('、')+'。':'当前没有已触发的低电量告警。')+
         (unknown.length?'另有设备电量未知，请检查设备页面。':'')});
     }
-    const statuses=()=>voiceDeviceStatuses(uid,devices.map(device=>device.id));
+    const ids=devices.map(device=>device.id);
+    const statuses=()=>voiceDeviceStatuses(uid,ids);
+    const recentTasks=()=>deviceTasks.recent(uid,ids,now()-dayMs);
     const statusQuery=localVoice(text,targets.filter(target=>target.handle.read==='status'));
-    const ctx={statuses,uid,text,alternatives,requestId,devices,targets,previous:prior?.state,db,run,one,refreshDevices,
+    const ctx={statuses,recentTasks,uid,text,alternatives,requestId,devices,targets,previous:prior?.state,db,run,one,refreshDevices,
       signal:controller.signal,feedAction:(device,p)=>petkitAction(uid,{...p,device},controller.signal)};
     ctx.petAction=ctx.feedAction;
     ctx.rockRules=ids=>{
@@ -689,7 +694,7 @@ function home(uid){
   return {devices,rules,bridge,cursor:lastId(uid),
     sources:state?JSON.parse(state.sources):[],sync:{at:state?.checked||0,error:state?.error||''},
     haUi:options.ha_ui_url||process.env.HA_UI_URL||((addon&&bridge?.url==='http://supervisor/core')?'':bridge?.url||''),
-    events:query('SELECT id,kind,title,message,time FROM events WHERE uid=? ORDER BY id DESC LIMIT 100',uid)};
+    events:query('SELECT id,kind,title,message,time FROM events WHERE uid=? ORDER BY time DESC,id DESC LIMIT 100',uid)};
 }
 
 function petkitDevice(uid,device,kind){
@@ -1266,7 +1271,12 @@ const server=http.createServer(async(req,res)=>{
     let dest;try{dest=new URL(p.url);}catch{fail(400,'地址无效。');}
     if(!['http:','https:'].includes(dest.protocol)||dest.username||dest.password||dest.search||dest.hash)fail(400,'请输入 HTTP(S) 地址。');
     const base=dest.href.replace(/\/+$/,'');await states(base,p.token);
-    run("INSERT INTO bridge(uid,url,secret) VALUES(?,?,?) ON CONFLICT(uid) DO UPDATE SET url=excluded.url,secret=excluded.secret,last_ok=0,error=''",uid,base,encrypt(p.token));trigger(uid);return send(200,{ok:true});
+    db.exec('BEGIN');try{
+      if(one('SELECT url FROM bridge WHERE uid=?',uid)?.url!==base)deviceTasks.reset(uid);
+      run("INSERT INTO bridge(uid,url,secret) VALUES(?,?,?) ON CONFLICT(uid) DO UPDATE SET url=excluded.url,secret=excluded.secret,last_ok=0,error=''",uid,base,encrypt(p.token));
+      db.exec('COMMIT');
+    }catch(e){db.exec('ROLLBACK');throw e;}
+    trigger(uid);return send(200,{ok:true});
   }
   if(!post&&path==='/api/entities'){
     const b=one('SELECT * FROM bridge WHERE uid=?',uid);if(!b)fail(409,'请先连接 Home Assistant。');

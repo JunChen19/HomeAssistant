@@ -756,21 +756,25 @@ test('Roborock only associates unlinked docks with one matching vacuum in the sa
  assert.deepEqual(explicit.find(row=>row.name==='vacuum').roborock.dockKeys,['roborock:other_valid_id']);
 });
 
-test('Roborock maps and controls are bound to the discovered vacuum, dock and washer',async t=>{
+test('discovery and sync verify Roborock maps and controls and record reported device task ends',async t=>{
  const folder=mkdtempSync(join(tmpdir(),'nesthub-roborock-'));
  const password=randomBytes(18).toString('hex'),secret=randomBytes(24).toString('hex');
  const source={entry_id:'rr',domain:'roborock',state:'loaded'};
+ const xiaomiSource={entry_id:'mi',domain:'xiaomi_home',state:'loaded'};
  const devices=[
    {id:'p20',name:'P20 Pro',model:'P20 Pro',identifiers:[['roborock','robot']]},
    {id:'dock',name:'基座',identifiers:[['roborock','robot_dock']]},
    {id:'z1',name:'Z1',model:'roborock.wm.example',identifiers:[['roborock','washer']]},
  ].map(device=>({...device,config_entries:[source.entry_id]}));
+ devices.push({id:'mivac',name:'演示米家扫地机',model:'mijia.vacuum.c101za',config_entries:[xiaomiSource.entry_id],
+   identifiers:[['xiaomi_home','demo_robot']]});
  const entities=[],states=new Map(),commands=[];
  function add(device_id,entity_id,translation_key,state,attributes={},original_name='',entity_category){
    entities.push({device_id,entity_id,translation_key,original_name,entity_category,platform:'roborock',config_entry_id:source.entry_id});
    states.set(entity_id,{entity_id,state,attributes});
  }
  add('p20','vacuum.p20','roborock','docked',{supported_features:8192|4|8|16|32|512|1024,fan_speed:'quiet',fan_speed_list:['quiet','turbo']});
+ add('p20','sensor.p20_end','last_clean_end',new Date(Date.now()-60000).toISOString(),{device_class:'timestamp'});
  add('p20','sensor.p20_charge',null,'78',{device_class:'battery',unit_of_measurement:'%'});
  add('p20','sensor.p20_area','cleaning_area','32',{unit_of_measurement:'m²'});
  add('p20','image.upper',null,'2026-11-22T09:05:00Z',{entity_picture:'/api/image_proxy/image.upper?token=private'},'楼上');
@@ -788,6 +792,15 @@ test('Roborock maps and controls are bound to the discovered vacuum, dock and wa
  add('z1','button.z1_pause','pause','unknown');
  add('z1','button.z1_shutdown','shutdown','unknown');
  add('z1','button.z1_diag','emergency','unknown',{},'内部诊断','diagnostic');
+ const sweepEntity='event.demo_sweep',mopEntity='event.demo_mop_wash';
+ for(const [entity_id,unique_id,state,attributes] of [
+   ['vacuum.demo_mivac','xiaomi_home.mijia_demo_c101za','docked',{supported_features:8192}],
+   [sweepEntity,'xiaomi_home.mijia_demo_c101za_sweep_complete_e_2_1','unknown',{event_types:['清扫完成']}],
+   [mopEntity,'xiaomi_home.mijia_demo_c101za_mop_wash_complete_e_2_4','unknown',{event_types:['洗拖布完成']}],
+ ]){
+   entities.push({device_id:'mivac',entity_id,unique_id,platform:'xiaomi_home',config_entry_id:xiaomiSource.entry_id});
+   states.set(entity_id,{entity_id,state,attributes});
+ }
  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jL7sAAAAASUVORK5CYII=','base64');
  const priorStart=Date.now()-24*60*60000;
  const occurred=(entity_id,state,at)=>({entity_id,state,last_changed:new Date(at).toISOString()});
@@ -832,7 +845,7 @@ test('Roborock maps and controls are bound to the discovered vacuum, dock and wa
    }
    return json(404,{});
  });
- websocket(ha,secret,type=>({'config_entries/get':[source],'config/area_registry/list':[],
+ websocket(ha,secret,type=>({'config_entries/get':[source,xiaomiSource],'config/area_registry/list':[],
    'config/device_registry/list':devices,'config/entity_registry/list':entities})[type]);
  ha.listen(0,'127.0.0.1');await once(ha,'listening');
  t.after(()=>{ha.closeAllConnections();ha.close();});
@@ -850,7 +863,9 @@ test('Roborock maps and controls are bound to the discovered vacuum, dock and wa
  const {data:{token}}=await call('login',{name:'owner',password});
  assert.equal((await call('bridge',{url:'http://127.0.0.1:'+ha.address().port,token:secret},token)).status,200);
  const {data:home}=await call('sync',{},token);
+ const taskEnds=home=>home.events.filter(event=>event.kind==='task_end');
  const robot=home.devices.find(d=>d.name==='P20 Pro'),washer=home.devices.find(d=>d.name==='Z1'),dock=home.devices.find(d=>d.name==='基座');
+ assert.deepEqual(taskEnds(home),[]);
  assert.equal(robot.roborock.map.entity,'image.lower');
  assert.equal(robot.roborock.map.name,'一楼');
  assert.deepEqual(robot.roborock.battery,{value:'78',unit:'%'});
@@ -940,6 +955,71 @@ test('Roborock maps and controls are bound to the discovered vacuum, dock and wa
    ['/api/services/button/press',{entity_id:'button.z1_start'}],
    ['/api/services/button/press',{entity_id:'button.z1_shutdown'}],
  ]);
+
+ const sync=async()=>{
+   const {status,data}=await call('sync',{},token);
+   assert.equal(status,200);
+   return data;
+ };
+ // The preceding pauses, manual docking, and shutdown did not confirm a completion.
+ assert.deepEqual(taskEnds(await sync()),[]);
+ await delay(2);
+ const washStarted=Date.now();
+ states.set('sensor.z1_state',{...occurred('sensor.z1_state','washing',washStarted),attributes:{}});
+ await sync();
+ await delay(2);
+ const washEnded=Date.now();
+ states.set('sensor.z1_state',{...occurred('sensor.z1_state','done',washEnded),attributes:{}});
+ assert.deepEqual(taskEnds(await sync()).map(({title,time})=>[title,time]),[['Z1 · 洗护已完成',washEnded]]);
+
+ await delay(2);
+ const cleanEnded=Date.now();
+ states.set('sensor.z1_state',{...occurred('sensor.z1_state','cloth_ready',cleanEnded),attributes:{}});
+ states.get('vacuum.p20').state='docked';
+ states.get('sensor.p20_end').state=new Date(cleanEnded).toISOString();
+ const completed=taskEnds(await sync());
+ assert.deepEqual(completed.map(({title,time})=>[title,time]),[
+   ['P20 Pro · 清扫已结束',cleanEnded],['Z1 · 洗护已完成',washEnded],
+ ]);
+ assert.deepEqual(taskEnds(await sync()),completed);
+ const get=async path=>{
+   const response=await fetch(base+'/api/'+path,{headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(6000)});
+   assert.equal(response.status,200);
+   return response.json();
+ };
+ assert.deepEqual(taskEnds(await get('home')),completed);
+ await delay(2);
+ const reportXiaomi=(entity,eventType)=>{
+   const at=Date.now();
+   const item=states.get(entity);
+   item.state=new Date(at).toISOString();
+   item.attributes.event_type=eventType;
+   return at;
+ };
+ reportXiaomi(mopEntity,'洗拖布完成');
+ assert.deepEqual(taskEnds(await sync()),completed);
+ await delay(2);
+ const sweepEnded=reportXiaomi(sweepEntity,'清扫完成');
+ const xiaomiCompleted=taskEnds(await sync());
+ assert.deepEqual(xiaomiCompleted.map(({title,time})=>[title,time]),[
+   ['演示米家扫地机 · 清扫已完成',sweepEnded],['P20 Pro · 清扫已结束',cleanEnded],['Z1 · 洗护已完成',washEnded],
+ ]);
+ assert.deepEqual(taskEnds(await sync()),xiaomiCompleted);
+ assert.deepEqual(taskEnds(await get('updates?after=0')),[]);
+
+ const completionSummary=async ids=>{
+   assert.equal((await call('voice/settings',{devices:ids},token)).status,200);
+   const {status,data}=await call('voice/command',{text:'最近有哪些设备完成了工作'},token);
+   assert.equal(status,200);
+   return data.reply;
+ };
+ const authorizedReply=await completionSummary([washer.id]);
+ assert.match(authorizedReply,/Z1.*洗护已完成/);
+ assert.doesNotMatch(authorizedReply,/P20 Pro/);
+ const fullReply=await completionSummary([washer.id,robot.id]);
+ assert.match(fullReply,/P20 Pro.*清扫已结束/);
+ assert.match(fullReply,/Z1.*洗护已完成/);
+ assert.doesNotMatch(fullReply,/演示米家扫地机/);
  states.get('vacuum.p20').state='unavailable';
  assert.equal((await operate('start')).status,409);
 });
@@ -1053,7 +1133,8 @@ test('the shared Android page groups devices, opens brand authorization in setti
  activeHome={...home,devices:[...home.devices.map(d=>d.id===10?{...d,roborock:{...d.roborock,activity:'washing'}}:d),
    {id:13,name:'隐藏设备',source:'xiaomi_home',image:'plug',status:'offline',hidden:true}],
    rules:[{device:7,label:'测试告警甲',active:true,available:true},{device:7,label:'测试告警乙',active:true,available:true},
-     {device:13,label:'隐藏设备告警',active:true,available:true}]};
+     {device:13,label:'隐藏设备告警',active:true,available:true}],
+   events:[{id:1,kind:'task_end',title:'测试机器人 · 清扫已结束',time:360000,message:'扫地机已上报本次清扫的结束时间。'}]};
  await runInContext('refresh()',context);
  await click({tab:'总览'});
  assert.match(app.innerHTML,/2 台待处理/);
@@ -1061,6 +1142,7 @@ test('the shared Android page groups devices, opens brand authorization in setti
  assert.match(app.innerHTML,/测试告警甲/);
  assert.match(app.innerHTML,/测试告警乙/);
  assert.match(app.innerHTML,/隐藏设备告警/);
+ assert.match(app.innerHTML,/最近动态.*测试机器人 · 清扫已结束/);
  assert.equal(Array.from(app.innerHTML.matchAll(/data-device="7"/g)).length,1);
  runInContext('refreshFailed=true;draw()',context);
  assert.match(app.innerHTML,/状态暂不可确认/);
