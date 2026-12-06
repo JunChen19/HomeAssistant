@@ -181,7 +181,7 @@ HAOS 1.4.16 起，启用了持续接收的手机会通过现有连接收到新�
 | --- | --- |
 | <img src="docs/previews/android-update-settings.png" alt="演示账号当前已是最新版本，可手动检查更新" width="234"> | <img src="docs/previews/android-update-required.png" alt="旧版栖家停留在强制更新页，显示当前版本、最新版本和下载按钮" width="234"> |
 
-发布 Android 更新时，将签名 APK 放到运行中栖家配置的 `NEST_ANDROID_RELEASE_DIR`，校验后再替换该目录中的 `android-update.json`。需要新版 HAOS 的 APK，先等家庭服务新版运行并通过验收，再切换清单。从仓库根目录运行以下命令，验收发布的版本、安装包大小和 SHA-256。使用 `--server` 时，通过环境变量 `NEST_ANDROID_UPDATE_TOKEN` 提供已授权的栖家会话令牌，验收同时查询手机更新入口、下载 APK 并核对旧版客户端收到的更新通知。 `--published-dir` 核对家庭共享目录。
+发布 Android 更新时，将签名 APK 放到运行中栖家配置的 `NEST_ANDROID_RELEASE_DIR`，校验后再替换该目录中的 `android-update.json`。需要新版 HAOS 的 APK，先等家庭服务新版运行并通过验收，再切换清单。HAOS 镜像发布前会在容器内测试 APK 暂存、清单切换及旧版客户端收到更新。使用 `--server` 和已授权的 `NEST_ANDROID_UPDATE_TOKEN` 可验收家庭服务器的更新检查、完整下载及旧版客户端通知接口。`--published-dir` 核对共享清单及 APK。家庭手机上的系统通知由真机验收。
 
 ```powershell
 node scripts/check-android-update.mjs --version '<目标版本>' --server '<栖家地址>'

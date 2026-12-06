@@ -1,6 +1,6 @@
 # Android APK 构建与家庭服务器发布
 
-从仓库根目录执行以下步骤。构建以 `android/AndroidManifest.xml` 为版本来源。保留包名 `cn.nesthub.home`、原签名、最低 SDK 26 和更新 API 约定。Android `versionCode` 必须大于手机已装版本和家庭服务器正在提供的版本。Android、HAOS 与项目版本各自核对。Android 单独发布可以保持 HAOS 版本。
+从仓库根目录执行以下步骤。构建以 `android/AndroidManifest.xml` 为版本来源。保留包名 `cn.nesthub.home`、原签名、最低 SDK 26 和更新 API 约定。Android `versionCode` 必须大于手机已装版本和家庭服务器正在提供的版本。按 `AGENTS.md` 对齐 Android 的 `versionName` 与 HAOS 安装版本。
 
 ## 在 Mac 准备 SDK 和签名
 

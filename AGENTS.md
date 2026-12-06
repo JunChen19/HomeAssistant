@@ -19,6 +19,14 @@
 - 只提交发布所需的源码、测试、文档和已确认可公开的素材。检查待提交差异和媒体文件，排除家庭域名、内网地址、房间与自定义设备名称、设备 ID、摄像影像、地图、账号、凭据、数据库、备份、私有交接包和 APK 等发布产物。
 - 自验证与 README 更新完成后，使用 Git 将提交推送到 `git@github.com:JunChen19/HomeAssistant.git`，并核对远端提交。需要独立发布会话时，在交接中写明验证结果和待核实项。
 - 每次发布新版本，在实际发布的源码提交创建带说明的 Git 标签并推送。项目使用 `project-v<版本>`，Android 使用 `android-v<版本>`，HAOS 使用 `haos-v<版本>`。核对远端标签指向发布提交，并在交付中记录标签。已发布的标签保留原指向。
-- 交付 Android 新版本时，除非用户要求只交付源码或本地 APK，在同一轮完成家庭服务器发布和验收。发布时先验证同签名 APK，备份服务器旧清单，把目标版本 APK 放到运行中栖家配置的 `NEST_ANDROID_RELEASE_DIR`，核对 APK 后再原子替换 `android-update.json`。用 `node scripts/check-android-update.mjs --version <目标版本> --server <栖家地址>` 从手机使用的 API 验收。有家庭服务器共享目录但缺少已授权会话时，使用 `--published-dir <运行中的更新目录>` 核对读回的版本和 APK，并注明手机接口尚未验收。验收通过后才报告已发布到家庭服务器。
+- 交付 Android 新版本时，除非用户要求只交付源码或本地 APK，在同一轮完成下方的家庭服务器分发和推送验收。
 - 交付栖家 HAOS 新版本时，推送目标版本的 `haos-v<版本>` 标签，等发布工作流成功并验证 GHCR 镜像，再备份、同步家庭服务器的应用 `config.yaml`。运行 `node scripts/check-haos-release.mjs --version <目标版本> --published-config <共享目录中的配置>`，核对远端标签、可匿名访问的镜像、镜像架构和提交，以及共享清单。若能通过已授权的 Supervisor API 验证更新目录，回读 `version_latest` 和 `build: false`，否则注明目录尚待刷新确认。应用备份和安装由用户在 Home Assistant 确认。安装完成后，核对实际运行的版本并验收。
-- HAOS 和 APK 发布验收须包含更新入口。同步 HAOS 清单后刷新应用目录，读回目标版本并在应用详情确认可用更新。只有共享目录访问时，记录目录待验。用户完成安装后，用 `check-haos-release.mjs --server <栖家地址>` 比对运行中的网页资源。有授权时加 `--supervisor <Supervisor API 地址>` 核对目录和安装状态。需要新版服务的 Android APK 先验签并暂存，家庭服务验收后切换分发清单。用 `check-android-update.mjs --server <栖家地址>` 验证手机更新检查、下载和旧版客户端的更新通知。目录读回是单独的验收项，手机接口未验时在交付中列明。修改发布流程时运行 `node --test test/haos-release.test.mjs test/android-update.test.mjs`。
+- HAOS 和 APK 发布验收须包含更新入口。同步 HAOS 清单后刷新应用目录，读回目标版本并在应用详情确认可用更新。只有共享目录访问时，记录目录待验。用户完成安装后，用 `check-haos-release.mjs --server <栖家地址>` 比对运行中的网页资源。有授权时加 `--supervisor <Supervisor API 地址>` 核对目录和安装状态。修改发布流程时运行 `node --test test/haos-release.test.mjs test/android-update.test.mjs`。
+
+### APK 分发和推送确认
+
+- 验证目标 APK 的原签名、`versionName`、`versionCode`、大小和 SHA-256。将 APK 放到运行中的 HAOS 使用的 `NEST_ANDROID_RELEASE_DIR`。需要新版服务时，等 HAOS 安装并通过网页资源验收再启用 APK 更新。
+- 备份生效中的 `android-update.json`，核对共享目录 APK 后原子替换清单。用 `check-android-update.mjs --published-dir` 读回生效的清单与 APK。清单仍提供旧版时，交付状态为「APK 已暂存」。
+- 清单切换后，用已授权的栖家会话运行 `node scripts/check-android-update.mjs --version <目标版本> --server <栖家地址>`。更新检查、完整下载及 SHA-256、旧版客户端连接返回的 `androidUpdate` 都必须匹配同一个目标版本。三项均通过后可报告「家庭服务器推送接口通过」。缺少会话时在交付中标明「家庭服务器推送接口待验」。
+- 有已登录、允许「应用更新」通知的旧版家庭手机时，确认收到目标版本的系统通知，并从通知进入新版检查页。交付中注明真机实收版本或「真机收件待验」。
+- HAOS 镜像发布前运行容器测试，使用实际应用入口及 `config.yaml` 配置的只读 `local_apps` 挂载。验证暂存 APK 时继续提供旧版，原子切换清单后正在等待的旧客户端收到新版，且新版可下载并通过 SHA-256。

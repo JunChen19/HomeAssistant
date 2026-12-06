@@ -2,7 +2,19 @@ name: Publish HAOS image
 
 on:
   push:
+    branches: [main]
     tags: ['haos-v*']
+    paths:
+      - '.github/workflows/haos-image.yml'
+      - '.dockerignore'
+      - 'config.yaml'
+      - 'Dockerfile'
+      - 'android/AndroidManifest.xml'
+      - 'haos-entrypoint.mjs'
+      - 'server.mjs'
+      - 'scripts/check-android-update.mjs'
+      - 'scripts/smoke-haos-android-update.mjs'
+      - 'test/android-update.test.mjs'
 
 permissions:
   contents: read
@@ -27,8 +39,21 @@ jobs:
           set -euo pipefail
           version=$(sed -nE 's/^version: "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' config.yaml)
           image=$(sed -nE 's/^image: (ghcr\.io\/[a-z0-9_-]+\/[a-z0-9_-]+)$/\1/p' config.yaml)
-          test -n "$version" && test "$GITHUB_REF_NAME" = "haos-v$version"
+          android_version=$(sed -nE 's/.*android:versionName="([0-9]+\.[0-9]+\.[0-9]+)".*/\1/p' android/AndroidManifest.xml)
+          test -n "$version" && test "$android_version" = "$version"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$GITHUB_REF_NAME" = "haos-v$version"
+          fi
           test "$image" = "ghcr.io/${GITHUB_REPOSITORY,,}-haos"
+          release_dir=$(sed -nE 's/^  NEST_ANDROID_RELEASE_DIR: (.+)$/\1/p' config.yaml)
+          test "$release_dir" = /local_apps/nesthub_monitor/release
+          awk '
+            /^map:$/ { in_map=1; next }
+            /^[^[:space:]]/ { in_map=0 }
+            in_map && /^  - type: / { local_apps=($0=="  - type: local_apps") }
+            in_map && local_apps && /^    read_only: true$/ { found=1 }
+            END { exit !found }
+          ' config.yaml
           ref="$image:$version"
           docker build --platform linux/amd64 --tag "$ref" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
@@ -42,11 +67,14 @@ jobs:
           smoke_dir=$(mktemp -d)
           smoke_container="nesthub-haos-smoke-$GITHUB_RUN_ID"
           trap 'docker rm -f "$smoke_container" >/dev/null 2>&1 || true; rm -rf -- "$smoke_dir"' EXIT
-          mkdir "$smoke_dir/data" "$smoke_dir/homeassistant"
+          mkdir -p "$smoke_dir/data" "$smoke_dir/homeassistant" "$smoke_dir$release_dir"
           printf '%s\n' '{"username":"smoke","initial_password":"local-smoke-password"}' > "$smoke_dir/data/options.json"
           docker run -d --name "$smoke_container" --user "$(id -u):$(id -g)" -e SUPERVISOR_TOKEN=local-smoke-token \
+            --add-host supervisor:127.0.0.1 --env POLL_MS=60000 \
+            --env NEST_ANDROID_RELEASE_DIR="$release_dir" --publish 127.0.0.1::8787 \
             --mount "type=bind,src=$smoke_dir/data,dst=/data" \
-            --mount "type=bind,src=$smoke_dir/homeassistant,dst=/homeassistant" "$ref"
+            --mount "type=bind,src=$smoke_dir/homeassistant,dst=/homeassistant" \
+            --mount "type=bind,src=$smoke_dir/local_apps,dst=/local_apps,readonly" "$ref"
           ready=false
           for attempt in {1..15}; do
             if docker exec "$smoke_container" node -e 'fetch("http://127.0.0.1:8787/").then(r => {if (!r.ok) process.exitCode = 1}).catch(() => {process.exitCode = 1})'; then
@@ -65,8 +93,11 @@ jobs:
             const voice = await fetch(`${base}/voice/settings`, {headers:{authorization:`Bearer ${token}`}});
             if (!voice.ok || (await voice.json()).configured !== false) throw Error("voice settings unavailable");'
           test ! -e "$smoke_dir/homeassistant/custom_components/nesthub_voice"
+          smoke_address=$(docker port "$smoke_container" 8787/tcp)
+          node scripts/smoke-haos-android-update.mjs "http://$smoke_address" "$smoke_dir$release_dir"
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
       - name: Publish versioned image to GHCR
+        if: github.ref_type == 'tag'
         shell: bash
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -84,5 +115,6 @@ jobs:
           fi
           docker push "$IMAGE_REF"
       - name: Verify the anonymously available GHCR image
+        if: github.ref_type == 'tag'
         shell: bash
         run: node scripts/check-haos-release.mjs --version "${GITHUB_REF_NAME#haos-v}"
