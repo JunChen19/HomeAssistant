@@ -68,7 +68,8 @@ export async function checkAndroidUpdate({version, buildDir = defaultBuildDir, p
     if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password || base.search || base.hash) {
       throw Error('栖家服务地址无效。');
     }
-    const endpoint = base.href.replace(/\/+$/, '') + '/api/android-update';
+    const api = base.href.replace(/\/+$/, '') + '/api';
+    const endpoint = api + '/android-update';
     const request = async (url, label) => {
       const response = await fetch(url, {headers: {Authorization: 'Bearer ' + token}, redirect: 'error', signal: AbortSignal.timeout(30000)});
       if (!response.ok) throw Error(`${label}返回 HTTP ${response.status}。`);
@@ -79,6 +80,20 @@ export async function checkAndroidUpdate({version, buildDir = defaultBuildDir, p
     const query = new URLSearchParams({versionCode: expected.versionCode, sha256: expected.sha256});
     const download = await request(endpoint + '/apk?' + query, '安装包下载接口');
     await checkApk(download.body, expected, '下载接口');
+    if (expected.versionCode > 1) {
+      const params = new URLSearchParams({
+        after: String(Number.MAX_SAFE_INTEGER),
+        androidVersionCode: String(expected.versionCode - 1),
+      });
+      const alerts = await request(api + '/updates?' + params, '手机更新通知接口');
+      const {androidUpdate} = await alerts.json();
+      if (!androidUpdate) throw Error('手机更新通知接口尚未提供目标版本。');
+      try {
+        matchManifest(androidUpdate, expected);
+      } catch (error) {
+        throw Error('手机更新通知接口与目标版本不符。' + error.message, {cause: error});
+      }
+    }
   }
   return expected;
 }
@@ -90,7 +105,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     }});
     const release = await checkAndroidUpdate({version: values.version, buildDir: values['build-dir'],
       publishedDir: values['published-dir'], server: values.server, token: process.env.NEST_ANDROID_UPDATE_TOKEN});
-    console.log(`Android ${release.version}（版本号 ${release.versionCode}）的发布清单、APK 大小和 SHA-256 验收通过。`);
+    const checked = values.server && release.versionCode > 1 ? '发布清单、APK 大小、SHA-256 和手机更新通知' : '发布清单、APK 大小和 SHA-256';
+    console.log(`Android ${release.version}（版本号 ${release.versionCode}）的${checked}验收通过。`);
   } catch (error) {
     console.error('Android 更新验收失败。' + error.message);
     process.exitCode = 1;

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {once} from 'node:events';
+import {createServer} from 'node:http';
 import {mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -31,8 +32,8 @@ function fixture() {
   mkdirSync(buildDir);
   mkdirSync(publishedDir);
   const expected = saveRelease(buildDir, target, apkBytes);
-  saveRelease(publishedDir, previous, Buffer.from('previous Android APK fixture'));
-  return {root, buildDir, publishedDir, expected};
+  const current = saveRelease(publishedDir, previous, Buffer.from('previous Android APK fixture'));
+  return {root, buildDir, publishedDir, current, expected};
 }
 
 test('a local Android build passes the release gate only after the published manifest and APK match', async t => {
@@ -58,7 +59,7 @@ test('a local Android build passes the release gate only after the published man
 });
 
 test('a published Android release wakes the authenticated phone listener and becomes downloadable without a restart', {timeout: 15000}, async t => {
-  const {root, buildDir, publishedDir, expected} = fixture();
+  const {root, buildDir, publishedDir, current, expected} = fixture();
   const password = 'android-update-demo-password';
   const entrypoint = fileURLToPath(new URL('../server.mjs', import.meta.url));
   const child = spawn(process.execPath, [entrypoint], {
@@ -89,22 +90,37 @@ test('a published Android release wakes the authenticated phone listener and bec
     headers: authenticated ? {Authorization: 'Bearer ' + token} : {}, signal: AbortSignal.timeout(8000),
   });
   const check = () => checkAndroidUpdate({version: target.version, buildDir, server, token});
+  const download = ({versionCode, sha256}) => 'android-update/apk?' + new URLSearchParams({versionCode, sha256});
 
   const updateQuery = `updates?after=0&androidVersionCode=${previous.versionCode}`;
   assert.equal((await request(updateQuery, false)).status, 401);
   assert.equal((await request('updates?after=0&androidVersionCode=-1')).status, 400);
+  assert.equal((await request('android-update', false)).status, 401);
+  assert.equal((await request(download(current), false)).status, 401);
+  assert.equal((await request(download(current))).status, 200);
+
+  const pendingManifest = join(publishedDir, '.android-update.json.tmp');
+  writeFileSync(join(publishedDir, `NestHub-${target.version}.apk`), apkBytes);
+  writeFileSync(pendingManifest, JSON.stringify(expected));
+  assert.deepEqual(await (await request('android-update')).json(), current);
+  assert.equal((await request(download(expected))).status, 409);
   await assert.rejects(check(), /提供 1\.4\.11，预期 1\.4\.12/);
+
   let delivered = false;
   const pendingUpdate = request(updateQuery).then(response => {
     delivered = true;
     return response;
   });
-  await delay(200);
-  assert.equal(delivered, false, 'the current release must keep the listener waiting');
-  saveRelease(publishedDir, target, apkBytes);
+  // Let the notification watcher check the directory with both files staged.
+  await delay(2200);
+  assert.equal(delivered, false, 'staging the APK and temporary manifest must keep the listener waiting');
+  renameSync(pendingManifest, join(publishedDir, 'android-update.json'));
   const notification = await pendingUpdate;
   assert.equal(notification.status, 200);
   assert.deepEqual(await notification.json(), {events: [], androidUpdate: expected});
+  assert.deepEqual(await (await request('android-update')).json(), expected);
+  assert.equal((await request(download(current))).status, 409);
+  assert.equal((await request(download(expected), false)).status, 401);
   assert.deepEqual(await check(), expected);
 
   const eventsDb = new DatabaseSync(join(root, 'data', 'nesthub.sqlite'));
@@ -127,4 +143,34 @@ test('a published Android release wakes the authenticated phone listener and bec
   rmSync(join(publishedDir, `NestHub-${target.version}.apk`));
   assert.equal((await request('android-update')).status, 503);
   assert.deepEqual(await (await request(updateQuery)).json(), legacy);
+});
+
+test('the mobile release check requires the notification to match even when the APK is downloadable', async t => {
+  const {root, buildDir, current, expected} = fixture();
+  let pushed;
+  const server = createServer((request, response) => {
+    assert.equal(request.headers.authorization, 'Bearer demo-release-token');
+    const url = new URL(request.url, 'http://127.0.0.1');
+    if (url.pathname === '/api/android-update/apk') return response.end(apkBytes);
+    response.setHeader('Content-Type', 'application/json');
+    if (url.pathname === '/api/android-update') return response.end(JSON.stringify(expected));
+    assert.equal(url.pathname, '/api/updates');
+    assert.equal(url.searchParams.get('after'), String(Number.MAX_SAFE_INTEGER));
+    assert.equal(url.searchParams.get('androidVersionCode'), String(previous.versionCode));
+    response.end(JSON.stringify({events: [], androidUpdate: pushed}));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => {
+    try { await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())); }
+    finally { rmSync(root, {force: true, recursive: true}); }
+  });
+  const check = () => checkAndroidUpdate({
+    version: target.version, buildDir, server: 'http://127.0.0.1:' + server.address().port, token: 'demo-release-token',
+  });
+  await assert.rejects(check(), /手机更新通知接口尚未提供目标版本/);
+  pushed = current;
+  await assert.rejects(check(), /手机更新通知接口与目标版本不符/);
+  pushed = expected;
+  assert.deepEqual(await check(), expected);
 });

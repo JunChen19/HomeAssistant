@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
+import {createServer} from 'node:http';
+import {once} from 'node:events';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {checkHaosRelease} from '../scripts/check-haos-release.mjs';
@@ -48,4 +50,70 @@ test('a published HAOS image becomes ready for handoff only after the live add-o
   await assert.rejects(check(), /清单与发布标签的 config.yaml 不一致/);
   await writeFile(publishedConfig, source.replaceAll('\n', '\r\n'));
   assert.deepEqual(await check(), {tag: `haos-v${version}`, revision, image: `${image}:${version}`, digest, checkedSharedConfig: true});
+});
+
+test('HAOS delivery distinguishes a stale catalog, an older or stopped installation and stale web assets', async t => {
+  const slug = 'local_nesthub_monitor';
+  const webFiles = {
+    'index.html': '<link rel="stylesheet" href="style.css"><script src="app.js"></script>',
+    'style.css': 'body { color: black; }',
+    'app.js': 'const version = "1.4.9";',
+  };
+  const expected = {...webFiles};
+  const catalog = {slug, version: '1.4.8', version_latest: '1.4.8', installed: true, update_available: false, build: false};
+  const installed = {slug, version: '1.4.8', version_latest: version, state: 'started'};
+  const requests = [];
+  const server = createServer((req, res) => {
+    requests.push({url: req.url, authorization: req.headers.authorization, method: req.method});
+    const endpoint = req.url === '/supervisor/store/addons/' + slug ? catalog :
+      req.url === '/supervisor/addons/' + slug + '/info' ? installed : null;
+    if (endpoint) {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({result: 'ok', data: endpoint}));
+      return;
+    }
+    const asset = req.url === '/nesthub/' ? 'index.html' : req.url.slice('/nesthub/'.length);
+    if (req.url.startsWith('/nesthub/') && Object.hasOwn(webFiles, asset)) res.end(webFiles[asset]);
+    else res.writeHead(404).end();
+  });
+  server.listen(0, '127.0.0.1');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await once(server, 'listening');
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const inputs = {version, supervisor: origin + '/supervisor/', supervisorToken: 'test-token'};
+  const runtime = {...inputs, server: origin + '/nesthub/'};
+  const dependencies = {...ready, loadWebFile: (sha, file) => {
+    assert.equal(sha, revision);
+    return expected[file];
+  }};
+  const check = () => checkHaosRelease(runtime, dependencies);
+
+  await assert.rejects(check(), /更新目录最新版本为 1\.4\.8，预期 1\.4\.9/);
+  catalog.version_latest = version;
+  catalog.build = true;
+  await assert.rejects(check(), /需要 build: false/);
+  delete catalog.build;
+  await assert.rejects(check(), /需要 build: false/);
+  catalog.build = false;
+  await assert.rejects(checkHaosRelease(inputs, dependencies), /尚未向已安装应用提供更新/);
+  catalog.update_available = true;
+  assert.equal((await checkHaosRelease(inputs, dependencies)).catalogVersion, version);
+
+  await assert.rejects(check(), /已安装版本为 1\.4\.8，预期 1\.4\.9/);
+  installed.version = version;
+  catalog.version = version;
+  catalog.update_available = false;
+  installed.state = 'stopped';
+  await assert.rejects(check(), /尚未运行/);
+  installed.state = 'started';
+  webFiles['app.js'] = 'const version = "1.4.8";';
+  await assert.rejects(check(), /运行中栖家网页资源 app\.js 与目标发布标签不一致/);
+  webFiles['app.js'] = expected['app.js'];
+  assert.deepEqual(await check(), {
+    tag: 'haos-v1.4.9', revision, image: image + ':' + version, digest, checkedSharedConfig: false,
+    catalogVersion: version, installedVersion: version, checkedWebAssets: true,
+  });
+  assert.equal((await checkHaosRelease({version, server: runtime.server}, dependencies)).checkedWebAssets, true);
+  assert.ok(requests.every(({url, authorization, method}) =>
+    method === 'GET' && authorization === (url.startsWith('/supervisor/') ? 'Bearer test-token' : undefined)));
 });

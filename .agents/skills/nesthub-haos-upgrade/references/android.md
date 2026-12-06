@@ -33,7 +33,7 @@ HAOS 和 Android 同轮更新时，APK 内嵌 `public/` 并连接实际运行的
 
 1. 在发布前核对 GitHub 远端源码提交以及运行中栖家实际读取的 `NEST_ANDROID_RELEASE_DIR`。标准 HAOS 清单使用 `/local_apps/nesthub_monitor/release`。在 Mac Finder 连接 `smb://<HAOS 地址>/local_apps`，用已授权账号挂载，在实际挂载的 `nesthub_monitor/release` 操作。另一套实例按部署配置和实际挂载位置核实。
 2. 备份服务端旧 `android-update.json`，保留其引用的旧版 APK。将新 APK 复制到目标目录的临时文件，核对大小和 SHA-256，再在同目录重命名为 `NestHub-<版本>.apk`。重试时若同名包已经存在，核对是否和本地完全一致，冲突时用新的版本号解决。APK 就绪后将新版 `android-update.json` 复制为目标目录内的临时文件，再用同目录重命名原子替换旧清单。HAOS 和 Android 同轮发布时，分别走 GHCR 镜像和 APK 的流程，家庭 APK 发布顺序仍以清单最后为准。
-3. 使用已授权的栖家会话令牌，通过 `NEST_ANDROID_UPDATE_TOKEN` 验收手机实际使用的清单与下载接口。仅允许读回共享目录时，使用 `--published-dir` 进行目录级验证，交付时注明手机接口尚未验收。该脚本会校验版本、`versionCode`、字节数和 APK SHA-256。
+3. 使用已授权的栖家会话令牌，通过 `NEST_ANDROID_UPDATE_TOKEN` 验收手机实际使用的更新清单、下载接口和旧版客户端的更新通知。仅允许读回共享目录时，使用 `--published-dir` 进行目录级验证，交付时注明手机接口尚未验收。该脚本会校验版本、`versionCode`、字节数和 APK SHA-256。改动发布流程时，运行 `node --test test/haos-release.test.mjs test/android-update.test.mjs`。
 
 ```bash
 node scripts/check-android-update.mjs --version '<版本>' --server '<栖家地址>'

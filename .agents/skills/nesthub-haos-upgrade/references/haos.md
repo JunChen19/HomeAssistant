@@ -54,12 +54,12 @@
    ```
 
    最后一次检查会从共享目录读回，与 Git 标签中的清单比较 SHA-256，统一处理 CRLF 和 LF。独立发布 APK 时按 Android 流程更新 `release/`，目标由运行中的 `NEST_ANDROID_RELEASE_DIR` 决定。当前清单指向 `/local_apps/nesthub_monitor/release`。
-3. 清单落盘后，若有已授权且可用的 Supervisor 接口，刷新应用目录并确认 `version_latest` 为目标版本、`build: false`。否则请用户在应用商店点击「检查更新」，明确目录状态尚待确认。`SUPERVISOR_TOKEN` 由 HAOS 注入容器，Mac 通过已有授权会话核验。
+3. 清单落盘后，刷新应用目录。使用已授权的 Home Assistant 会话，在「设置 → 应用」点击「检查更新」，打开栖家应用并核对更新弹窗中的安装版和最新版。有 Supervisor API 授权时，用 `check-haos-release.mjs --supervisor <Supervisor API 地址>` 回读 `version_latest` 和 `build: false`，通过环境变量 `SUPERVISOR_TOKEN` 提供令牌。只有共享目录访问时，记录目录待验。
 4. 告知用户已验证的当前安装版、目标版、镜像摘要、清单状态，以及 `<Home Assistant 地址>/config/app/local_nesthub_monitor/info`。用户在 HA 界面自行检查更新、选择保留旧版备份并点击更新。等用户反馈安装结果，再完成上线验收。
 
 ## 上线验收与故障定位
 
-- 用户完成安装后，核对安装版本与运行状态，从原来的 `8787` 入口确认 HTTP 200。比较发布标签与服务端返回的 `index.html`、`app.js` 和本次改动涉及的独立资源 SHA-256。Git 标签中的 LF 内容可直接与 CI 镜像字节比较。
+- 用户完成安装后，核对安装版本与运行状态。使用 `check-haos-release.mjs --server <栖家地址>` 比对运行中的首页、JavaScript 和 CSS 与发布标签的 SHA-256。有 Supervisor API 授权时可同时使用 `--supervisor` 核对运行状态。
 - 有已登录的栖家会话时，只读检查变更页面、真实设备状态和可用控件。实际下发设备指令需用户授权。交付报告区分镜像和清单就绪、应用目录已确认、家庭实例已上线、页面已验收。
 - Supervisor 日志出现 `Starting build` 或拉取 `docker:…-cli` 时，先核对共享清单和目录刷新。出现 `Downloading docker image ghcr.io/…` 时，检查镜像标签、主机网络与 GHCR 拉取日志。`github.com` 的应用仓库刷新和 `ghcr.io` 的镜像拉取分别排查。进度 0% 时同时检查备份和镜像拉取阶段。
 - 用户明确要求离线恢复或回退时，参考[离线升级](offline.md)。现有组装脚本依赖 Windows `tar.exe`、旧 Dockerfile 及未加密的应用专用备份。当前 Dockerfile 已变更，先适配并验证，再用于真实备份。每次回退使用可用的配套应用备份，并保留上线后新产生的数据。
