@@ -64,6 +64,10 @@ test('new clients request photo dates and can still use a video-only server resp
   const html=run('petEventView(d,petAlbum.selected)');
   assert.match(html,/全部 2.*宠物到访 1.*进食 1.*出粮 0/);
   assert.match(html,/进食 · 视频/);
+  const legacyReview=run('petReviewView(petAlbum.selected)');
+  assert.match(legacyReview,/当前家庭服务器暂不支持手动制作回顾/);
+  assert.doesNotMatch(legacyReview,/当天暂无可用于制作回顾的素材|data-pet="make-review"/);
+  assert.match(run('petReviewView({day,canReview:false})'),/当天暂无可用于制作回顾的素材/);
 });
 
 test('MAX2 filter replacement still asks before sending the existing action',async()=>{

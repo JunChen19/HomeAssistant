@@ -186,8 +186,10 @@ function petReviewView(selected){
  const error=request?.error||(selected.reviewState==='error'?'本地回顾生成失败，可重新制作。':'');
  const source=selected.reviewSource==='original'||selected.review==='original'?'小佩原版':'栖家合成';
  const expired=generating&&request?.started&&Date.now()-request.started>=120000;
+ const empty=selected.canReview===undefined?'当前家庭服务器暂不支持手动制作回顾。':
+   selected.canReview?'':'当天暂无可用于制作回顾的素材。';
  const message=generating?(expired?'暂未收到制作结果，可刷新或重试。':'正在制作本地回顾…'):error||(selected.review?
-   (request?.ready?'本地回顾制作完成。':''):(selected.canReview?'':'当天暂无可用于制作回顾的素材。'));
+   (request?.ready?'本地回顾制作完成。':''):empty);
  return `<section class="pet-box pet-player pet-review" data-pet-review tabindex="-1">${selected.cover?'<img data-pet-cover alt="每日回顾封面" hidden>':''}
    <div class="row between"><h2>每日回顾</h2>${selected.review?`<span class="pet-media-kind">${source}</span>`:''}</div>
    ${message?`<p class="sub" role="status">${esc(message)}</p>`:''}
