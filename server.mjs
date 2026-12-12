@@ -17,6 +17,7 @@ import {neakasaControlRequest,neakasaMotionEntries,neakasaProfile} from './neaka
 import {xiaomiIsInfraredTv,xiaomiRemoteRequest} from './xiaomi.mjs';
 import {getXiaomiPlugUsage,getXiaomiPlugRecorderStatistics} from './xiaomi-plug-usage.mjs';
 import {cameraLiveFrame,dayMs,dayOffset,feedingPlan,localDay,mealRequest,mealTimeline,petkitControlAvailable} from './petkit.mjs';
+import {createPetkitLive,petkitLiveCookie,petkitLivePath} from './petkit-live.mjs';
 import {createPetkitAlbum,petkitThumbnail,servePetkitAsset} from './petkit-album.mjs';
 import {chooseVoiceAction,validateDeepSeekKey} from './voice-deepseek.mjs';
 import {guardedAction,localBatch,petCare} from './voice-actions.mjs';
@@ -1144,6 +1145,14 @@ async function deviceMap(uid,device){
 }
 
 const pendingPetkitCamera=new Map();
+const petkitLive=createPetkitLive({authorize(uid,device){
+  const {profile,status}=petkitDevice(uid,device,'feeder');
+  const {b}=currentCatalog(uid);
+  if(status!=='online'||!profile.camera?.available||profile.switches.camera?.on===false)
+    fail(409,'相机已关闭或暂不可用。');
+  return {url:b.url,secret:b.secret,token:bridgeToken(b),supervisor:b.secret==='supervisor'&&addon,entity:profile.camera.entity};
+}});
+
 async function petkitCamera(uid,device){
   const {profile,status}=petkitDevice(uid,device,'feeder');
   const {b}=currentCatalog(uid);
@@ -1160,7 +1169,7 @@ async function petkitCamera(uid,device){
   return {src:'data:image/jpeg;base64,'+image.toString('base64'),captured:now()};
 }
 
-const mediaPath=/^\/api\/petkit-media\/(\d{1,16})\/(\d{4}-\d{2}-\d{2})\/(clip-\d{10}|thumb-\d{10}|original|review|cover)(\/download)?$/;
+const mediaPath=/^\/api\/petkit-media\/(\d{1,16})\/(\d{4}-\d{2}-\d{2})\/(clip-\d{10}|photo-\d{10}|thumb-\d{10}|original|review|cover)(\/download)?$/;
 const thumbnailScope=device=>`/api/petkit-media/${device}/thumbnails`;
 const albumDayScope=(device,day)=>`/api/petkit-media/${device}/${day}/album`;
 const mediaSignature=(prefix,path)=>createHmac('sha256',key).update('petkit-media|'+prefix+'|'+path).digest('hex');
@@ -1218,7 +1227,7 @@ const server=http.createServer(async(req,res)=>{
     res.writeHead(200,{'Content-Type':({'.js':'text/javascript','.css':'text/css','.html':'text/html; charset=utf-8','.svg':'image/svg+xml','.jpg':'image/jpeg'})[extname(file)]||'application/octet-stream'});
     createReadStream(file).on('error',()=>res.destroy()).pipe(res);return;
   }
-  const media=mediaPath.exec(path);
+  const media=mediaPath.exec(path),live=petkitLivePath.exec(path);
   if(!post&&req.method!=='GET'&&!(media&&req.method==='HEAD'))fail(405,'不支持此方法。');
   const voiceRequest=path.startsWith('/api/voice/');
   let p=post&&!voiceRequest?await body(req):{};
@@ -1228,7 +1237,8 @@ const server=http.createServer(async(req,res)=>{
   if(thumbnail&&media[4])fail(404,'未找到文件。');
   const mediaBase=thumbnail?thumbnailScope(Number(media[1])):media?path.replace(/\/download$/,''):'';
   const mediaTicket=media?url.searchParams.get('ticket'):null;
-  const sessionHash=token?digest(token):media?(ticketSession(mediaTicket,mediaBase)||ticketSession(mediaTicket,albumDayScope(Number(media[1]),media[2]))):'';
+  const sessionHash=token?digest(token):media?(ticketSession(mediaTicket,mediaBase)||ticketSession(mediaTicket,albumDayScope(Number(media[1]),media[2]))):
+    live?petkitLive.sessionForMedia(live[1],req.headers.cookie):'';
   const session=one('SELECT uid FROM sessions WHERE token=? AND until>?',sessionHash,now());
   if(!session)fail(401,'请重新登录家庭账号。');const uid=session.uid;
   if(voiceRequest&&post)p=await body(req);
@@ -1249,6 +1259,29 @@ const server=http.createServer(async(req,res)=>{
     return send(200,voiceSettings(uid));
   }
   if(post&&path==='/api/voice/command')return send(200,await voiceCommand(res,uid,sessionHash,p));
+  if(live&&!post||post&&path==='/api/petkit-live/start'){
+    const closed=new AbortController();
+    const cancel=()=>closed.abort();
+    res.once('close',cancel);
+    try{
+      if(live){
+        const {bytes,type}=await petkitLive.asset(uid,sessionHash,live[1],live[2],url.searchParams,closed.signal);
+        if(res.destroyed)return;
+        res.writeHead(200,{'Content-Type':type,'Content-Length':bytes.length,'Cache-Control':'private, no-store',
+          'Cross-Origin-Resource-Policy':'same-origin'});
+        return res.end(bytes);
+      }
+      const {id,cookie}=await petkitLive.start(uid,sessionHash,p.device,closed.signal);
+      if(res.destroyed){petkitLive.stop(sessionHash,id);return;}
+      res.setHeader('Set-Cookie',petkitLiveCookie(id,cookie,p.secure===true||req.socket.encrypted));
+      return send(200,{id});
+    }finally{res.off('close',cancel);}
+  }
+  if(post&&path==='/api/petkit-live/stop'){
+    petkitLive.stop(sessionHash,p.id);
+    res.setHeader('Set-Cookie',petkitLiveCookie(p.id,'',p.secure===true||req.socket.encrypted));
+    return send(200,{ok:true});
+  }
   if(media&&!post){
     const entry=petkitDevice(uid,Number(media[1]),'feeder');
     const asset=await (thumbnail?album.thumbnail(entry,media[2],media[3]):album.asset(entry,media[2],media[3]));
@@ -1287,10 +1320,20 @@ const server=http.createServer(async(req,res)=>{
   if(post&&path==='/api/petkit-album'){
     const entry=petkitDevice(uid,p.device,'feeder');
     if(p.calendar===true){
-      const result=album.overview(entry,{calendar:true,day:p.day});
+      const result=album.overview(entry,{calendar:true,eventPhotos:p.eventPhotos===true,day:p.day});
       return send(200,{...result,mediaTicket:issueMediaTicket(sessionHash,albumDayScope(entry.device,result.selected.day))});
     }
     return send(200,{...album.overview(entry),thumbnailTicket:issueMediaTicket(sessionHash,thumbnailScope(entry.device))});
+  }
+  if(post&&path==='/api/petkit-review'){
+    const entry=petkitDevice(uid,p.device,'feeder');
+    const state=await album.requestReview(entry,p.day);
+    if(state==='invalid')fail(400,'请选择有效的相册日期。');
+    if(state==='empty')fail(409,'当天暂无可用的事件照片或录像。');
+    if(state==='original')fail(409,'当天已有小佩原版回顾。');
+    if(state==='busy')fail(429,'栖家正在制作另一份回顾，请稍后重试。');
+    if(state==='retry')fail(429,'刚才的制作未完成，请稍后重试。');
+    return send(state==='working'?202:200,{state});
   }
   if(post&&path==='/api/petkit-ticket'){
     const entry=petkitDevice(uid,p.device,'feeder');
@@ -1304,7 +1347,7 @@ const server=http.createServer(async(req,res)=>{
     if((snapshots.get(uid)?.checked||0)<started)await poll(uid,true);
     return send(200,home(uid));
   }
-  if(post&&path==='/api/logout'){for(const k of voiceFollowUps.keys())if(k.startsWith(sessionHash+'/'))voiceFollowUps.delete(k);run('DELETE FROM sessions WHERE token=?',digest(token));return send(200,{ok:true});}
+  if(post&&path==='/api/logout'){for(const k of voiceFollowUps.keys())if(k.startsWith(sessionHash+'/'))voiceFollowUps.delete(k);petkitLive.stopSession(sessionHash);run('DELETE FROM sessions WHERE token=?',digest(token));return send(200,{ok:true});}
   if(post&&path==='/api/bridge'){
     if(!str(p.url,500)||!str(p.token,4096))fail(400,'请填写地址和长期访问令牌。');
     let dest;try{dest=new URL(p.url);}catch{fail(400,'地址无效。');}

@@ -1,6 +1,6 @@
 # 栖家 NestHub
 
-栖家把 Home Assistant 已接入的家庭设备、状态和告警汇总到一个界面。网页和 Android 客户端共用同一套家庭账号、设备清单和历史。当前源码为项目 **0.1.27**，HAOS 和 Android 的安装版本均为 **1.4.26**。
+栖家把 Home Assistant 已接入的家庭设备、状态和告警汇总到一个界面。网页和 Android 客户端共用同一套家庭账号、设备清单和历史。当前源码为项目 **0.1.28**，HAOS 和 Android 的安装版本均为 **1.4.27**。
 
 ## 最新页面预览
 
@@ -14,7 +14,7 @@
 
 | 小佩双子星 | 小佩 MAX2 | 影像相册 |
 | --- | --- | --- |
-| <img src="docs/previews/petkit-feeder.png" alt="双粮仓与喂食计划" width="234"> | <img src="docs/previews/petkit-fountain.png" alt="饮水与维护记录" width="234"> | <img src="docs/previews/petkit-album.png" alt="每日回顾归档" width="234"> |
+| <img src="docs/previews/petkit-feeder.png" alt="双粮仓与实时视频入口" width="234"> | <img src="docs/previews/petkit-fountain.png" alt="饮水与维护记录" width="234"> | <img src="docs/previews/petkit-album.png" alt="按日期和事件查看照片、录像与每日回顾" width="234"> |
 
 | 米家油汀 | 米家 13L 除湿机 | 米家智能插座 |
 | --- | --- | --- |
@@ -30,13 +30,13 @@
 
 [查看石头 Z1 洗护记录预览](docs/previews/roborock-washer.png)
 
-[查看小佩事件片段播放页](docs/previews/petkit-player.png)
+[查看小佩直播](docs/previews/petkit-live.png) · [查看事件照片](docs/previews/petkit-photo.png) · [查看事件视频播放页](docs/previews/petkit-player.png)
 
 [查看设备重命名](docs/previews/device-name.png)
 
 | 语音操作手册 | 取暖器用法 | 查看画面前确认 |
 | --- | --- | --- |
-| <img src="docs/previews/voice-guide.png" alt="按授权设备查看语音用法" width="234"> | <img src="docs/previews/voice-heater.png" alt="取暖器可用说法" width="234"> | <img src="docs/previews/voice-navigation.png" alt="确认查看喂食器画面" width="234"> |
+| <img src="docs/previews/voice-guide.png" alt="双子星喂食器的影像和设备操作示例" width="234"> | <img src="docs/previews/voice-heater.png" alt="取暖器可用说法" width="234"> | <img src="docs/previews/voice-navigation.png" alt="确认跳转到喂食器直播" width="234"> |
 
 [查看语音查询设备状态](docs/previews/voice-status.png) · [查看多轮对话与识别纠错](docs/previews/voice-conversation.png) · [查看语音上划取消预览](docs/previews/voice-cancel.png)
 
@@ -48,7 +48,7 @@
 
 | 品牌 | 设备和功能 | Home Assistant 集成 |
 | --- | --- | --- |
-| 小佩 PETKIT | 双子星显示两仓余粮、手动按仓加餐、喂食计划、相机单帧、日常设置和影像归档。MAX2 显示水位、水泵、滤芯、电量、近期饮水和维护记录，可使用集成提供的供水及滤芯操作。 | [Petkit Smart Devices](https://github.com/Jezza34000/homeassistant_petkit) 或 [RobertD502 PetKit](https://github.com/RobertD502/home-assistant-petkit)，择一使用。 |
+| 小佩 PETKIT | 双子星显示两仓余粮、手动按仓加餐、喂食计划、相机直播与单帧、日常设置、事件相册和每日回顾。MAX2 显示水位、水泵、滤芯、电量、近期饮水和维护记录，可使用集成提供的供水及滤芯操作。 | [Petkit Smart Devices](https://github.com/Jezza34000/homeassistant_petkit) 或 [RobertD502 PetKit](https://github.com/RobertD502/home-assistant-petkit)，择一使用。 |
 | 米家 | 支持插座、音箱、空调、除湿机、取暖器、风扇、摄像机、门铃、电视红外等已接入设备。按实体显示电源、灯光、温度、湿度、风速、播放和其他支持的选项。摄像机和门铃显示集成提供的事件与参数，当前 Xiaomi Home 不提供实时画面。 | [小米官方 Xiaomi Home](https://github.com/XiaoMi/ha_xiaomi_home/blob/main/doc/README_zh.md)。 |
 | Neakasa | 每台猫砂盆独立显示状态、猫砂、集便仓和可用的使用数据。清洁和平整取决于设备空闲、集便仓状态及按钮实体，操作前会再次检查状态。可修改已接入的童锁、自动清洁、自动掩埋、自动平整及静音设置。 | [兼容的 Neakasa 集成](https://github.com/tabascoz/hass-neakasa)，实体可用性取决于型号和版本。 |
 | 石头 | P20 Pro 可查看地图、清扫状态、电量、耗材并使用集成支持的清扫指令。基座独立显示水箱、故障及集尘、洗拖布和烘干选项。Z1 显示洗护阶段、剩余时间、故障和逐次洗护记录，并按实机能力提供程序、温度、漂洗、脱水、烘干及启停操作。 | [Home Assistant Roborock](https://www.home-assistant.io/integrations/roborock/)，洗护控制需要集成实际注册对应实体。 |
@@ -93,15 +93,19 @@ Neakasa 猫砂余量 **≤60%** 时显示「猫砂不足」，有效读数超过
 
 「喂食计划」显示上一次计划和接下来五次的日期、时间和两仓份量。设备支持单次取消时，点击餐次旁的「取消这次出粮」。当天餐次会立即提交，跨天餐次由栖家保留申请并在当天提交，提交前可以撤回。请在出粮时间前查看设备确认结果。上一次计划会显示设备可提供的执行状态，缺少历史数据时显示「执行状态未知」。
 
-「查看相机」通过 Home Assistant 的 HLS 实时流取帧。每次点击「刷新画面」都会重新取帧。设备和 Home Assistant 直播流需要可用。
+在「喂食器 → 实时视频」点击「开始直播」，网页和 Android 会播放 Home Assistant 相机提供的 HLS 流。首次连接需要等待设备出流。直播默认静音，源流和播放端都支持对应音轨时可开启声音。关闭直播、离开页面或切到后台会结束栖家的播放会话。也可选择「查看单帧」并刷新画面，或「在 Home Assistant 看直播」。
+
+直播和单帧依赖设备在线、相机开启及 Home Assistant 能提供 HLS 流。栖家优先使用浏览器原生 HLS，其他兼容浏览器和 Android WebView 使用随应用打包的播放器，无需访问外部 CDN。[HLS.js v1.7.5](https://github.com/video-dev/hls.js/releases/tag/v1.7.5)
 
 ### 小佩影像相册
 
-在 Petkit Smart Devices 的设备集成选项启用视频下载，选择出粮、进食和到访事件，并将媒体目录设为 `/media` 或 `/media/petkit`。小佩账号需要有对应设备的回放权限。栖家读取事件视频并归档为适合播放的 MP4，次日用 FFmpeg 合成最多 3 分钟的每日回顾。登录后即可播放当天片段与已归档回顾。
+在 Petkit Smart Devices 的集成选项启用图片下载，选择「宠物到访」「进食」「出粮」，并将媒体目录设为 `/media` 或 `/media/petkit`。小佩设备上报事件且 Home Assistant 成功下载事件照片后，栖家会在后台归档，照片无需 Care+。等待集成和栖家的后台归档后，可在相册点击「刷新」读取最新结果。新事件录像仍取决于小佩账号的回放权限和集成的视频下载结果。已归档的录像在会员到期后仍可回看。[PETKIT 媒体下载说明](https://github.com/Jezza34000/py-petkit-api#-features)
 
-回顾日期按年、月、日联动筛选。选中年份后只列出对应月份，选中月份后只列出其中有视频的日期。今天即使还没有素材也可以选择。当天事件片段按最新到最早排列，每条在左侧显示从对应视频截取的缩略图。栖家归档时生成缩略图，也会在后台补齐已有片段的缩略图。打开片段后，在画面左右滑动，或用「较新片段」「较旧片段」切换同一天的视频。在栖家 Android 的播放页点击「保存到相册」，可查看视频传输进度并保存到手机系统相册。Android 8 和 9 首次保存需要写入权限。网页播放页支持下载 MP4。
+登录后打开「喂食器 → 影像相册」，按北京时间选择日期，再按事件类型筛选。照片和视频均按时间倒序展示。同一事件有已归档录像时优先显示视频。打开影像后可在同一天的事件间切换。Android 在照片查看页切换照片，在系统播放器切换视频。点击「保存到相册」可查看视频保存进度，Android 8 和 9 首次保存需要写入权限。网页播放页支持下载 MP4。
 
-手动导出的小佩原版可放在 `/media/petkit-vlog/<设备数字ID>/YYYY-MM-DD.mp4`。相册按北京时间索引，并优先展示原版。事件片段、回顾和缩略图保存在栖家的持久数据目录内，播放时直接读取本地文件。已归档的视频在会员到期后仍能回看，栖家也不再按日期自动清理。新片段仍取决于 Home Assistant 能否下载源视频。归档会持续占用本地磁盘空间，备份时请一并保留归档文件和 SQLite 索引。
+选中有素材的日期，在「每日回顾」点击「制作本地回顾」。栖家用 FFmpeg 从全天均匀选取最多 30 条事件，照片停留 2 秒，录像每条最多使用 6 秒，生成最长 3 分钟的静音 MP4。当天及已归档的历史日期均可制作。新素材归档后，点击「重新制作」并确认即可更新当天的栖家回顾。尚未手动制作的日期有录像时，栖家继续按原规则在次日自动合成。手动导出的小佩原版可放在 `/media/petkit-vlog/<设备数字ID>/YYYY-MM-DD.mp4`，栖家优先展示原版。
+
+事件照片、录像、回顾和缩略图保存在栖家的持久数据目录，由已登录且有对应设备访问权的家庭账号查看。栖家在家庭服务器完成归档和合成，媒体文件保留在本地。Home Assistant 集成仍可能从小佩云端下载源素材。栖家持续保留已归档的媒体并占用磁盘空间，备份时请一并保留归档文件和 SQLite 索引。
 
 ## 安装与使用
 
@@ -143,7 +147,9 @@ Neakasa 猫砂余量 **≤60%** 时显示「猫砂不足」，有效读数超过
 
 取暖器可说“打开取暖器并设为24度”。开机、调温等操作会先确认，组合操作逐步执行，可能部分完成。插座可说“打开插座”或“关闭插座”，两种操作都要在同一对话确认。问“低电量告警”可查看已授权设备中实际触发的电量告警。品牌专用指令优先使用手册里的说法。
 
-遇到确认提示，请在同一对话核对后回答「确认」或「取消」。相机、相册、地图、记录和复杂计划编辑会先询问是否跳转。确认查看小佩画面后获取一帧，可手动刷新或从页面进入 HA 看直播。编辑计划仍需在页面保存。红外等单向操作只能确认指令送达。收到「待确认」时先查看实际状态，避免重复执行。通用定时任务、任意 HA 服务和未暴露的设备功能不在语音控制范围内。
+遇到确认提示，请在同一对话核对后回答「确认」或「取消」。相机、相册、地图、记录和复杂计划编辑会先询问是否跳转。编辑计划仍需在页面保存。红外等单向操作只能确认指令送达。收到「待确认」时先查看实际状态，避免重复执行。通用定时任务、任意 HA 服务和未暴露的设备功能不在语音控制范围内。
+
+授权小佩双子星后，可说「看实时视频」「查看相机」「看宠物视频」「看昨天的进食视频」或「制作每日精彩」。确认后依次进入直播、单帧相机、对应事件相册或每日回顾。制作回顾需在跳转后点击「制作本地回顾」，相册会显示制作状态和结果。
 
 [语音助手设计文档](docs/voice-assistant-design.md)记录产品规则、调研依据、后续规划和验收标准。使用设备重命名时，先升级 HAOS 至 1.4.11，再升级 Android 至 1.4.17。
 
@@ -230,7 +236,8 @@ macOS 上使用 [`android/build-macos.sh`](android/build-macos.sh) 构建同签�
 
 | 版本 | 新增与变更 |
 | --- | --- |
-| **项目 0.1.27 / 安装 1.4.26** | 移除上一版本新增的加湿器接入、设置入口和语音操作。 |
+| **项目 0.1.28 / 安装 1.4.27** | 小佩双子星新增网页和 Android 直播、按事件浏览照片与录像、按日期制作本地回顾。语音确认后可进入直播、事件相册及回顾。 |
+| 项目 0.1.27 / 安装 1.4.26 | 移除上一版本新增的加湿器接入、设置入口和语音操作。 |
 | 项目 0.1.24 / 安装 1.4.23 | 修复石头洗衣机待机时启动新一轮洗护。Home Assistant 启用「栖家 · 石头洗护启动」后，网页、Android 和语音使用设备上报的洗护参数启动，并以设备阶段确认结果。 |
 | 项目 0.1.23 / 安装 1.4.22 | HAOS 安装版本对齐 Android 1.4.22。 |
 | 项目 0.1.23 / Android 1.4.22 / HAOS 1.4.18 | 「最近动态」和「记录」新增洗护完成、清扫结束等设备作业，语音助手可查询最近作业记录。 |

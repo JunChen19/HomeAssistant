@@ -44,6 +44,18 @@ test('album, map, history and plan use only fixed local destinations',()=>{
     assert.deepEqual(pageVoice({text:'确认',devices,previous:ask.state}).navigate,{kind,device:1});
   }
 });
+test('voice keeps explicitly requested Shanghai dates through device selection',()=>{
+  assert.equal(pageVoice({text:'看看猫咪',devices}).state.view.kind,'pet_live');
+  assert.equal(pageVoice({text:'看看猫',devices}).state.view.kind,'camera');
+  const second={...feeder,id:2,name:'另一台',aliases:['另一台']};
+  const both=[feeder,second];
+  const pick=pageVoice({text:'制作昨天的每日精彩',devices:both});
+  const ask=pageVoice({text:pick.choices[1],devices:both,previous:pick.state});
+  assert.match(ask.reply,/昨天/);
+  assert.deepEqual(pageVoice({text:'确认',devices:both,previous:ask.state}).navigate,{kind:'pet_review',device:2,day:'yesterday'});
+  const today=pageVoice({text:'查看今天的进食视频',devices});
+  assert.deepEqual(pageVoice({text:'确认',devices,previous:today.state}).navigate,{kind:'pet_eat',device:1,day:'today'});
+});
 test('guide leaves ordinary household questions and map settings to their handlers',()=>{
   for(const text of ['家里有哪些离线设备','家里有什么异常','看看猫咪今天怎么样']){
     assert.equal(guideVoice({text,devices}),null);
@@ -61,6 +73,32 @@ test('page keywords inside custom names do not hijack commands; spoken ordinal o
 });
 test('a negative, conditional or unmatched room cannot propose opening a camera',()=>{
   for(const text of ['不打开粮机实时画面','如果猫来了就打开实时画面','打开厨房粮机实时画面']){
+    assert.equal(pageVoice({text,devices}).state,undefined);
+  }
+});
+test('Petkit media phrases confirm fixed destinations and require the right device capabilities',()=>{
+  const cases=[
+    ['看实时视频','pet_live'],['看粮机直播','pet_live'],['看宠物视频','pet_visit'],
+    ['看粮机进食视频','pet_eat'],['打开出粮影像','pet_feed'],['制作每日精彩','pet_review'],
+    ['制作粮机今日的本地回顾','pet_review'],
+  ];
+  for(const [text,kind] of cases){
+    const ask=pageVoice({text,devices});
+    assert.equal(ask.navigate,undefined);
+    assert.deepEqual(pageVoice({text:'确认',devices,previous:ask.state}).navigate,
+      {kind,device:1,...(kind==='pet_review'&&{day:'today'})});
+    assert.equal(pageVoice({text:'确认',devices:[],previous:ask.state}).navigate,undefined);
+    if(kind==='pet_review')assert.match(ask.reply,/点击「制作本地回顾」/);
+  }
+  const offline={...feeder,status:'offline'};
+  const disabled={...feeder,petkit:{...feeder.petkit,switches:{camera:{on:false}}}};
+  const live=pageVoice({text:'看实时视频',devices});
+  for(const unavailable of [offline,disabled]){
+    assert.match(pageVoice({text:'确认',devices:[unavailable],previous:live.state}).reply,/相机已关闭、离线或暂不可用/);
+    assert.equal(pageVoice({text:'看实时视频',devices:[unavailable]}).state,undefined);
+    assert.ok(pageVoice({text:'看进食视频',devices:[unavailable]}).state);
+  }
+  for(const text of ['不要看实时视频','别制作每日精彩','看书房粮机进食视频','关闭直播']){
     assert.equal(pageVoice({text,devices}).state,undefined);
   }
 });

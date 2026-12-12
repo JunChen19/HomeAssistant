@@ -199,8 +199,10 @@ async function sendVoiceTurn(text, alternatives=[], fromCapture=false) {
 }
 
 // Only navigate to local, known views. A late response must never reopen a dismissed conversation.
-async function openVoiceDestination({kind,device:id}, conversation, originPage) {
-  if (!Number.isSafeInteger(id) || !['camera','album','map','history','plan','plug_usage','detail'].includes(kind)) return;
+async function openVoiceDestination({kind,device:id,day}, conversation, originPage) {
+  const albumFilters = {album:'all', pet_eat:'eat', pet_visit:'pet', pet_feed:'feed', pet_review:'all'};
+  if (!Number.isSafeInteger(id) || !Object.hasOwn(albumFilters, kind) &&
+      !['camera','pet_live','map','history','plan','plug_usage','detail'].includes(kind)) return;
   await refresh();
   if (!voicePage || voicePage !== originPage || conversation !== voiceConversation) return;
   const current = device(id);
@@ -215,10 +217,20 @@ async function openVoiceDestination({kind,device:id}, conversation, originPage) 
   }
   draw();
   window.scrollTo(0,0);
-  if (kind === 'album' && current.petkit?.kind === 'feeder') {
-    petPage = 'album';
-    draw();
-    return refreshPetAlbum(current);
+  if (Object.hasOwn(albumFilters, kind)) {
+    if(current.petkit?.kind!=='feeder')return toast('此设备暂未提供影像相册');
+    const date = day==='today'||day==='yesterday' ?
+      new Date(Date.now()+8*3600000-(day==='yesterday'?86400000:0)).toISOString().slice(0,10) : '';
+    await openPetAlbum(current, albumFilters[kind], date);
+    if (kind === 'pet_review' && detail === id && petPage === 'album') {
+      app.querySelector('[data-pet-review]')?.focus();
+    }
+    return;
+  }
+  if(kind === 'pet_live'){
+    const button = app.querySelector('[data-pet="start-live"]');
+    if (!button || button.disabled) return toast('直播暂不可用，请检查设备状态');
+    return petHandleClick(button);
   }
   if (kind === 'camera') {
     const button = app.querySelector('[data-pet="camera"]');

@@ -30,7 +30,7 @@ final class PetMedia {
     static final int SAVE_PERMISSION=62;
     private static final String ROOT="petkit-media/\\d{1,16}/\\d{4}-\\d{2}-\\d{2}/";
     private static final String VIDEO="(?:clip-\\d{10}|original|review)";
-    private static final String IMAGE="(?:thumb-\\d{10}|cover)";
+    private static final String IMAGE="(?:photo-\\d{10}|thumb-\\d{10}|cover)";
     private static final String ALBUM="栖家";
     private static final String VIDEO_TYPE="video/mp4";
     private static final String SAVE_FAILED="视频保存失败，请重新打开相册后重试。";

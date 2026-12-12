@@ -524,7 +524,9 @@ test('PETKIT routes validate both hoppers, the feeding schedule, camera and foun
      streams.set(id,[media.subarray(0,offset),media.subarray(offset)]);
    }catch(error){if(error.code!=='ENOENT')throw error;}
  }
- let activeStream='a';
+ let activeStream='a',foreignPlaylist=false,assetRedirect=false;
+ const liveRequests=[];
+ let stalledAsset;
  const ha=createServer(async(req,res)=>{
    const send=(status,value)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(value));};
    if(req.headers.authorization!=='Bearer '+token)return send(401,{});
@@ -532,12 +534,18 @@ test('PETKIT routes validate both hoppers, the feeding schedule, camera and foun
    if(req.url.startsWith('/api/states/')){
      const item=states.get(req.url.slice('/api/states/'.length));return send(item?200:404,item||{});
    }
-   const live=/^\/api\/hls\/([ab])\/((?:master_)?playlist\.m3u8|init\.mp4|segment\/4(?:\.0)?\.m4s)$/.exec(req.url);
+   const url=new URL(req.url,'http://localhost');
+   const live=/^\/api\/hls\/([ab])\/((?:master_)?playlist\.m3u8|init\.mp4|segment\/[456](?:\.0)?\.m4s)$/.exec(url.pathname);
    if(live&&streams.has(live[1])){
+     liveRequests.push(req.url);
      const [init,segment]=streams.get(live[1]);
      if(live[2]==='master_playlist.m3u8')return res.end('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=100000\nplaylist.m3u8\n');
+     if(live[2]==='playlist.m3u8'&&foreignPlaylist)return res.end('#EXTM3U\n#EXT-X-MAP:URI="https://example.invalid/init.mp4"\n');
      if(live[2]==='playlist.m3u8')return res.end(live[1]==='a'?'#EXTM3U\n#EXTINF:0.5,\n./segment/4.m4s\n':
        '#EXTM3U\n#EXT-X-PART:DURATION=0.5,URI="./segment/4.0.m4s",INDEPENDENT=YES\n');
+     if(live[2]==='segment/6.m4s'){stalledAsset=res;return;}
+     if(live[2]==='segment/5.m4s'&&assetRedirect){res.writeHead(302,{Location:'/api/states'});return res.end();}
+     if(live[2]==='segment/5.m4s')return res.end(streams.get('b')[1]);
      return res.end(live[2]==='init.mp4'?init:segment);
    }
    if(!req.url.startsWith('/api/services/'))return send(404,{});
@@ -580,10 +588,10 @@ test('PETKIT routes validate both hoppers, the feeding schedule, camera and foun
  });
  const [line]=await once(child.stdout,'data'),base='http://127.0.0.1:'+line.toString().trim().split(' ').pop();
  let session='';
- const call=async(path,body)=>{
-   const response=await fetch(`${base}/api/${path}`,{method:'POST',headers:{Authorization:`Bearer ${session}`,
+ const call=async(path,body,credential=session)=>{
+   const response=await fetch(`${base}/api/${path}`,{method:'POST',headers:{Authorization:`Bearer ${credential}`,
      'Content-Type':'application/json'},body:JSON.stringify(body)});
-   return {status:response.status,data:await response.json()};
+   return {status:response.status,data:await response.json(),cookie:response.headers.get('set-cookie')};
  };
  session=(await call('login',{name:'pet-test',password})).data.token;
  assert.equal((await call('bridge',{url:`http://127.0.0.1:${ha.address().port}`,token})).status,200);
@@ -650,6 +658,60 @@ test('PETKIT routes validate both hoppers, the feeding schedule, camera and foun
    assert.equal(image.status,200);
    assert.match(image.data.src,/^data:image\/jpeg;base64,\/9j\//);
    assert.ok(image.data.captured>0);
+
+   assert.equal((await call('petkit-live/start',{device:fountain.id})).status,404);
+   assert.equal((await call('petkit-live/start',{device:feeder.id},'')).status,401);
+   const opened=await call('petkit-live/start',{device:feeder.id});
+   assert.equal(opened.status,200);
+   const {id}=opened.data;
+   assert.deepEqual(Object.keys(opened.data),['id']);
+   assert.match(opened.cookie,new RegExp('^nest_live_'+id+'=[a-f0-9]{32}; Max-Age=7200; HttpOnly; SameSite=Strict$'));
+   const cookie=opened.cookie.split(';')[0];
+   const other=(await call('login',{name:'pet-test',password})).data.token;
+   const path=`${base}/api/petkit-live/${id}/`;
+   const play=(file,headers={Cookie:cookie})=>fetch(path+file,{headers});
+   assert.equal((await play('master_playlist.m3u8',{})).status,401);
+   assert.equal((await play('master_playlist.m3u8',{Authorization:'Bearer '+other})).status,404);
+   assert.equal((await call('petkit-live/stop',{id},other)).status,200);
+   const master=await play('master_playlist.m3u8');
+   assert.equal(master.status,200);
+   assert.equal(master.headers.get('cache-control'),'private, no-store');
+   assert.match(await master.text(),/\nplaylist\.m3u8\n$/);
+   assert.equal((await play('playlist.m3u8?_HLS_msn=4&_HLS_part=0')).status,200);
+   assert.equal(liveRequests.at(-1),'/api/hls/a/playlist.m3u8?_HLS_msn=4&_HLS_part=0');
+   const beforeInvalid=liveRequests.length;
+   assert.equal((await play('playlist.m3u8?url=https://example.invalid')).status,400);
+   assert.equal((await play('playlist.m3u8?_HLS_part=0')).status,400);
+   assert.equal((await play('playlist.m3u8?_HLS_msn=4&_HLS_msn=5')).status,400);
+   assert.equal(liveRequests.length,beforeInvalid);
+   assert.deepEqual(Buffer.from(await (await play('init.mp4')).arrayBuffer()),streams.get('a')[0]);
+   assert.deepEqual(Buffer.from(await (await play('segment/4.m4s',{Authorization:'Bearer '+session})).arrayBuffer()),streams.get('a')[1]);
+   assert.deepEqual(Buffer.from(await (await play('segment/5.m4s')).arrayBuffer()),streams.get('b')[1]);
+   foreignPlaylist=true;
+   assert.equal((await play('playlist.m3u8')).status,502);
+   foreignPlaylist=false;
+   assetRedirect=true;
+   assert.equal((await play('segment/5.m4s')).status,502);
+   assetRedirect=false;
+   const stalled=play('segment/6.m4s');
+   for(let index=0;!stalledAsset&&index<25;index++)await delay(12);
+   assert.ok(stalledAsset);
+   const dropped=once(stalledAsset,'close');
+   assert.equal((await call('petkit-live/stop',{id})).status,200);
+   await dropped;
+   assert.equal((await stalled).status,404);
+   assert.equal((await play('playlist.m3u8')).status,401);
+   const reopened=await call('petkit-live/start',{device:feeder.id,secure:true});
+   assert.equal(reopened.status,200);
+   assert.match(reopened.cookie,/; Secure$/);
+   assert.notEqual(reopened.data.id,id);
+   const onAnotherLogin=await call('petkit-live/start',{device:feeder.id},other);
+   assert.equal(onAnotherLogin.status,200);
+   assert.equal((await call('logout',{},other)).status,200);
+   const revokedCookie=onAnotherLogin.cookie.split(';')[0];
+   assert.equal((await fetch(`${base}/api/petkit-live/${onAnotherLogin.data.id}/playlist.m3u8`,
+     {headers:{Cookie:revokedCookie}})).status,401);
+
    activeStream='b';
    const refreshed=await call('petkit-camera',{device:feeder.id});
    assert.equal(refreshed.status,200);
@@ -658,6 +720,7 @@ test('PETKIT routes validate both hoppers, the feeding schedule, camera and foun
  }
  assert.equal((await action(feeder,{action:'switch',key:'camera',value:false})).data.confirmed,true);
  assert.equal(camera.state,'off');assert.equal((await call('petkit-camera',{device:feeder.id})).status,409);
+ assert.equal((await call('petkit-live/start',{device:feeder.id})).status,409);
  assert.equal((await action(feeder,{action:'switch',key:'indicatorLight',value:false})).data.confirmed,true);
  assert.equal(feederLight.state,'off');
  const setting={action:'setting',key:'eatSensitivity',value:'High'};
@@ -1137,6 +1200,7 @@ test('the shared Android page groups devices, opens brand authorization in setti
  let activeHome={...home,devices:[]},openedBrand,scrolledToAuthorization=false;
  const window={
    scrollY:0,
+   addEventListener(){},
    scrollTo(_x,y){this.scrollY=y;},
    NestAndroid:{
      account:()=> 'qa',
@@ -1159,8 +1223,9 @@ test('the shared Android page groups devices, opens brand authorization in setti
  elements.set('.voice-controls', {});
  app.classList = {toggle(){}};
  let confirmAnswer=false;
- const context=createContext({window,URL,confirm:()=>confirmAnswer,document:{
+ const context=createContext({window,URL,location:{protocol:'https:'},confirm:()=>confirmAnswer,document:{
    hidden:false,activeElement:null,querySelector:key=>elements.get(key),
+   body:{append(){}},createElement:()=>({}),
    getElementById:id=> app.innerHTML.includes('id="'+id+'"')?{
      focus(){},scrollIntoView(){scrolledToAuthorization=true;},
    }:null,

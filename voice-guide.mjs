@@ -7,8 +7,16 @@ const clean=s=>s.normalize('NFKC').replace(/[\s，,。！？!?、]/gu,'').replac
 const label=d=>[d.area,d.name].filter(Boolean).join(' · ');
 const identity=d=>JSON.stringify([d.id,d.sourceKey,d.name,d.area]);
 const feeder=d=>d.petkit?.kind==='feeder';
+const hasCamera=d=>feeder(d)&&!!d.petkit.camera;
+const albumPageKinds=new Set(['album','pet_eat','pet_visit','pet_feed','pet_review']);
+const dayLabels={today:'今天',yesterday:'昨天'};
 const pages=[
-  ['camera','实时画面',/实时画面|实时视频|实时影像|直播|相机画面|摄像头画面|^看看猫$|查看相机/,d=>feeder(d)&&!!d.petkit.camera],
+  ['pet_live','实时视频',/实时视频|实时影像|直播|^看看猫咪$/,hasCamera],
+  ['camera','实时画面',/实时画面|相机画面|摄像头画面|相机单帧|^看看猫$|查看相机|单帧画面/,hasCamera],
+  ['pet_eat','进食影像',/(?:宠物)?进食(?:影像|视频|照片|录像|回放)/,feeder],
+  ['pet_visit','宠物到访影像',/(?:宠物)?到访(?:影像|视频|照片|录像|回放)|宠物(?:影像|视频|照片|录像|回放)/,feeder],
+  ['pet_feed','出粮影像',/出粮(?:影像|视频|照片|录像|回放|归档)/,feeder],
+  ['pet_review','本地回顾',/(?:制作|生成)(?:今天的?|今日的?|昨天的?|昨日的?|的)?(?:每日精彩|每日回顾|本地回顾)|本地回顾|每日精彩/,feeder],
   ['album','影像相册',/相册|每日回顾|事件视频|出粮归档|视频回放|录像|视频片段/,feeder],
   ['map','清扫地图',/地图/,d=>d.roborock?.kind==='vacuum'&&!!d.roborock.map],
   ['history','洗护记录',/洗护记录|洗衣记录|洗护历史|洗衣历史/,d=>d.roborock?.kind==='washer'],
@@ -17,7 +25,7 @@ const pages=[
   ['detail','设备详情',/设备详情|设备页面|详情页/,()=>true],
 ];
 function pageReady(kind,d){
-  if(kind==='camera'&&(d.status!=='online'||!d.petkit.camera.available||d.petkit.switches?.camera?.on===false))
+  if((kind==='camera'||kind==='pet_live')&&(d.status!=='online'||!d.petkit.camera.available||d.petkit.switches?.camera?.on===false))
     return '相机已关闭、离线或暂不可用。请先检查设备。';
   if(kind==='map'&&d.status!=='online')return '扫地机离线或状态未知，暂时无法读取地图。';
 }
@@ -46,10 +54,15 @@ const intro='我是栖家语音助手，可以查询和操作你授权的家庭�
 function deviceGuide(d){
   const examples=examplesFor(d);
   const views=pages.filter(([, , ,supports])=>supports(d)).map(([,title])=>'打开'+d.name+title);
-  const lines=[...new Set([...examples,d.name+'状态怎么样',d.name+'在线吗',...views])];
+  const media=feeder(d)?[
+    ...(hasCamera(d)?['看'+d.name+'实时视频']:[]),
+    '看'+d.name+'进食视频','看'+d.name+'宠物视频','制作'+d.name+'每日精彩',
+  ]:[];
+  const lines=[...new Set([...examples.slice(0,2),...media,...examples.slice(2),d.name+'状态怎么样',d.name+'在线吗',...views])];
   const temperature=d.controls?.flatMap(group=>group.operations).find(op=>op.key==='temperature'&&op.kind==='number');
   const notes=[temperature&&'目标温度可设为 '+temperature.min+'–'+temperature.max+(temperature.unit||'℃')+'，每次可调 '+temperature.step+' 度。',
     feeder(d)&&d.petkit.hoppers?.some(h=>h.feed?.available)&&'加餐发送后直接出粮，请先核对粮仓和份量。',
+    feeder(d)&&'查看影像需先确认跳转。制作回顾时，跳转后请在相册点击「制作本地回顾」。',
     d.xiaomi?.plug?.switch&&'插座通电和断电都需要确认。'].filter(Boolean);
   return {examples:lines,notes,reply:label(d)+' · 操作手册'+(d.status==='online'?'':'（当前离线或状态未知）')+
     '\n'+notes.map(n=>n+'\n').join('')+'可以这样说\n'+lines.map(x=>'· '+x).join('\n')+
@@ -84,37 +97,43 @@ function kindOfSetting(s,kind){
 export function pageVoice({text,devices,previous}){
   const s=clean(text);
   if(previous?.view&&/^(?:确认跳转|跳转|打开|确认|确定|好的?|是的|可以|嗯)$/.test(s)){
-    const {key,kind}=previous.view;
+    const {key,kind,day}=previous.view;
     const page=pages.find(([k])=>k===kind);
     const d=devices.find(d=>identity(d)===key);
     if(!d||!page?.[3](d))return {reply:'设备授权或页面已变化，请重新说明。'};
     const error=pageReady(kind,d);
-    return error?{reply:error}:{reply:'请查看'+label(d)+'的'+page[1]+'。若未自动跳转，请从设备详情打开。',navigate:{kind,device:d.id}};
+    return error?{reply:error}:{reply:'请查看'+label(d)+'的'+(dayLabels[day]||'')+page[1]+'。若未自动跳转，请从设备详情打开。',navigate:{kind,device:d.id,...(day&&{day})}};
   }
   if(s==='确认跳转')return {reply:'没有待确认的页面，请重新说明。'};
   const aliases=voiceAliasMatches(s,devices);
   const intent=aliases.length?s.toLowerCase().replace(aliases[0].alias,''):s;
   let page=pages.find(([, ,pattern])=>pattern.test(intent));
+  let day;
   let found;
   if(previous?.viewPick){
     const selected=picked(text,devices,previous.viewPick);
-    if(selected.length){page=pages.find(([k])=>k===previous.viewPick.kind);found=selected;}
+    if(selected.length){page=pages.find(([k])=>k===previous.viewPick.kind);found=selected;day=previous.viewPick.day;}
   }
   if(!page)return null;
   if(kindOfSetting(intent,page[0]))return null;
-  if(/不要|不用|别|取消|不看|不打开|不跳|如果|假如|稍后|等会|明天|之后/.test(s))return {reply:'没有打开页面。'};
+  if(/不要|不用|别|取消|不看|不打开|不跳|不制作|不生成|如果|假如|稍后|等会|明天|之后/.test(s))
+    return {reply:'已取消页面请求。'};
   const [kind,title,,supports]=page;
+  if(albumPageKinds.has(kind)&&!found){
+    if(/昨天|昨日/.test(intent))day='yesterday';
+    else if(/今天|今日/.test(intent)||kind==='pet_review')day='today';
+  }
   // Do not substitute the only authorized camera for a different named room/device.
   if(!found&&kind!=='plan'){
-    const extra=intent.replace(page[2],'').replace(/(?:打开|跳转到|跳转|进入|带我去|给我|查看|看看|看下|看一下|看|播放|一下|我想|我要|能不能|可以|请|帮我|的|页面|一张|今天|昨天|最近|吧|吗|清扫|扫地|机器人|小佩|石头|喂食器|相机|摄像头|影像|设备|实时|视频|回放)/gu,'');
+    const extra=intent.replace(page[2],'').replace(/(?:打开|跳转到|跳转|进入|带我去|给我|查看|看看|看下|看一下|看|播放|制作|生成|一下|我想|我要|能不能|可以|请|帮我|的|页面|一张|今天|今日|昨天|昨日|最近|吧|吗|清扫|扫地|机器人|小佩|石头|喂食器|相机|摄像头|影像|设备|实时|视频|回放)/gu,'');
     if(extra)return {reply:'请说出已授权的完整设备名和要查看的页面。'};
   }
   const named=unique(aliases);
   found??=(named.length?named:devices).filter(supports);
   if(!found.length)return {reply:'已授权的对应设备没有提供'+title+'。请检查设备页面和语音授权。'};
-  if(found.length>1)return pick(found,'viewPick',{kind});
+  if(found.length>1)return pick(found,'viewPick',{kind,...(day&&{day})});
   const d=found[0],error=pageReady(kind,d);
   if(error)return {reply:error};
-  const note=kind==='camera'?'打开后获取一帧画面，可手动刷新。':kind==='plan'?'请在页面核对并保存，当前没有修改计划。':'';
-  return {reply:note+'是否跳转到'+label(d)+'的'+title+'？',choices:['确认跳转','取消'],followUp:true,state:{view:{kind,key:identity(d)}}};
+  const note={camera:'打开后获取一帧画面，可手动刷新。',pet_live:'跳转后尝试连接直播。',pet_review:'请在相册点击「制作本地回顾」开始。',plan:'请在页面核对并保存，当前没有修改计划。'}[kind]||'';
+  return {reply:note+'是否跳转到'+label(d)+'的'+(dayLabels[day]||'')+title+'？',choices:['确认跳转','取消'],followUp:true,state:{view:{kind,key:identity(d),...(day&&{day})}}};
 }

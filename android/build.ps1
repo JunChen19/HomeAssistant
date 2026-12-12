@@ -69,7 +69,7 @@ if($Haos){
  $addon=Join-Path $out 'nesthub_monitor'
  [IO.Directory]::CreateDirectory("$addon\release") | Out-Null
  foreach($name in @('config.yaml','Dockerfile','.dockerignore','server.mjs','discovery.mjs','controls.mjs',
-   'petkit.mjs','petkit-album.mjs','roborock.mjs','washer-history.mjs','device-tasks.mjs','xiaomi.mjs',
+   'petkit.mjs','petkit-live.mjs','petkit-album.mjs','roborock.mjs','washer-history.mjs','device-tasks.mjs','xiaomi.mjs',
    'xiaomi-plug-usage.mjs','neakasa.mjs','voice.mjs','voice-deepseek.mjs','voice-learning.mjs','voice-actions.mjs',
    'voice-dialog.mjs','voice-feed.mjs','voice-guide.mjs','voice-mi.mjs','voice-pets.mjs','voice-rock.mjs',
    'haos-entrypoint.mjs','voice-component-retire.mjs','battery-alerts.mjs')){

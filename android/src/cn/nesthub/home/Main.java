@@ -23,6 +23,9 @@ public class Main extends Activity {
     private boolean webLoaded;
     private boolean webCommitted;
     private AlertDialog webConfirmation;
+    private View liveFullscreen;
+    private WebChromeClient.CustomViewCallback liveFullscreenCallback;
+    private int liveSystemUi;
     private Runnable pendingLoginReply;
     private final Handler ui=new Handler(Looper.getMainLooper());
     private final SharedPreferences.OnSharedPreferenceChangeListener updateListener=(prefs,key)->{
@@ -55,7 +58,19 @@ public class Main extends Activity {
         web.getSettings().setJavaScriptEnabled(true);web.getSettings().setDomStorageEnabled(false);
         web.getSettings().setAllowFileAccess(false);web.getSettings().setAllowContentAccess(false);
         web.getSettings().setSupportMultipleWindows(false);
+        web.getSettings().setMediaPlaybackRequiresUserGesture(false);
         web.setWebChromeClient(new WebChromeClient(){
+            @Override public void onShowCustomView(View view,CustomViewCallback callback){
+                if(updates.blocksUse()||liveFullscreen!=null){callback.onCustomViewHidden();return;}
+                liveFullscreen=view;
+                liveFullscreenCallback=callback;
+                View decor=getWindow().getDecorView();
+                liveSystemUi=decor.getSystemUiVisibility();
+                decor.setSystemUiVisibility(liveSystemUi|View.SYSTEM_UI_FLAG_FULLSCREEN|
+                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+                container.addView(view,new FrameLayout.LayoutParams(-1,-1));
+            }
+            @Override public void onHideCustomView(){hideLiveFullscreen();}
             @Override public boolean onJsConfirm(WebView view,String url,String text,JsResult result){
                 if(updates.blocksUse()){result.cancel();return true;}
                 AlertDialog dialog=new AlertDialog.Builder(Main.this).setTitle("栖家").setMessage(text)
@@ -79,6 +94,10 @@ public class Main extends Activity {
             @Override public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest r){
                 String path=r.getUrl().getPath();
                 if("https".equals(r.getUrl().getScheme())&&"appassets.androidplatform.net".equals(r.getUrl().getHost())&&path!=null&&path.matches("/[a-zA-Z0-9_/.-]+")&&!path.contains("..")){
+                    if(path.startsWith("/api/petkit-live/")){
+                        if(updates.blocksUse())return PetLive.unavailable(426);
+                        return PetLive.open(r,path.substring(5),Local.auth(Main.this));
+                    }
                     if(path.startsWith("/api/petkit-media/")){
                         if(updates.blocksUse())return new WebResourceResponse("text/plain","UTF-8",null);
                         return petMedia.open(r,path.substring(5));
@@ -98,6 +117,20 @@ public class Main extends Activity {
         if(Local.prefs(this).getBoolean("enabled",false)&&Listener.canReceive(this))
             startForegroundService(new Intent(this,Listener.class));
     }
+    private void hideLiveFullscreen(){
+        if(liveFullscreen==null)return;
+        View view=liveFullscreen;
+        WebChromeClient.CustomViewCallback callback=liveFullscreenCallback;
+        liveFullscreen=null;
+        liveFullscreenCallback=null;
+        if(view.getParent() instanceof ViewGroup)((ViewGroup)view.getParent()).removeView(view);
+        getWindow().getDecorView().setSystemUiVisibility(liveSystemUi);
+        callback.onCustomViewHidden();
+    }
+    private void closePetLive(){
+        hideLiveFullscreen();
+        web.evaluateJavascript("typeof petkitLive !== 'undefined' && petkitLive.close()",null);
+    }
     private void renderUpdateGate(){
         if(isDestroyed())return;
         boolean wasBlocked=updateGate.getVisibility()==View.VISIBLE;
@@ -108,6 +141,7 @@ public class Main extends Activity {
                 if(webConfirmation!=null)webConfirmation.cancel();
                 voice.cancel();
                 petPlayback.close();
+                closePetLive();
                 petMedia.hideSaveProgress();
             }
             web.setVisibility(View.GONE);
@@ -135,7 +169,7 @@ public class Main extends Activity {
         getSystemService(NotificationManager.class).cancelAll();
     }
     private void resetSessionViews(){
-        voice.cancel();voice.refreshVocabulary();pendingVoiceCsv=null;petPlayback.close();
+        voice.cancel();voice.refreshVocabulary();pendingVoiceCsv=null;petPlayback.close();closePetLive();
         pendingLoginReply=null;updates.signedOut();
     }
     private void returnToLogin(){
@@ -218,13 +252,13 @@ public class Main extends Activity {
         @JavascriptInterface public void request(int id,String path,String method,String raw){
             worker.execute(()->{
                 String updateBlocked="{\"error\":\"请完成版本校验并更新后继续使用栖家。\"}";
-                if(updates.blocksUse()){
+                if(updates.blocksUse()&&!(method.equals("POST")&&path.equals("petkit-live/stop"))){
                     runOnUiThread(()->{if(!isDestroyed())reply(id,426,updateBlocked);});
                     return;
                 }
                 int status=503;String body="{\"error\":\"无法连接家庭服务器，请检查地址、网络和证书。\"}";boolean start=false;
                 try{
-                    if(!(method.equals("GET")&&path.matches("home|voice/settings|voice/learning")||method.equals("POST")&&path.matches("login|logout|bridge|sync|control|device-map|device-name|device-visibility|petkit-action|petkit-care|petkit-camera|petkit-album|washer-history|voice/command|voice/habits/reset|voice/settings|voice/learning/remove|voice/unsupported/status")))throw new IOException();
+                    if(!(method.equals("GET")&&path.matches("home|voice/settings|voice/learning")||method.equals("POST")&&path.matches("login|logout|bridge|sync|control|device-map|device-name|device-visibility|petkit-action|petkit-care|petkit-camera|petkit-live/(start|stop)|petkit-album|petkit-review|washer-history|voice/command|voice/habits/reset|voice/settings|voice/learning/remove|voice/unsupported/status")))throw new IOException();
                     JSONObject payload=new JSONObject(raw),auth=Local.auth(Main.this);
                     String server=path.equals("login")?Net.address(payload.getString("server")):auth.getString("server");
                     payload.remove("server");
@@ -287,6 +321,7 @@ public class Main extends Activity {
         }
     }
     @Override public void onBackPressed(){
+        if(liveFullscreen!=null){hideLiveFullscreen();return;}
         if(updates.blocksUse()){super.onBackPressed();return;}
         web.evaluateJavascript("window.nestBack && window.nestBack()",v->{if(!"true".equals(v))super.onBackPressed();});
     }
@@ -319,7 +354,7 @@ public class Main extends Activity {
         updates.check();
         if(!updates.blocksUse()){renderUpdateGate();resumeWeb();}
     }
-    @Override protected void onStop(){voice.cancel();petPlayback.close();super.onStop();}
+    @Override protected void onStop(){voice.cancel();petPlayback.close();closePetLive();super.onStop();}
     @Override public void onDestroy(){
         AppUpdate.prefs(this).unregisterOnSharedPreferenceChangeListener(updateListener);
         if(webConfirmation!=null)webConfirmation.cancel();

@@ -1,6 +1,6 @@
 'use strict';
 const app=document.querySelector('#app'),nav=document.querySelector('nav'),native=window.NestAndroid;
-const appVersion='0.1.27';
+const appVersion='0.1.28';
 const nativeVoice=['voiceInfo','voicePress','voiceRelease','voiceCancel','voiceSpeak'].every(name=>typeof native?.[name]==='function');
 let session=native?native.account():sessionStorage.getItem('nest.name'),data=null,tab='总览',detail=0,filter='',timer,seq=0,working=false;
 let controlPending=false, autoRefreshing=false, refreshFailed=false, lastRefresh=0;
@@ -408,11 +408,13 @@ function draw(){if(!session)return loginPage();navBar();if(!data)return;
  const previousPet=app.querySelector('.pet-detail');
  const openPet=current?.petkit&&Number(previousPet?.dataset.forDevice)===current.id?
    new Set(Array.from(previousPet.querySelectorAll('[data-pet-panel][open]'),node=>node.dataset.petPanel)):null;
+ if(typeof petkitLive!=='undefined')petkitLive.detach();
  app.innerHTML=errors.filter(Boolean).map(e=>'<p class="error">'+esc(e)+'</p>').join('')+
   (tab==='总览'?overview():tab==='设备'?devicesView(open,openHome):tab==='记录'?'<h1>设备记录</h1>'+historyRows(data.events):settings());
  showVoiceControls(tab==='总览');
  if(tab==='设置')window.nestUpdateChanged();
  updateRoborockMap(current);
+ if(typeof petkitLive!=='undefined')petkitLive.mount(app.querySelector('[data-petkit-live-slot]'),current?.id);
  if(current?.petkit){
    const panel=app.querySelector('.pet-detail');
    if(panel)panel.dataset.forDevice=current.id;

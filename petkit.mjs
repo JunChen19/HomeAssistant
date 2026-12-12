@@ -158,7 +158,8 @@ export function mealRequest(kind,payload,plan){
     data:{device_id,...(row&&{key}),hour,minute,values,weekdays:[...new Set(weekdays)],label}};
 }
 
-function cameraStreamPath(base,token,supervisor,entity){
+export function cameraStreamPath(base,token,supervisor,entity,signal){
+  if(signal?.aborted)return Promise.reject(signal.reason);
   const endpoint=new URL(base+(supervisor?'/websocket':'/api/websocket'));
   endpoint.protocol=endpoint.protocol==='https:'?'wss:':'ws:';
   return new Promise((resolve,reject)=>{
@@ -168,11 +169,14 @@ function cameraStreamPath(base,token,supervisor,entity){
       if(done)return;
       done=true;
       clearTimeout(timer);
+      signal?.removeEventListener('abort',cancel);
       socket.close();
       if(value)resolve(value);
       else reject(Error('HA camera stream unavailable'));
     };
+    const cancel=()=>close();
     const timer=setTimeout(()=>close(),12000);
+    signal?.addEventListener('abort',cancel,{once:true});
     socket.addEventListener('error',()=>close());
     socket.addEventListener('close',()=>close());
     socket.addEventListener('message',event=>{
@@ -182,7 +186,7 @@ function cameraStreamPath(base,token,supervisor,entity){
         if(message.type==='auth_invalid')close();
         if(message.type==='auth_ok')socket.send(JSON.stringify({id:1,type:'camera/stream',entity_id:entity,format:'hls'}));
         if(message.type==='result'&&message.id===1)
-          close(message.success&&/^\/api\/hls\/[a-f0-9]+\/(?:master_)?playlist\.m3u8$/i.test(message.result?.url)?message.result.url:null);
+          close(message.success&&/^\/api\/hls\/[a-f0-9]{1,128}\/(?:master_)?playlist\.m3u8$/.test(message.result?.url)?message.result.url:null);
       }catch{close();}
     });
   });

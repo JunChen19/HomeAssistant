@@ -36,6 +36,7 @@
 .pet-weekdays label{margin:0;font-size:13px}
 .pet-weekdays input{width:auto}
 .pet-camera img,.pet-player video,.pet-player img:not([hidden]){display:block;width:100%;aspect-ratio:16/9;object-fit:contain;background:#13231a;border-radius:11px;margin-bottom:9px}
+.pet-camera-card{scroll-margin-top:72px}
 .pet-chart{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px;font-size:13px;text-align:center}
 .pet-chart>div{display:grid;justify-items:center;gap:3px}
 .pet-bar{display:grid;place-items:center;width:100%;height:53px}
@@ -44,11 +45,21 @@
 .pet-plan-heading{margin:13px 0 7px}
 .pet-plan-edit{margin:14px 0 0;padding:10px;background:#f4f7f5;border:0}
 .pet-meal-row button{font-size:14px}
-.pet-clip-row{display:grid;grid-template-columns:clamp(80px,27%,122px) minmax(0,1fr) auto;align-items:center;gap:10px}
-.pet-clip-row>span{font-variant-numeric:tabular-nums}
+.pet-box button.pet-clip-row{display:grid;grid-template-columns:clamp(80px,27%,122px) minmax(0,1fr) auto;align-items:center;gap:10px;
+ width:100%;padding:8px 0;border:0;border-bottom:1px solid #e6eee8;border-radius:0;text-align:left;background:#fff;color:inherit}
+.pet-box button.pet-clip-row:last-child{border-bottom:0}
+.pet-clip-action{border:1px solid #cbd9ce;border-radius:10px;padding:8px 10px}
+.pet-clip-row strong{display:block;font-variant-numeric:tabular-nums}
+.pet-clip-row small{color:#4d6357}
 .pet-clip-thumb{position:relative;display:grid;place-items:center;aspect-ratio:16/9;overflow:hidden;border-radius:8px;background:#e6eee8;color:#718779}
-.pet-clip-thumb::before{content:"";position:absolute;border-top:7px solid transparent;border-bottom:7px solid transparent;border-left:10px solid currentColor}
+.pet-clip-thumb:not(.photo)::before{content:"";position:absolute;border-top:7px solid transparent;border-bottom:7px solid transparent;border-left:10px solid currentColor}
 .pet-clip-thumb img:not([hidden]){position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#172720}
+.pet-filters{display:flex;flex-wrap:wrap;gap:7px;margin:9px 0 4px}
+.pet-filters button{min-height:44px;padding-inline:9px;font-size:13px;font-variant-numeric:tabular-nums}
+.pet-review h2{margin-bottom:0}
+.pet-review .actions:empty{display:none}
+.pet-media-kind{font-size:13px;background:#e6f0e9;color:#315643;border-radius:999px;padding:3px 9px;white-space:nowrap}
 .pet-video-stage{min-height:65px;touch-action:pan-y}
+.pet-photo-stage img:not([hidden]){aspect-ratio:auto;max-height:70vh}
 .pet-swipe-hint{margin:7px 0 0;text-align:center}
 @media(max-width:360px){.pet-box,.pet-hero{padding:10px}.pet-box button{padding-inline:8px}.pet-metrics strong{font-size:20px}.pet-hero h1{font-size:20px}}
