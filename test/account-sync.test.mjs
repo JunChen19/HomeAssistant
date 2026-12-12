@@ -1176,7 +1176,10 @@ test('the shared Android page groups devices, opens brand authorization in setti
  assert.match(app.innerHTML,/data-tab="设置" data-brands>连接品牌/);
  await click({tab:'设置'},['data-brands']);
  assert.ok(scrolledToAuthorization);
- assert.equal(Array.from(app.innerHTML.matchAll(/data-authorize=/g)).length,4);
+ assert.deepEqual(Array.from(app.innerHTML.matchAll(/data-authorize="(\w+)"/g),match=>match[1]),
+   ['xiaomi_home','petkit','neakasa','roborock','airx']);
+ await click({authorize:'airx'});
+ assert.deepEqual(openedBrand,['tuya','https://demo.example']);
  await click({authorize:'roborock'});
  assert.deepEqual(openedBrand,['roborock','https://demo.example']);
 
@@ -1259,4 +1262,89 @@ test('the shared Android page groups devices, opens brand authorization in setti
  confirmAnswer=true;
  await click(washerControl,['data-control']);
  assert.deepEqual(requests.at(-1).input,{device:10,entity:'button.start',control:'press'});
+});
+
+test('airx H8 sync, web actions and voice confirmation share one registered HA humidifier and read back its state',async t=>{
+  const folder=mkdtempSync(join(tmpdir(),'nesthub-airx-'));
+  const password=randomBytes(18).toString('hex'),secret=randomBytes(24).toString('hex');
+  const primary={entity_id:'humidifier.demo',state:'on',attributes:{device_class:'humidifier',
+    current_humidity:43,humidity:50,min_humidity:35,max_humidity:70,target_humidity_step:5,
+    mode:'auto',available_modes:['auto','sleep'],supported_features:1}};
+  const states=[primary,{entity_id:'sensor.water_level',state:'low'},{entity_id:'switch.clean',state:'off'}];
+  const commands=[];
+  let publish=true;
+  const ha=createServer(async(req,res)=>{
+    const send=(status,value)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(value));};
+    if(req.headers.authorization!=='Bearer '+secret)return send(401,{});
+    if(req.url==='/api/states')return send(200,states);
+    if(req.url==='/api/states/'+primary.entity_id)return send(200,primary);
+    if(req.method!=='POST'||!req.url.startsWith('/api/services/'))return send(404,{});
+    let raw='';for await(const chunk of req)raw+=chunk;
+    const body=JSON.parse(raw);
+    commands.push([req.url,body]);
+    if(publish){
+      if(body.mode)primary.attributes.mode=body.mode;
+      if(body.humidity)primary.attributes.humidity=body.humidity;
+    }
+    send(200,[]);
+  });
+  websocket(ha,secret,type=>({
+    'config/device_registry/list':[{id:'demo',name:'airx H8',config_entries:['demo']}],
+    'config/entity_registry/list':states.map(({entity_id})=>({entity_id,platform:'tuya',config_entry_id:'demo',device_id:'demo'})),
+    'config/area_registry/list':[],'config_entries/get':[{entry_id:'demo',domain:'tuya',state:'loaded'}],
+  })[type]);
+  ha.listen(0,'127.0.0.1');await once(ha,'listening');
+  const child=spawn(process.execPath,[fileURLToPath(new URL('../server.mjs',import.meta.url))],{
+    env:{...process.env,PORT:'0',HUB_HOST:'127.0.0.1',NEST_USER:'demo',NEST_PASSWORD:password,DATA_DIR:folder},
+    stdio:['ignore','pipe','inherit']});
+  t.after(async()=>{
+    if(child.exitCode===null){const done=once(child,'exit');child.kill();await done;}
+    ha.closeAllConnections();ha.close();rmSync(folder,{recursive:true,force:true});
+  });
+  const [line]=await once(child.stdout,'data');
+  const base='http://127.0.0.1:'+line.toString().trim().split(' ').pop();
+  let token;
+  async function api(route,body,status=200){
+    const res=await fetch(base+'/api/'+route,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+      body:JSON.stringify(body),signal:AbortSignal.timeout(8000)});
+    const result=await res.json();
+    assert.equal(res.status,status,JSON.stringify(result));
+    return result;
+  }
+  ({token}=await api('login',{name:'demo',password}));
+  await api('bridge',{url:'http://127.0.0.1:'+ha.address().port,token:secret});
+  const [device]=(await api('sync',{})).devices;
+  assert.equal(device.brand,'airx');
+  assert.ok(device.readings.some(r=>r.name==='水位'&&r.value==='偏低'));
+  const action={device:device.id,entity:primary.entity_id,control:'humidity',value:55};
+  await api('control',{...action,entity:'switch.clean',control:'power',value:true},404);
+  await api('control',{...action,value:54},400);
+  primary.attributes.max_humidity=50;
+  await api('control',action,400);
+  primary.attributes.max_humidity=70;
+  assert.equal(commands.length,0);
+  assert.equal((await api('control',action)).confirmed,true);
+  assert.deepEqual(commands.pop(),['/api/services/humidifier/set_humidity',{entity_id:primary.entity_id,humidity:55}]);
+  const voice=async(text,followUp=false)=>(await api('voice/command',{text,followUp})).reply;
+  assert.doesNotMatch(await voice('加湿器水位多少'),/偏低/);
+  const enable=on=>api('voice/settings',{devices:on?[device.id]:[]});
+  await enable(true);
+  assert.match(await voice('加湿器水位多少'),/偏低/);
+  assert.match(await voice('加湿器目标湿度是多少'),/55/);
+  assert.match(await voice('加湿器切到睡眠模式'),/确认/);
+  await enable(false);
+  await voice('确认执行',true);
+  assert.equal(commands.length,0);
+  await enable(true);
+  assert.match(await voice('加湿器切到睡眠模式'),/确认/);
+  assert.equal(commands.length,0);
+  assert.match(await voice('确认执行',true),/已更新/);
+  assert.deepEqual(commands.pop(),['/api/services/humidifier/set_mode',{entity_id:primary.entity_id,mode:'sleep'}]);
+  publish=false;
+  assert.equal((await api('control',{...action,control:'power',value:false})).confirmed,false);
+  assert.deepEqual(commands.pop(),['/api/services/humidifier/turn_off',{entity_id:primary.entity_id}]);
+  primary.state='unavailable';
+  await api('control',action,409);
+  assert.equal((await api('sync',{})).devices[0].status,'offline');
+  assert.equal(commands.length,0);
 });

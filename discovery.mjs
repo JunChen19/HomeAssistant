@@ -1,3 +1,4 @@
+import {airxDevice} from './airx.mjs';
 import {isAvailable,listControls} from './controls.mjs';
 import {petkitProfile} from './petkit.mjs';
 import {roborockControlGroup} from './roborock.mjs';
@@ -12,7 +13,8 @@ const sourceDefinitions = {
   neakasa: {name:'Neakasa',integration:'Neakasa',icon:'litter'},
   roborock: {name:'石头 Roborock',integration:'Roborock',icon:'vacuum'}
 };
-export const brandSources=Object.entries(sourceDefinitions).map(([id,data])=>({id,...data}));
+export const brandSources=[...Object.entries(sourceDefinitions).map(([id,data])=>({id,...data})),
+  {id:'airx',name:'airx',integration:'Tuya',icon:'humidifier'}];
 
 const alarmKeys={
   petkit:{
@@ -275,8 +277,17 @@ export function discover(registry,states){
   const roborockLinks=roborockRelationships(registry.devices,entityMap,configEntries);
   const rows=new Map(),xiaomiInventory=registry.xiaomi||null;
   const cloud=new Map((xiaomiInventory?.devices||[]).map(d=>[d.id,d]));
+  let airxState='disconnected';
   for(const d of registry.devices){
     const linked=entityMap.get(d.id)||[];
+    const humidifier=airxDevice(d,linked,configEntries,states);
+    if(humidifier){
+      const {connected,...device}=humidifier;
+      if(airxState!=='connected')airxState=connected?'connected':'unavailable';
+      rows.set(device.key,{...device,name:tidy(d.name_by_user)||tidy(d.name)||'airx H8',
+        model:tidy(d.model)||tidy(d.model_id),area:tidy(roomMap.get(d.area_id)),home:''});
+      continue;
+    }
     const source=platformOf(d,linked,configEntries);
     if(!source)continue;
     const entries=linked.filter(e=>e.platform===source);
@@ -338,6 +349,7 @@ export function discover(registry,states){
       image:xiaomiImage(xiaomi.kind),status:d.online===false?'offline':'inventory',readings:[],xiaomi,rules:[]});
   }
   const sources=brandSources.map(s=>{
+    if(s.id==='airx')return {...s,state:airxState,inventory:'integration'};
     const entries=registry.configEntries.filter(e=>e.domain===s.id&&!e.disabled_by);
     const loaded=entries.some(e=>e.state==='loaded');
     const state=loaded?'connected':entries.length?'unavailable':'disconnected';

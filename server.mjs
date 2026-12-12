@@ -8,6 +8,7 @@ import {dirname,resolve,sep,extname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import './public/device-summary.js';
 import {brandSources,discover,registrySnapshot} from './discovery.mjs';
+import {airxControlRequest} from './airx.mjs';
 import {controlRequest,isAvailable} from './controls.mjs';
 import {listRoborockControls,roborockControlRequest} from './roborock.mjs';
 import {createWasherHistory} from './washer-history.mjs';
@@ -983,7 +984,7 @@ async function washerStartServiceAvailable(url,token,command){
 async function controlDevice(uid,{device,entity,control,value,confirmed},authorize){
   if(!Number.isSafeInteger(device)||device<=0||!str(entity,200)||!/^\w+\.\w+$/.test(entity)||!str(control,40))
     fail(400,'请选择设备和有效的控制项。');
-  const row=one("SELECT source,source_key,snapshot FROM discovered WHERE uid=? AND device=? AND listed=1 AND source IN ('xiaomi_home','roborock','neakasa')",uid,device);
+  const row=one("SELECT source,source_key,snapshot FROM discovered WHERE uid=? AND device=? AND listed=1 AND source IN ('xiaomi_home','roborock','neakasa','airx')",uid,device);
   if(!row)fail(404,'未找到此设备。');
   const saved=JSON.parse(row.snapshot);
   const group=saved.controls?.find(c=>c.entity===entity);
@@ -1040,7 +1041,9 @@ async function controlDevice(uid,{device,entity,control,value,confirmed},authori
       }
     }
     let command;
-    if(neakasa){
+    if(row.source==='airx'){
+      command=airxControlRequest(catalog.registry,row.source_key,current,control,value);
+    }else if(neakasa){
       const motionEntries=entity.startsWith('button.')?neakasaMotionEntries(registered.entries):[];
       const readings=await Promise.all(motionEntries.map(async entry=>[entry.entity_id,await readState(entry.entity_id)]));
       const profile=neakasaProfile(motionEntries,new Map(readings));

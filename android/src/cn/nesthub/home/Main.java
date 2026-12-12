@@ -200,7 +200,7 @@ public class Main extends Activity {
             });
         }
         @JavascriptInterface public void openIntegration(String domain,String configured){
-            if(!domain.matches("xiaomi_home|petkit|neakasa|roborock"))return;
+            if(!domain.matches("xiaomi_home|petkit|neakasa|roborock|tuya"))return;
             whenUsable(()->{
                 try{
                     JSONObject auth=Local.auth(Main.this);

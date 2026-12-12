@@ -1,4 +1,4 @@
-import {isHeatDevice,amount,localVoice,voiceAliasMatches,withoutVoiceAlias} from './voice.mjs';
+import {isAirx,isHeatDevice,amount,localVoice,voiceAliasMatches,withoutVoiceAlias} from './voice.mjs';
 
 const norm = text => String(text??'').normalize('NFKC').toLowerCase().replace(/[\s，,。！？!?、]/gu,'');
 const blocked = /门锁|门禁|阀门|报警|防盗|断路器|总闸|燃气|复位|重置|恢复出厂|消毒|lock|valve|alarm|breaker|reset/i;
@@ -86,8 +86,9 @@ const actionPatterns = {
   next_track:/^(?:下一首|下一曲)$/, previous_track:/^(?:上一首|上一曲)$/,
   volume_up:remote['音量 +'], volume_down:remote['音量 −'],
 };
-function optionNames(value){
+function optionNames(value,op){
   const full=norm(value);
+  if(op?.choiceLabels)return Object.hasOwn(op.choiceLabels,value)?[full,norm(op.choiceLabels[value])]:[full];
   const [short,details]=full.split('(');
   const synonyms=String(value).normalize('NFKC').match(/\(([^)]+)\)/)?.[1].split(/[、,，/]/u).map(norm)??[];
   return [...new Set([full,...(modes[full]??[]),...(details?[short,...synonyms]:[])])];
@@ -124,14 +125,20 @@ function temperatureRequest(phrase,op){
 const powerQuery=/^(?:电源|(?:开机|关机|电源|开关)状态|(?:现在)?(?:开|关|开机|关机|开启|关闭)(?:着|了)?吗|(?:现在)?(?:开着|关着)没有)$/;
 const settingQuery=/^(?:现在|当前)?(.*?)(?:设为多少|设置成什么|是多少|是什么|是多少度|多少度|怎么样|多少|是什么档|吗|呢)?$/;
 
+// Keep H8 control local and confirmed. No writable handle goes into the model's target list.
+const supported=device=>device?.source==='xiaomi_home'||isAirx(device);
+const airxControls={power:'power',humidity:'number',mode:'choice'};
 function operations(device) {
+  if(!supported(device))return [];
   return (device.controls??[]).flatMap(group=>{
     const domain=group.entity.split('.')[0];
+    if(isAirx(device)&&(group.remote||domain!=='humidifier'))return [];
     if(group.remote!==true&&!['switch','light','fan','humidifier','climate','cover','vacuum','media_player','number','select'].includes(domain))return [];
     if(blocked.test([device.originalName,device.model].join(' '))||
       blocked.test(group.name)&&!childLock.test(group.name))return [];
     if(/热水器|kettle|water.?heater/i.test([device.originalName,device.model].join(' ')))return [];
-    return group.operations.map(op=>({group,op,domain,groupFields:groupFields(device,group)}));
+    const allowed=isAirx(device)?group.operations.filter(op=>airxControls[op.key]===op.kind):group.operations;
+    return allowed.map(op=>({group,op,domain,groupFields:groupFields(device,group)}));
   });
 }
 
@@ -194,7 +201,7 @@ function requestFor(item, phrase, allowPower, heater, primaryPlugPower) {
     if(toggle&&specific&&!content&&key==='oscillation')return {read:true,specific};
     if(toggle&&specific&&(!content||powerOn.test(content)))return {value:'on',specific};
     if(toggle&&specific&&powerOff.test(content))return {value:'off',specific};
-    const choice=options(op).find(value=>optionNames(value).includes(spoken)||
+    const choice=options(op).find(value=>optionNames(value,op).includes(spoken)||
       toggle&&phrase===(value==='on'?'打开':'关闭')+fields[0]||
       toggle&&key==='mute'&&value==='off'&&['取消静音','解除静音'].includes(phrase));
     if(choice!==undefined&&(!blocked.test(choice)))return {value:choice,specific};
@@ -229,7 +236,7 @@ function valid({value,op,read}) {
     Math.abs((value-op.min)/op.step-Math.round((value-op.min)/op.step))<1e-6;
 }
 
-const confirmRequired=(device,item)=>!item.read&&(plugPower(device,item)||Boolean(item.op.confirm)||auxiliary.test(item.group.name)&&['switch','number','select'].includes(item.domain)&&/控制锁|童锁|lock|延时|定时|timer|delay/i.test(item.group.name)||
+const confirmRequired=(device,item)=>!item.read&&(isAirx(device)||plugPower(device,item)||Boolean(item.op.confirm)||auxiliary.test(item.group.name)&&['switch','number','select'].includes(item.domain)&&/控制锁|童锁|lock|延时|定时|timer|delay/i.test(item.group.name)||
   isHeatDevice(device)&&!(item.op.key==='power'&&item.value===false||item.op.key==='mode'&&item.value==='off')||
   item.op.key==='mode'&&item.domain==='climate'&&['heat','heat_cool','auto'].includes(item.value));
 
@@ -243,7 +250,7 @@ const description=item=>{
   const label=itemLabel(item);
   if(op.kind==='power')return (value?'打开':'关闭')+label;
   if(value===undefined)return label;
-  const shown=typeof value==='number'?value:optionNames(value)[1]??value;
+  const shown=typeof value==='number'?value:optionNames(value,op)[1]??value;
   return `${label}设为${shown}${itemUnit(op)}`;
 };
 
@@ -251,7 +258,7 @@ function reading(device,item) {
   if(!available(device,item))return `${device.name}当前状态未知。`;
   const {op}=item;
   const displayed=op.kind==='power'?(op.value===true?'已开启':op.value===false?'已关闭':null):
-    op.kind==='choice'&&op.value!=null?optionNames(op.value)[1]??op.value:op.value;
+    op.kind==='choice'&&op.value!=null?optionNames(op.value,op)[1]??op.value:op.value;
   return displayed==null?`${device.name}的${itemLabel(item)}当前状态未知。`:
     `${device.name}的${itemLabel(item)}，${displayed}${itemUnit(op)}。`;
 }
@@ -261,7 +268,6 @@ const allowConfirm=/^(?:确认(?:执行)?|确定|可以|好|好的|是的|嗯|�
 const multiSplit=/(?:并(?:且)?|然后|接着|顺便|同时)(?=把|将|设|调|开|关|停)|[，,、；;]/u;
 const itemKey=item=>[item.group.entity,item.op.key,item.op.label,item.value,item.base];
 const sameItem=(a,b)=>JSON.stringify(itemKey(a))===JSON.stringify(itemKey(b));
-const isMi=device=>device?.source==='xiaomi_home';
 
 function replay(device,phrases) {
   return phrases.map(phrase=>{
@@ -281,7 +287,7 @@ export async function miVoice(ctx) {
     const matches=voiceAliasMatches(fixed,ctx.devices);
     if(!explicit&&matches.length&&matches.every(({device,alias})=>{
       const action=withoutVoiceAlias(fixed,alias);
-      return isMi(device)&&isHeatDevice(device)&&alias.endsWith('取暖器')&&
+      return device.source==='xiaomi_home'&&isHeatDevice(device)&&alias.endsWith('取暖器')&&
         (absoluteTemp.test(action)||relativeTemp.test(action)||askTemp.test(action));
     })){
       const result=await handleMi({...ctx,text:fixed});
@@ -305,7 +311,7 @@ async function handleMi(ctx) {
   }else{
     if(/(?:别|不要|不许|不用|先不|暂不|不能|不想|不需要|等会|稍后|晚点|如果|假如|之后|再来|或者|以及|能不能|可不可以)/.test(text))return null;
     if(/^(?:你能否|是否可以|可以不可以|能否)(?!查|看)/.test(text)&&
-      voiceAliasMatches(text,ctx.devices).some(({device})=>isMi(device)))
+      voiceAliasMatches(text,ctx.devices).some(({device})=>supported(device)))
       return {reply:'请直接说出现在要查询或控制的项目。'};
     const devices=ctx.devices;
     // A pause between the heater name and its setpoint is not a second action.
@@ -322,13 +328,13 @@ async function handleMi(ctx) {
     if(!matches.length&&parts.length===1&&ctx.previous?.miDevice&&
       /^(?:再|还是|也|它|把它|给它|温度|目标温度)/.test(text)){
       const device=devices.find(candidate=>sameIdentity(candidate,ctx.previous.miDevice));
-      if(device&&isMi(device))matches.push({device,alias:''});
+      if(supported(device))matches.push({device,alias:''});
     }
-    if(!matches.some(({device})=>isMi(device)))return null;
+    if(!matches.some(({device})=>supported(device)))return null;
     const named=[...new Set(matches.map(({device})=>device))];
     if(named.length!==1){
-      if(!named.every(isMi)&&!matches.some(({device,alias})=>device.customAliases?.includes(alias)))return null;
-      if(matches.some(({device,alias})=>isMi(device)&&(candidates(device,withoutVoiceAlias(parts[0],alias)).length||
+      if(!named.every(supported)&&!matches.some(({device,alias})=>device.customAliases?.includes(alias)))return null;
+      if(named.some(isAirx)||matches.some(({device,alias})=>supported(device)&&(candidates(device,withoutVoiceAlias(parts[0],alias)).length||
         plugReading(device,withoutVoiceAlias(parts[0],alias)))))
         return {reply:'有多台设备匹配这个名称，请加上房间或说出设备的完整名称。'};
       return null;
@@ -352,7 +358,8 @@ async function handleMi(ctx) {
         state:{temperaturePrompt:{id,source,sourceKey,originalName}}};
     }
     const choices=phrases.map(phrase=>candidates(current,phrase));
-    const metrics=[...(current.xiaomi?.metrics??[]),...(current.xiaomi?.voiceReadings??[])];
+    const profile=isAirx(current)?current.airx:current.xiaomi;
+    const metrics=[...(profile?.metrics??[]),...(profile?.voiceReadings??[])];
     if(parts.length===1){
       const usage=plugReading(current,phrases[0]);
       if(usage)return {reply:usage};
@@ -362,22 +369,38 @@ async function handleMi(ctx) {
       if(/^(?:有没有|有无|有|出)?故障(?:了吗|吗)?$/.test(phrases[0]))query='故障';
       if(/^(?:在加热吗|在制热吗|正在加热吗|正在制热吗|运行状态)$/.test(phrases[0]))query='工作状态';
       if(/^(?:延时还剩多久|还有多久关闭)$/.test(phrases[0]))query='延时剩余';
+      if(isAirx(current)){
+        if(/^(?:运行状态|工作状态|现在在做什么|(?:现在|正)?在加湿吗)$/.test(first)){
+          const status=ctx.statuses?.().find(item=>item.device.id===current.id);
+          if(status)return {reply:`${current.name}，${status.text}。`};
+        }
+        if(query==='湿度'||query==='环境湿度')query='当前湿度';
+        if(query==='设定湿度')query='目标湿度';
+        if(query==='模式'||/^(?:现在|当前)?(?:是)?什么模式$/.test(phrases[0]))query='运行模式';
+        if(/^(?:水箱)?(?:水位|水量|剩余水量)(?:还?剩|还有)?$/.test(query)||/^(?:水箱)?(?:还剩多少水|还有多少水|还有水吗|缺水吗)$/.test(phrases[0]))query='水位';
+      }
       const metric=metrics.find(({label})=>label===query);
       if(metric)return {reply:current.status==='online'&&metric.value!=null
         ?`${current.name}，${metric.label} ${metric.value}${metric.unit??''}。`:'当前状态未知。'};
+      if(isAirx(current)&&(['当前湿度','水位'].includes(query)||
+        ['目标湿度','运行模式'].includes(query)&&!choices[0].length))
+        return {reply:`${current.name}的${query}当前状态未知。`};
     }
     if(parts.length===1&&!choices[0].length){
-      if(powerQuery.test(phrases[0])&&!current.xiaomi?.activity)return {reply:`${current.name}的电源状态未知。`};
+      if(powerQuery.test(phrases[0])&&!profile?.activity)return {reply:`${current.name}的电源状态未知。`};
       if(powerQuery.test(phrases[0])||/^(?:运行状态|工作状态|现在在做什么)$/.test(phrases[0])){
-        if(!current.xiaomi?.activity)return {reply:`${current.name}当前状态未知。`};
-        const state=current.xiaomi.activity;
+        if(!profile?.activity)return {reply:`${current.name}当前状态未知。`};
+        const state=profile.activity;
         const label={on:'已开启',off:'已关闭',idle:'空闲',playing:'正在播放',paused:'已暂停',
           open:'已打开',closed:'已关闭',opening:'正在打开',closing:'正在关闭',
           cleaning:'正在清扫',docked:'已回基座',returning:'正在返回基座'}[state]??optionNames(state)[1]??state;
         return {reply:current.status==='online'?`${current.name}，${label}。`:'当前状态未知。'};
       }
-      if(/^(?:打开|开启|关闭|关掉|开机|关机|切换|设置|设为|调到|升温|降温|调高|调低|温度调|运行模式|预设模式)/.test(phrases[0]))
+      if(/^(?:打开|开启|关闭|关掉|开机|关机|切换|设置|设为|调到|升温|降温|调高|调低|温度调|运行模式|预设模式)/.test(phrases[0])||
+        isAirx(current)&&/湿度|水位|模式|切到/.test(phrases[0])){
+        if(isAirx(current)&&current.status!=='online')return {reply:`${current.name}当前离线或状态未知。`};
         return {reply:`${current.name}未提供匹配的控制项，请查看设备页面。`};
+      }
       return null;
     }
     if(!choices[0].length)return null;
@@ -426,10 +449,27 @@ const actionExamples={open:'打开',close:'关闭',stop:'停止',turn_on:'打开
 const remoteExamples={开机:'开机',关机:'关机',静音:'静音',取消静音:'取消静音','频道 +':'下一个频道',
   '频道 −':'上一个频道','音量 +':'提高音量','音量 −':'降低音量',切换输入源:'切换输入源'};
 
+export function airxNotes(device) {
+  if(!isAirx(device))return [];
+  const items=operations(device);
+  if(!items.length)return ['当前只支持查询设备上报的状态。'];
+  const notes=['语音操作需要确认后才会执行。'];
+  for(const {op} of items){
+    if(op.key==='humidity')notes.push(`目标湿度可设为 ${op.min}%–${op.max}%，步长 ${op.step}%。`);
+    if(op.key==='mode')notes.push('可选模式有'+options(op).map(value=>optionNames(value,op)[1]??value).join('、')+'。');
+  }
+  return notes;
+}
+
 export function miHelp(device) {
-  if(!isMi(device))return [];
+  if(!supported(device))return [];
   const label=[device.area,device.name].filter(Boolean).join('的');
   const phrases=new Set();
+  if(isAirx(device)){
+    for(const metric of device.airx.metrics??[])phrases.add(label+metric.label+(metric.label==='运行模式'?'是什么':'是多少'));
+    if(device.airx.activity)phrases.add(label+'开了吗');
+    if(device.airx.action)phrases.add(label+'运行状态');
+  }
   for(const item of operations(device)){
     const {group,op}=item;
     const field=names[op.key]?.[0]??item.groupFields.at(-1);
@@ -447,7 +487,7 @@ export function miHelp(device) {
     }else if(op.kind==='action')commands.push(actionExamples[op.key]);
     else if(op.kind==='choice'){
       const value=options(op).find(value=>!['off','on'].includes(value))??options(op)[0];
-      if(value!==undefined)commands.push(field+'设为'+(optionNames(value)[1]??value));
+      if(value!==undefined)commands.push(field+'设为'+(optionNames(value,op)[1]??value));
       commands.push(field+'是什么');
     }else if(op.kind==='number'){
       const sample=Number.isFinite(op.value)&&valid({...item,value:op.value})&&(op.value!==0||op.min!==0)

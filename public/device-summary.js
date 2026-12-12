@@ -1,5 +1,13 @@
 'use strict';
 
+function airxStatus({activity,action,metrics}) {
+ const warning=metrics?.some(row=>row.label==='水位'&&row.value==='缺水')?'缺水':'';
+ const working=activity==='on'&&action==='humidifying'&&!warning;
+ const state=activity==='off'?'已关闭':working?'正在加湿':activity==='on'?
+   (action==='idle'?'待机':'已开启'):'状态未知';
+ return {state,warning,working};
+}
+
 globalThis.deviceSummary = (() => {
  const minute = 60000;
  const normalize = value => String(value ?? '').trim().toLowerCase().replace(/[-\s]+/g, '_');
@@ -112,6 +120,12 @@ globalThis.deviceSummary = (() => {
      battery:percent(profile.battery), warning:warning || low, severe:!!warning, working:profile.drinking === true};
  }
 
+ function airx(profile) {
+   const {state,warning,working}=airxStatus(profile);
+   const humidity=percent(profile.metrics?.find(row=>row.label==='当前湿度'));
+   return {parts:[state,humidity!==null&&'湿度 '+humidity+'%'],warning,working,severe:false};
+ }
+
  function xiaomi(device, now) {
    const profile = device.xiaomi;
    const activity = normalize(profile.activity);
@@ -183,7 +197,7 @@ globalThis.deviceSummary = (() => {
      return {text,tone:'muted',working:false,attention:false};
    }
    const detail = device.roborock ? roborock(device.roborock,now) : device.neakasa ? neakasa(device.neakasa) :
-     device.petkit ? petkit(device.petkit,now) : device.xiaomi ? xiaomi(device,now) : {parts:[]};
+     device.petkit ? petkit(device.petkit,now) : device.airx ? airx(device.airx) : device.xiaomi ? xiaomi(device,now) : {parts:[]};
    const activeRules = rules.filter(row => row.active && row.available);
    const rule = activeRules.find(row => !row.battery) || activeRules[0];
    const level = detail.tone === 'muted' ? null : detail.battery ?? percent(device.batteryLevel) ?? percent(rules.find(row=>row.available && row.battery)?.battery.value);

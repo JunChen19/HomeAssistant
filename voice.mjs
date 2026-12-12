@@ -14,7 +14,7 @@ const actionLabels = {
 };
 const types = {
   feeder: '喂食器', fountain: '饮水机', litter: '猫砂盆', washer: '洗衣机', vacuum: '扫地机', dock: '扫地机基座', camera: '摄像头', doorbell: '门铃',
-  light: '灯', fan: '风扇', plug: '插座', dryer: '除湿机', heater: '取暖器', speaker: '音箱', tv: '电视',
+  light: '灯', fan: '风扇', plug: '插座', dryer: '除湿机', humidifier: '加湿器', heater: '取暖器', speaker: '音箱', tv: '电视',
 };
 const xiaomiDomains={plug:['switch'],fan:['fan'],heater:['climate'],dryer:['humidifier','climate','fan','switch'],
   speaker:['media_player'],tv:['media_player'],vacuum:['vacuum'],camera:[],doorbell:[]};
@@ -22,7 +22,8 @@ const xiaomiDomains={plug:['switch'],fan:['fan'],heater:['climate'],dryer:['humi
 const normalize = value => String(value??'').normalize('NFKC').toLowerCase().replace(/[\s，,。！？!?、]/gu,'');
 const has = (map, key) => Object.hasOwn(map,key);
 const yesNo = (value, yes='是', no='否') => value===true?yes:value===false?no:null;
-const metricText = item => item?.value!=null?[item.value,item.unit].filter(Boolean).join(' '):null;
+const metricText = item => item?.value!=null?[item.value,item.unit].filter(value=>value!=null&&value!=='').join(' '):null;
+export const isAirx = device => device?.source==='airx'&&device.airx?.kind==='humidifier';
 
 function readouts(device) {
   const {petkit, neakasa, roborock, xiaomi} = device;
@@ -49,6 +50,14 @@ function readouts(device) {
   if(roborock?.kind==='vacuum') rows.push(['battery','扫地机电量',metricText(roborock.battery)],['activity','当前清扫状态',roborock.status||roborock.activity]);
   if(roborock?.kind==='washer') rows.push(['remaining','洗衣剩余时间',metricText(roborock.remaining)],['activity','当前洗护阶段',roborock.activity]);
   if(roborock?.kind==='dock') rows.push(['fault','基座故障',roborock.dockFault]);
+  if(isAirx(device)) {
+    const power={on:'已开启',off:'已关闭'}[device.airx.activity];
+    if(power)rows.push(['power','电源状态',power]);
+    for(const [key,label] of [['room_humidity','当前湿度'],['target_humidity','目标湿度'],['water_level','水位'],['mode','运行模式']]) {
+      const metric=device.airx.metrics?.find(item=>item.label===label);
+      if(metric)rows.push([key,label,metricText(metric)]);
+    }
+  }
   for(const [key,label] of [['room_temperature','当前温度'],['room_humidity','当前湿度'],['battery','电量']]) {
     const metric=xiaomi?.metrics?.find(item=>item.label===label);
     if(metric) rows.push([key,label,metricText(metric)]);
@@ -106,13 +115,14 @@ export function voiceDevice(row) {
   const identity=`${device.originalName} ${device.model}`;
   const xiaomiKind=device.xiaomi?.kind==='generic'&&/电暖|暖风|取暖|heater/i.test(identity)
     ?'heater':device.xiaomi?.kind;
-  const kind=device.roborock?.kind||device.petkit?.kind||(device.neakasa?'litter':xiaomiKind);
+  const kind=isAirx(device)?'humidifier':device.roborock?.kind||device.petkit?.kind||(device.neakasa?'litter':xiaomiKind);
   const type=kind==='heater'&&/空调|aircondition|\.airc\./i.test(`${device.originalName} ${device.model}`)?'空调':types[kind];
   const controls=(device.controls??[]).flatMap(group=>safeOperations(device,group).map(operation=>({entity:group.entity,operation})));
   const common={feeder:['粮机'],fountain:['宠物饮水机'],litter:['猫厕所'],washer:['洗烘一体机','洗烘机'],camera:['摄像机'],vacuum:['扫地机器人'],dock:['充电基座'],speaker:['音响']};
   const geometry=(device.controls??[]).some(group=>group.entity.startsWith('cover.'));
   const hardware=String(device.originalName)+' '+String(device.model);
-  const applianceAliases=kind==='heater'&&type==='取暖器'&&!/热水器|kettle|water.?heater/i.test(hardware)
+  const applianceAliases=isAirx(device)?['airx','气熙','H8','airx H8','气熙 H8'].flatMap(alias=>[alias,alias+'加湿器']):
+    kind==='heater'&&type==='取暖器'&&!/热水器|kettle|water.?heater/i.test(hardware)
     ?['电暖器','暖风机','电暖气','踢脚线取暖器','暖气']:geometry?['窗帘']:[];
   const nameAliases=areaAliases(device.area,[device.name,device.originalName]);
   const customAliases=areaAliases(device.area,[row.customName]);

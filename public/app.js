@@ -1,6 +1,6 @@
 'use strict';
 const app=document.querySelector('#app'),nav=document.querySelector('nav'),native=window.NestAndroid;
-const appVersion='0.1.24';
+const appVersion='0.1.25';
 const nativeVoice=['voiceInfo','voicePress','voiceRelease','voiceCancel','voiceSpeak'].every(name=>typeof native?.[name]==='function');
 let session=native?native.account():sessionStorage.getItem('nest.name'),data=null,tab='总览',detail=0,filter='',timer,seq=0,working=false;
 let controlPending=false, autoRefreshing=false, refreshFailed=false, lastRefresh=0;
@@ -14,12 +14,14 @@ const sourceInfo=[
  {id:'xiaomi_home',name:'米家',integration:'Xiaomi Home',icon:'xiaomi.svg'},
  {id:'petkit',name:'小佩 PETKIT',integration:'Petkit',icon:'feeder.jpg'},
  {id:'neakasa',name:'Neakasa',integration:'Neakasa',icon:'litter.jpg'},
- {id:'roborock',name:'石头',integration:'Roborock',icon:'vacuum.jpg'}
+ {id:'roborock',name:'石头',integration:'Roborock',icon:'vacuum.jpg'},
+ {id:'airx',name:'airx',integration:'Tuya',domain:'tuya',icon:'humidifier.svg'}
 ];
 const deviceCategories=[
  {id:'xiaomi_home',name:'米家',sources:['xiaomi_home']},
  {id:'pets',name:'宠物',sources:['petkit','neakasa']},
- {id:'roborock',name:'石头',sources:['roborock']}
+ {id:'roborock',name:'石头',sources:['roborock']},
+ {id:'airx',name:'airx',sources:['airx']}
 ];
 const esc=x=>String(x??'').replace(/[&<>"']/g,k=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[k]));
 const when=t=>t?new Date(t).toLocaleString('zh-CN',{hour12:false}):'尚未同步';
@@ -131,7 +133,10 @@ function historyRows(rows){
    badge(labels[e.kind]||'记录',['alarm','offline','reminder'].includes(e.kind)?'bad':'')+
    '<h3>'+esc(e.title)+'</h3><div>'+esc(e.message)+'</div><small>'+when(e.time)+'</small></article>').join(''):'<div class="card">暂无记录</div>';
 }
-function picture(d){return '<img src="assets/'+(d.image==='generic'?'mark.svg':esc(d.image)+'.jpg')+'" alt="">';}
+function picture(d){
+ const file=d.source==='airx'?'humidifier.svg':d.image==='generic'?'mark.svg':esc(d.image)+'.jpg';
+ return '<img src="assets/'+file+'" alt="">';
+}
 function brandAuthorization(){
  const status=new Map((data.sources||[]).map(s=>[s.id,s]));
  return '<section aria-labelledby="brand-authorization"><h2 id="brand-authorization" tabindex="-1">品牌授权</h2>'+
@@ -140,7 +145,10 @@ function brandAuthorization(){
    const connection=row?.state==='connected'?'已连接 · '+count+' 台':row?.state==='unavailable'?'授权或集成待检查':'待连接';
    const cloud=s.id==='xiaomi_home'&&row?.state==='connected'
      ?'<div class="sub">'+(row.inventory==='complete'?'米家云端清单已同步':row.inventory==='stale'?'云端清单暂时无法刷新':'当前显示 Xiaomi Home 集成已发现的设备')+'</div>':'';
-   return '<section class="card brand-card"><div class="row"><img src="assets/'+s.icon+'" alt=""><div><h3>'+s.name+'</h3><div class="sub">'+connection+'</div>'+cloud+'</div></div><button data-authorize="'+s.id+'">'+(row?.state==='connected'?'管理授权':'连接 '+s.name)+'</button></section>';
+   const airx=s.id==='airx';
+   const action=airx?'打开 Tuya':row?.state==='connected'?'管理授权':'连接 '+s.name;
+   const hint=airx?'<p class="sub">H8 仅从 Home Assistant 同步，支持 Tuya、Tuya Local 和 LocalTuya。可在 Home Assistant 将设备命名为 airx H8。</p>':'';
+   return '<section class="card brand-card'+(airx?' brand-card-airx':'')+'"><div class="row"><img src="assets/'+s.icon+'" alt=""><div><h3>'+s.name+'</h3><div class="sub">'+connection+'</div>'+cloud+'</div></div><button data-authorize="'+s.id+'">'+action+'</button>'+hint+'</section>';
  }).join('')+'</div></section>';
 }
 const optionNames={off:'关闭',on:'开启',auto:'自动',heat:'制热',cool:'制冷',heat_cool:'冷暖自动',
@@ -200,7 +208,7 @@ function devicesView(open,openHome){
  if(current){
    if(typeof xiaomiUsageDevice!=='undefined'&&detail===xiaomiUsageDevice&&current.xiaomi?.kind==='plug')
      return '<div class="row home-device-toolbar"><button type="button" data-back>返回插座</button></div>'+xiaomiPlugUsageView(current);
-   const branded=current.source==='xiaomi_home'||current.neakasa;
+   const branded=current.source==='xiaomi_home'||current.source==='airx'||current.neakasa;
    const player=current.petkit&&petPage==='player';
    const canRename=typeof current.originalName==='string'&&(!current.petkit||petPage==='device');
    const tools=player?'':'<div class="row device-toolbar-actions">'+
@@ -425,7 +433,7 @@ function draw(){if(!session)return loginPage();navBar();if(!data)return;
      button.dataset.controlEntity===wasFocused.dataset.controlEntity);
    next?.focus({preventScroll:true});
  }
- if(current?.source==='xiaomi_home'&&wasFocused?.dataset?.control&&current.id===Number(wasFocused.dataset.target)){
+ if((current?.source==='xiaomi_home'||current?.source==='airx')&&wasFocused?.dataset?.control&&current.id===Number(wasFocused.dataset.target)){
    const next=Array.from(app.querySelectorAll('button[data-control]')).find(button=>
      !button.disabled&&['target','control','controlEntity','xiaomiValue','xiaomiAdjust'].every(key=>
        button.dataset[key]===wasFocused.dataset[key]));
@@ -512,9 +520,10 @@ function authorize(id){
   if(!data.bridge)return toast('请先在设置中连接 Home Assistant。');
   const base=new URL(data.haUi||(native?native.address():location.origin));
   if(!data.haUi){base.port='';base.pathname='/';}
-  const url=new URL('/config/integrations/dashboard/add?domain='+brand.id,base);
+  const domain=brand.domain||brand.id;
+  const url=new URL('/config/integrations/dashboard/add?domain='+domain,base);
   if(native){
-    native.openIntegration(brand.id,data.haUi||'');
+    native.openIntegration(domain,data.haUi||'');
   }else window.open(url.href,'_blank','noopener,noreferrer');
 }
 document.addEventListener('submit',async e=>{
