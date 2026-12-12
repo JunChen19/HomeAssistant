@@ -155,7 +155,9 @@ html:has(.voice-settings[open]){overflow:hidden}
 .device-name-dialog .actions button{min-height:44px;margin:0}
 .device-name-dialog [role=status]:empty{margin:0}
 .brand-card-airx{grid-column:1/-1;display:grid;grid-template-columns:1fr auto;align-items:center}
+.brand-card-airx .actions{margin:0}
 .brand-card-airx p{grid-column:1/-1;margin:0}
+@media(max-width:460px){.brand-card-airx{display:flex;align-items:flex-start}}
 .filters{display:flex;gap:8px}
 .filters button{flex:0 1 80px;min-width:0;min-height:44px;padding-inline:4px;white-space:nowrap}
 

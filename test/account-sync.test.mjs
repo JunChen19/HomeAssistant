@@ -1177,9 +1177,16 @@ test('the shared Android page groups devices, opens brand authorization in setti
  await click({tab:'设置'},['data-brands']);
  assert.ok(scrolledToAuthorization);
  assert.deepEqual(Array.from(app.innerHTML.matchAll(/data-authorize="(\w+)"/g),match=>match[1]),
-   ['xiaomi_home','petkit','neakasa','roborock','airx']);
+   ['xiaomi_home','petkit','neakasa','roborock','airx','localtuya']);
  await click({authorize:'airx'});
  assert.deepEqual(openedBrand,['tuya','https://demo.example']);
+ await click({authorize:'localtuya'});
+ assert.deepEqual(openedBrand,['localtuya','https://demo.example']);
+ activeHome={...activeHome,sources:[{id:'airx',state:'disconnected',localtuya:true}]};
+ await runInContext('refresh()',context);
+ assert.match(app.innerHTML,/data-authorize="localtuya".*data-authorize="airx"/);
+ await click({authorize:'localtuya'});
+ assert.deepEqual(openedBrand,['manage_localtuya','https://demo.example']);
  await click({authorize:'roborock'});
  assert.deepEqual(openedBrand,['roborock','https://demo.example']);
 
@@ -1271,13 +1278,21 @@ test('airx H8 sync, web actions and voice confirmation share one registered HA h
     current_humidity:43,humidity:50,min_humidity:35,max_humidity:70,target_humidity_step:5,
     mode:'auto',available_modes:['auto','sleep'],supported_features:1}};
   const states=[primary,{entity_id:'sensor.water_level',state:'low'},{entity_id:'switch.clean',state:'off'}];
+  const head={entity_id:'binary_sensor.head',state:'off',attributes:{raw_state:0}};
+  const lock={entity_id:'switch.lock',state:'off'};
+  const template={
+    [primary.entity_id]:['1','Humidifier'],[head.entity_id]:['22','Head detached'],
+    [lock.entity_id]:['29','Child lock'],
+  };
+  states.push(head,lock);
   const commands=[];
   let publish=true;
   const ha=createServer(async(req,res)=>{
     const send=(status,value)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(value));};
     if(req.headers.authorization!=='Bearer '+secret)return send(401,{});
     if(req.url==='/api/states')return send(200,states);
-    if(req.url==='/api/states/'+primary.entity_id)return send(200,primary);
+    const item=states.find(s=>req.url==='/api/states/'+s.entity_id);
+    if(item)return send(200,item);
     if(req.method!=='POST'||!req.url.startsWith('/api/services/'))return send(404,{});
     let raw='';for await(const chunk of req)raw+=chunk;
     const body=JSON.parse(raw);
@@ -1285,13 +1300,15 @@ test('airx H8 sync, web actions and voice confirmation share one registered HA h
     if(publish){
       if(body.mode)primary.attributes.mode=body.mode;
       if(body.humidity)primary.attributes.humidity=body.humidity;
+      if(body.entity_id===lock.entity_id)lock.state=req.url.endsWith('turn_on')?'on':'off';
     }
     send(200,[]);
   });
   websocket(ha,secret,type=>({
     'config/device_registry/list':[{id:'demo',name:'airx H8',config_entries:['demo']}],
-    'config/entity_registry/list':states.map(({entity_id})=>({entity_id,platform:'tuya',config_entry_id:'demo',device_id:'demo'})),
-    'config/area_registry/list':[],'config_entries/get':[{entry_id:'demo',domain:'tuya',state:'loaded'}],
+    'config/entity_registry/list':states.map(({entity_id})=>({entity_id,platform:'localtuya',config_entry_id:'demo',device_id:'demo',
+      unique_id:'local_demo_'+(template[entity_id]?.[0]??entity_id),original_name:template[entity_id]?.[1]})),
+    'config/area_registry/list':[],'config_entries/get':[{entry_id:'demo',domain:'localtuya',state:'loaded'}],
   })[type]);
   ha.listen(0,'127.0.0.1');await once(ha,'listening');
   const child=spawn(process.execPath,[fileURLToPath(new URL('../server.mjs',import.meta.url))],{
@@ -1318,6 +1335,15 @@ test('airx H8 sync, web actions and voice confirmation share one registered HA h
   assert.ok(device.readings.some(r=>r.name==='水位'&&r.value==='偏低'));
   const action={device:device.id,entity:primary.entity_id,control:'humidity',value:55};
   await api('control',{...action,entity:'switch.clean',control:'power',value:true},404);
+  const toggle={...action,entity:lock.entity_id,control:'power',value:true};
+  await api('control',toggle,409);
+  head.state='on';head.attributes.raw_state=1;
+  await api('control',{...toggle,confirmed:true},409);
+  await api('control',action,409);
+  head.state='off';head.attributes.raw_state=0;
+  primary.state='unavailable';
+  await api('control',{...toggle,confirmed:true},409);
+  primary.state='on';
   await api('control',{...action,value:54},400);
   primary.attributes.max_humidity=50;
   await api('control',action,400);
@@ -1341,6 +1367,13 @@ test('airx H8 sync, web actions and voice confirmation share one registered HA h
   assert.equal(commands.length,0);
   assert.match(await voice('确认执行',true),/已更新/);
   assert.deepEqual(commands.pop(),['/api/services/humidifier/set_mode',{entity_id:primary.entity_id,mode:'sleep'}]);
+  assert.match(await voice('打开加湿器的童锁'),/确认.*童锁/);
+  assert.equal(commands.length,0);
+  assert.match(await voice('确认执行',true),/童锁.*已更新/);
+  assert.deepEqual(commands.pop(),['/api/services/switch/turn_on',{entity_id:lock.entity_id}]);
+  assert.match(await voice('加湿器的童锁开了吗'),/童锁.*已开启/);
+  assert.equal((await api('control',{...toggle,value:false,confirmed:true})).confirmed,true);
+  assert.deepEqual(commands.pop(),['/api/services/switch/turn_off',{entity_id:lock.entity_id}]);
   publish=false;
   assert.equal((await api('control',{...action,control:'power',value:false})).confirmed,false);
   assert.deepEqual(commands.pop(),['/api/services/humidifier/turn_off',{entity_id:primary.entity_id}]);

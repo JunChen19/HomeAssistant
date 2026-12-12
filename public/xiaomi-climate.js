@@ -70,15 +70,39 @@ function xiaomiClimateMode(current,mode,ready,online,radiator) {
    })).join('')+'</div></section>';
 }
 
+function airxSwitchRows(device,groups,online) {
+ const settings=['灯光','提示音','负离子','童锁','UV 灯'];
+ return settings.map(name=>{
+   const entry=xiaomiClimateOperation(groups,group=>group.entity.startsWith('switch.')&&group.name===name,
+     op=>op.kind==='power'&&op.key==='power');
+   if(!entry)return '';
+   const {group,operation}=entry;
+   const known=online&&group.available&&typeof operation.value==='boolean';
+   const action=operation.value?'关闭':'开启';
+   const confirm='确认'+action+'「'+device.name+'」的'+name+'吗？';
+   const button=xiaomiAction(device,group,{...operation,confirm},known?action:'不可用',!operation.value,{
+     className:'power-control',ariaLabel:known?action+name:name+'不可用',
+     pressed:known?operation.value:undefined,disabled:!known,
+   });
+   return '<div class="home-device-setting"><div class="control-row row between"><strong>'+name+'</strong>'+
+     '<div class="row"><span class="sub">'+(known?(operation.value?'已开启':'已关闭'):'状态未知')+'</span>'+
+     button+'</div></div></div>';
+ }).join('');
+}
+
 function xiaomiClimateDetails(current,opened) {
  const variant=xiaomiClimateVariant(current);
  if(!variant)return '';
  const radiator=variant==='radiator';
  const humidifier=variant==='humidifier';
- const groups=current.controls||[];
  const profile=current.airx||current.xiaomi||{};
  const fresh=humidifier?!deviceDataStale():!refreshFailed;
  const online=fresh&&current.status==='online';
+ const airx=humidifier&&online?airxStatus(profile):null;
+ const headMessage=airx?.detached?'请装好机头，待设备状态更新后再操作。':
+   airx&&xiaomiClimateReading(profile,'机头')?.value==='未知'?'机头状态未知，待设备状态更新后再操作。':'';
+ const controls=headMessage?[]:current.controls||[];
+ const groups=humidifier?controls.filter(group=>group.entity.startsWith('humidifier.')):controls;
  const ready=online&&!controlPending&&!working;
  const domain=radiator?'climate':'humidifier';
  const label=radiator?'目标温度':'目标湿度';
@@ -106,7 +130,7 @@ function xiaomiClimateDetails(current,opened) {
  const remaining=supporting.find(row=>row.label==='延时剩余'&&row.value!=null);
  const powered=power?.group.available?power.operation.value:undefined;
  const activity=homeDeviceText(homeDeviceStates,profile.activity);
- const state=online?(humidifier?airxStatus(profile).state:powered===false?'已关闭':operationStatus||
+ const state=online?(airx?airx.state:powered===false?'已关闭':operationStatus||
    (powered===true?'已开启':activity||'设备已连接')):!fresh?'状态未知':
    current.status==='offline'?'离线':current.status==='inventory'?'等待状态接入':'状态未知';
  const powerLabel=humidifier&&(!online||powered===undefined)?'不可用':powered?'关闭':'开启';
@@ -120,6 +144,7 @@ function xiaomiClimateDetails(current,opened) {
  const value=online?(target?(target.group.available?target.operation.value:null):targetMetric?.value):null;
  const unit=target?.operation.unit||targetMetric?.unit||currentMetric?.unit||(radiator?'':'%');
  const settingsDevice=online?current:{...current,controls:groups.map(group=>({...group,available:false}))};
+ const settings=humidifier?airxSwitchRows(current,controls,online):xiaomiSettingRows(settingsDevice,omitted);
  const shownLabels=[currentLabel,label];
  if(humidifier&&mode?.group.available&&mode.operation.choices.includes(mode.operation.value))shownLabels.push('运行模式');
  const otherMetrics=online?(profile.metrics||[]).filter(row=>!shownLabels.includes(row.label))
@@ -138,6 +163,7 @@ function xiaomiClimateDetails(current,opened) {
    '</section>'+
    (controlPending?'<p class="sub" role="status">正在执行并读取设备状态…</p>':'')+
    (radiator?modeHtml:((target||targetMetric?'<section class="xiaomi-climate-mode"><h2>湿度设定</h2>'+targetHtml+'</section>':'')+modeHtml))+
-   homeDeviceMetrics(otherMetrics)+homeDevicePanel(current,'settings','设备设置',xiaomiSettingRows(settingsDevice,omitted),opened)+
-   (groups.length||humidifier&&!online?'':'<p class="sub">Home Assistant 暂未提供此设备的可用控制项。</p>')+'</div>';
+   homeDeviceMetrics(otherMetrics)+homeDevicePanel(current,'settings','设备设置',settings,opened)+
+   (headMessage?'<p class="sub">'+headMessage+'</p>':
+     groups.length||settings||humidifier&&!online?'':'<p class="sub">Home Assistant 暂未提供此设备的可用控制项。</p>')+'</div>';
 }

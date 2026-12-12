@@ -1,11 +1,12 @@
 'use strict';
 
 function airxStatus({activity,action,metrics}) {
- const warning=metrics?.some(row=>row.label==='水位'&&row.value==='缺水')?'缺水':'';
+ const detached=metrics?.some(row=>row.label==='机头'&&row.value==='已分离')??false;
+ const warning=detached?'机头已分离':metrics?.some(row=>row.label==='水位'&&row.value==='缺水')?'缺水':'';
  const working=activity==='on'&&action==='humidifying'&&!warning;
  const state=activity==='off'?'已关闭':working?'正在加湿':activity==='on'?
    (action==='idle'?'待机':'已开启'):'状态未知';
- return {state,warning,working};
+ return {state,warning,working,detached};
 }
 
 globalThis.deviceSummary = (() => {
@@ -121,9 +122,9 @@ globalThis.deviceSummary = (() => {
  }
 
  function airx(profile) {
-   const {state,warning,working}=airxStatus(profile);
+   const {state,warning,working,detached}=airxStatus(profile);
    const humidity=percent(profile.metrics?.find(row=>row.label==='当前湿度'));
-   return {parts:[state,humidity!==null&&'湿度 '+humidity+'%'],warning,working,severe:false};
+   return {parts:[state,humidity!==null&&'湿度 '+humidity+'%'],warning,working,severe:detached};
  }
 
  function xiaomi(device, now) {

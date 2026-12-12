@@ -285,7 +285,7 @@ export function discover(registry,states){
       const {connected,...device}=humidifier;
       if(airxState!=='connected')airxState=connected?'connected':'unavailable';
       rows.set(device.key,{...device,name:tidy(d.name_by_user)||tidy(d.name)||'airx H8',
-        model:tidy(d.model)||tidy(d.model_id),area:tidy(roomMap.get(d.area_id)),home:''});
+        area:tidy(roomMap.get(d.area_id)),home:''});
       continue;
     }
     const source=platformOf(d,linked,configEntries);
@@ -349,7 +349,8 @@ export function discover(registry,states){
       image:xiaomiImage(xiaomi.kind),status:d.online===false?'offline':'inventory',readings:[],xiaomi,rules:[]});
   }
   const sources=brandSources.map(s=>{
-    if(s.id==='airx')return {...s,state:airxState,inventory:'integration'};
+    if(s.id==='airx')return {...s,state:airxState,inventory:'integration',
+      localtuya:registry.configEntries.some(c=>c.domain==='localtuya'&&!c.disabled_by)};
     const entries=registry.configEntries.filter(e=>e.domain===s.id&&!e.disabled_by);
     const loaded=entries.some(e=>e.state==='loaded');
     const state=loaded?'connected':entries.length?'unavailable':'disconnected';

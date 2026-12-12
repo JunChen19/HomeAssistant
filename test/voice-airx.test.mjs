@@ -5,6 +5,8 @@ import {voiceDevice,voiceTargets,localVoice,readVoiceTarget} from '../voice.mjs'
 import {miVoice} from '../voice-mi.mjs';
 import {guideVoice,pageVoice} from '../voice-guide.mjs';
 import {planDialog} from '../voice-dialog.mjs';
+import {DatabaseSync} from 'node:sqlite';
+import {createVoiceLearning,voiceScope} from '../voice-learning.mjs';
 import '../public/device-summary.js';
 
 function humidifier(id=1,area='演示区'){
@@ -30,6 +32,131 @@ function fixture(devices,confirmed=true){
     control:async (payload,recheck)=>{recheck();calls.push(payload);return {confirmed};}});
   return {request,calls};
 }
+
+const switchLabels=['灯光','提示音','负离子','童锁','UV 灯'];
+function withSwitches(labels=switchLabels,customName){
+  const {id,source,name,status,area,airx,controls}=humidifier();
+  airx.metrics.push({label:'机头',value:'正常',unit:''});
+  for(const [index,name] of labels.entries()){
+    const entity='switch.demo'+index;
+    controls.push({entity,name,available:true,operations:listControls({entity_id:entity,state:'off'})});
+  }
+  return voiceDevice({id,source,originalName:name,name:customName||name,customName,
+    snapshot:JSON.stringify({status,area,airx,controls})});
+}
+
+test('airx exposes only named settings and announces the exact switch before and after confirmation',async()=>{
+  const d=withSwitches(),devices=[d],{request,calls}=fixture(devices);
+  const targets=voiceTargets(devices);
+  assert.ok(targets.every(target=>target.handle.read));
+  assert.ok(targets.some(target=>target.action==='查询机头'));
+  const manual=guideVoice({text:'H8操作手册',devices});
+  assert.match(manual.reply,/机头正常吗/);
+  assert.match((await request('H8的机头分离了吗')).reply,/机头 正常/);
+  for(const [index,label] of switchLabels.entries()){
+    assert.ok(targets.some(target=>target.action==='查询'+label+'状态'));
+    for(const text of ['打开演示区的演示加湿器的'+label,'关闭演示区的演示加湿器的'+label,'演示区的演示加湿器的'+label+'开了吗']){
+      assert.ok(manual.examples.includes(text),text);
+      const result=await request(text);
+      assert.ok(result?.reply.includes(label),text);
+      if(text.endsWith('吗'))assert.match(result.reply,/已关闭/);
+      else assert.deepEqual(result.choices,['确认执行','取消']);
+    }
+    assert.equal(calls.length,index);
+    const proposal=await request('打开加湿器的'+label);
+    assert.ok(proposal.reply.includes('打开'+label));
+    const result=await request('确认执行',proposal.state);
+    assert.ok(result.reply.includes('打开'+label+'，设备状态已更新'));
+    assert.deepEqual(calls.at(-1),{device:1,entity:'switch.demo'+index,control:'power',value:true,confirmed:true});
+    d.controls[index+1].operations[0].value=true;
+    assert.match((await request('H8'+label+'状态')).reply,/已开启/);
+  }
+  const slow=fixture(devices,false);
+  const pending=await slow.request('把气熙的紫外线灯关掉');
+  const reply=await slow.request('确认',pending.state);
+  assert.match(reply.reply,/关闭UV 灯.*待确认/);
+  assert.match((await slow.request('打开它的提示音',reply.state)).reply,/确认.*打开提示音/);
+  assert.match((await slow.request('它的灯光开了吗',reply.state)).reply,/灯光，已开启/);
+  assert.match((await slow.request('打开它的未知开关',reply.state)).reply,/未提供/);
+  assert.equal(slow.calls[0].value,false);
+  assert.equal(slow.calls[0].entity,'switch.demo4');
+  assert.match((await request('打开加湿器')).reply,/打开电源/);
+});
+
+test('airx accessory names, missing controls and duplicate settings cannot select main power',async()=>{
+  const d=withSwitches(['负离子','未知开关']),{request,calls}=fixture([d]);
+  assert.match((await request('打开加湿器')).reply,/打开电源/);
+  for(const text of ['打开加湿器的童锁','H8的灯光开了吗','打开H8的未知开关','加湿器的UV灯打开','关闭H8机头']){
+    const result=await request(text);
+    assert.match(result.reply,/未提供/,text);
+    assert.equal(result.followUp,undefined);
+  }
+  d.controls.shift();
+  assert.match((await request('打开加湿器')).reply,/未提供/);
+  assert.match((await request('打开加湿器的负离子')).reply,/确认.*打开负离子/);
+  d.controls.push({...d.controls[0],entity:'switch.other'});
+  assert.match((await request('打开加湿器的负离子')).reply,/多个/);
+  assert.deepEqual(calls,[]);
+  for(const name of ['H8的童锁','加湿器灯光','负离子','H8的不明设置']){
+    const named=fixture([withSwitches(switchLabels,name)]);
+    const result=await named.request('打开'+name);
+    assert.equal(result.followUp,undefined,name);
+    assert.match(result.reply,/名称可能重叠/,name);
+    assert.match((await named.request('打开'+name+'的主电源')).reply,/确认.*打开电源/);
+    assert.deepEqual(named.calls,[]);
+  }
+  const lamp=voiceDevice({id:2,source:'xiaomi_home',name:'加湿器的灯光',customName:'加湿器的灯光',originalName:'演示灯',
+    snapshot:JSON.stringify({status:'online',xiaomi:{kind:'light'},controls:[{entity:'light.demo',
+      name:'演示灯',operations:listControls({entity_id:'light.demo',state:'off'})}]})});
+  const conflict=fixture([withSwitches(),lamp]);
+  assert.match((await conflict.request('打开加湿器的灯光')).reply,/名称重叠/);
+  assert.deepEqual(conflict.calls,[]);
+});
+
+test('airx pending settings recheck the selected entity, availability, authorization and detached head',async()=>{
+  const d=withSwitches(['童锁']),devices=[d],{request,calls}=fixture(devices);
+  const ask=()=>request('打开加湿器的童锁');
+  const toggle=d.controls[1];
+  const first=await ask();
+  toggle.entity='switch.replaced';
+  assert.match((await request('确认',first.state)).reply,/已变化/);
+  const second=await ask();
+  toggle.available=false;
+  assert.match((await request('确认',second.state)).reply,/不满足/);
+  assert.match((await request('加湿器童锁开了吗')).reply,/未知/);
+  assert.doesNotMatch(guideVoice({text:'H8操作手册',devices}).reply,/童锁/);
+  toggle.available=true;
+  const third=await ask();
+  devices.pop();
+  assert.match((await request('确认',third.state)).reply,/授权已变化/);
+  devices.push(d);
+  const fourth=await ask();
+  d.airx.metrics.at(-1).value='已分离';
+  assert.match((await request('确认',fourth.state)).reply,/已变化/);
+  d.controls=[];
+  assert.match((await request('加湿器机头状态')).reply,/机头 已分离/);
+  assert.match((await ask()).reply,/机头已分离.*查询/);
+  assert.match((await request('打开H8')).reply,/机头已分离/);
+  assert.doesNotMatch(guideVoice({text:'H8操作手册',devices}).reply,/童锁|调到|设为|步长/);
+  d.airx.metrics.at(-1).value='未知';
+  assert.match((await ask()).reply,/机头状态未知.*查询/);
+  assert.deepEqual(calls,[]);
+});
+
+test('airx recognition hotwords include the head and available accessories only for an authorized humidifier',t=>{
+  const db=new DatabaseSync(':memory:');
+  t.after(()=>db.close());
+  db.exec('CREATE TABLE users(id INTEGER PRIMARY KEY)');
+  const memory=createVoiceLearning(db);
+  function words(devices){
+    const targets=voiceTargets(devices);
+    return memory.vocabulary(1,devices,targets,voiceScope(targets)).words;
+  }
+  const loaded=words([withSwitches(['童锁','UV 灯','未知开关'])]);
+  for(const name of ['童锁','UV 灯','机头'])assert.ok(loaded.includes(name));
+  for(const name of ['提示音','灯光','负离子','未知开关'])assert.ok(!loaded.includes(name));
+  assert.deepEqual(words([]),[]);
+});
 
 test('airx humidity, tank, mode and power use the authorized readouts and never trigger a dehumidifier action',async()=>{
   const devices=[humidifier()],targets=voiceTargets(devices);

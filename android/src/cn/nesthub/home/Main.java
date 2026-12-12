@@ -200,7 +200,7 @@ public class Main extends Activity {
             });
         }
         @JavascriptInterface public void openIntegration(String domain,String configured){
-            if(!domain.matches("xiaomi_home|petkit|neakasa|roborock|tuya"))return;
+            if(!domain.matches("xiaomi_home|petkit|neakasa|roborock|tuya|localtuya|manage_localtuya"))return;
             whenUsable(()->{
                 try{
                     JSONObject auth=Local.auth(Main.this);
@@ -209,8 +209,10 @@ public class Main extends Activity {
                         ?Uri.parse(Net.address(auth.getString("server"))).buildUpon().encodedAuthority(
                             Uri.parse(auth.getString("server")).getHost()).build().toString()
                         :Net.address(configured);
-                    Uri page=Uri.parse(Net.address(base)).buildUpon().encodedPath("/config/integrations/dashboard/add")
-                        .appendQueryParameter("domain",domain).build();
+                    Uri.Builder pageBuilder=Uri.parse(Net.address(base)).buildUpon();
+                    Uri page=domain.equals("manage_localtuya")
+                        ?pageBuilder.encodedPath("/config/integrations/integration/localtuya").build()
+                        :pageBuilder.encodedPath("/config/integrations/dashboard/add").appendQueryParameter("domain",domain).build();
                     startActivity(new Intent(Intent.ACTION_VIEW,page));
                 }catch(Exception e){message("请在浏览器中打开 Home Assistant 添加集成。");}
             });

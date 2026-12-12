@@ -1,6 +1,6 @@
 'use strict';
 const app=document.querySelector('#app'),nav=document.querySelector('nav'),native=window.NestAndroid;
-const appVersion='0.1.25';
+const appVersion='0.1.26';
 const nativeVoice=['voiceInfo','voicePress','voiceRelease','voiceCancel','voiceSpeak'].every(name=>typeof native?.[name]==='function');
 let session=native?native.account():sessionStorage.getItem('nest.name'),data=null,tab='总览',detail=0,filter='',timer,seq=0,working=false;
 let controlPending=false, autoRefreshing=false, refreshFailed=false, lastRefresh=0;
@@ -146,9 +146,16 @@ function brandAuthorization(){
    const cloud=s.id==='xiaomi_home'&&row?.state==='connected'
      ?'<div class="sub">'+(row.inventory==='complete'?'米家云端清单已同步':row.inventory==='stale'?'云端清单暂时无法刷新':'当前显示 Xiaomi Home 集成已发现的设备')+'</div>':'';
    const airx=s.id==='airx';
-   const action=airx?'打开 Tuya':row?.state==='connected'?'管理授权':'连接 '+s.name;
-   const hint=airx?'<p class="sub">H8 仅从 Home Assistant 同步，支持 Tuya、Tuya Local 和 LocalTuya。可在 Home Assistant 将设备命名为 airx H8。</p>':'';
-   return '<section class="card brand-card'+(airx?' brand-card-airx':'')+'"><div class="row"><img src="assets/'+s.icon+'" alt=""><div><h3>'+s.name+'</h3><div class="sub">'+connection+'</div>'+cloud+'</div></div><button data-authorize="'+s.id+'">'+action+'</button>'+hint+'</section>';
+   let actions='<button data-authorize="'+s.id+'">'+(row?.state==='connected'?'管理授权':'连接 '+s.name)+'</button>';
+   if(airx){
+     const tuya='<button data-authorize="airx">打开 Tuya</button>';
+     const local='<button data-authorize="localtuya">打开 LocalTuya</button>';
+     actions='<div class="actions">'+(row?.localtuya?local+tuya:tuya+local)+'</div>'+
+       '<p class="sub">H8 仅从 Home Assistant 同步，支持 Tuya、Tuya Local 和 LocalTuya。'+
+       (row?.localtuya?'在 LocalTuya 的「配置」中添加设备。':'使用 LocalTuya 前请先在 Home Assistant 安装该集成。')+
+       '可将设备命名为 airx H8。</p>';
+   }
+   return '<section class="card brand-card'+(airx?' brand-card-airx':'')+'"><div class="row"><img src="assets/'+s.icon+'" alt=""><div><h3>'+s.name+'</h3><div class="sub">'+connection+'</div>'+cloud+'</div></div>'+actions+'</section>';
  }).join('')+'</div></section>';
 }
 const optionNames={off:'关闭',on:'开启',auto:'自动',heat:'制热',cool:'制冷',heat_cool:'冷暖自动',
@@ -474,7 +481,10 @@ async function refreshVisible(){
 }
 async function sendControl(element,value,confirmed=false){
  if(working||controlPending||refreshFailed)return;
- if(element.dataset.controlConfirm&&!confirm(element.dataset.controlConfirm))return;
+ if(element.dataset.controlConfirm){
+   if(!confirm(element.dataset.controlConfirm))return;
+   if(device(element.dataset.target)?.source==='airx')confirmed=true;
+ }
  if(typeof clearXiaomiAdjustment==='function')clearXiaomiAdjustment();
  const before=session;
  const {target,control,controlEntity,xiaomiRemote}=element.dataset;
@@ -516,14 +526,16 @@ async function changeDeviceVisibility(button){
 function failure(e){const node=document.querySelector('#error');if(node){node.className='error';node.textContent=e.message;}else toast(e.message);}
 function value(id){return document.getElementById(id).value;}
 function authorize(id){
-  const brand=sourceInfo.find(s=>s.id===id);if(!brand)return;
+  const brand=sourceInfo.find(s=>s.id===id);
+  if(!brand&&id!=='localtuya')return;
   if(!data.bridge)return toast('请先在设置中连接 Home Assistant。');
   const base=new URL(data.haUi||(native?native.address():location.origin));
   if(!data.haUi){base.port='';base.pathname='/';}
-  const domain=brand.domain||brand.id;
-  const url=new URL('/config/integrations/dashboard/add?domain='+domain,base);
+  const domain=brand?.domain||id;
+  const manageLocal=domain==='localtuya'&&data.sources?.some(s=>s.id==='airx'&&s.localtuya);
+  const url=new URL(manageLocal?'/config/integrations/integration/localtuya':'/config/integrations/dashboard/add?domain='+domain,base);
   if(native){
-    native.openIntegration(domain,data.haUi||'');
+    native.openIntegration(manageLocal?'manage_localtuya':domain,data.haUi||'');
   }else window.open(url.href,'_blank','noopener,noreferrer');
 }
 document.addEventListener('submit',async e=>{

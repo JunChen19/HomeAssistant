@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {discover} from '../discovery.mjs';
-import {airxControlRequest} from '../airx.mjs';
+import {airxControlRequest,airxGuardEntities} from '../airx.mjs';
 
 function fixture(platform='tuya_local'){
   const device={id:'demo',manufacturer:'airx',model:'H8',name:'加湿器',config_entries:['demo']};
@@ -117,4 +117,77 @@ test('H8 raw water states and a missing humidity step retain explicit integratio
     level.state=raw;
     assert.equal(read().airx.metrics.find(m=>m.label==='水位').value,expected);
   }
+});
+
+function localH8(){
+  const data=fixture('localtuya');
+  const {main,device,registry,states,entry}=data;
+  Object.assign(device,{manufacturer:'Tuya',name:'airx H8',model:'Tuya generic (demo)'});
+  main.unique_id='local_demo_1';
+  const add=(id,name,entity_id,state,attributes={})=>{
+    const row={...entry(entity_id),unique_id:'local_demo_'+id,original_name:name};
+    registry.entities.push(row);
+    states.set(entity_id,{entity_id,state,attributes});
+    return row;
+  };
+  const head=add(22,'Head detached','binary_sensor.head','off',{raw_state:0});
+  const switches=[[5,'Light'],[8,'Sound'],[25,'Anion'],[29,'Child lock'],[102,'UV light']]
+    .map(([id,name])=>add(id,name,'switch.demo_'+id,'off'));
+  const request=(entity,value=true,key='power')=>
+    airxControlRequest(registry,'airx:demo',states.get(entity.entity_id),key,value,states);
+  return {...data,head,switches,request};
+}
+
+test('ordinary LocalTuya H8 resolves its template by DP identity and omits the private device identifier',()=>{
+  const {switches,head,main,states,read,registry,request,device}=localH8();
+  assert.equal(read().model,'H8');
+  assert.deepEqual(read().controls.map(c=>c.name),['加湿器','灯光','提示音','负离子','童锁','UV 灯']);
+  assert.deepEqual(airxGuardEntities(registry,'airx:demo'),[main.entity_id,head.entity_id]);
+  for(const entry of switches){
+    const command=request(entry);
+    assert.equal(command.domain,'switch');
+    assert.equal(command.service,'turn_on');
+    assert.deepEqual(command.data,{entity_id:entry.entity_id});
+    assert.equal(request(entry,'on'),null);
+    assert.equal(request(entry,true,'mode'),null);
+    const state=states.get(entry.entity_id);
+    assert.equal(command.confirmed(state),false);
+    assert.equal(command.confirmed({...state,state:'on'}),true);
+    assert.equal(request(entry,false).service,'turn_off');
+    assert.equal(command.confirmed({...state,state:'mismatch'}),false);
+    state.state='unknown';
+    assert.equal(request(entry),null);
+    state.state='off';
+    for(const override of [{hidden_by:'user'},{disabled_by:'user'},{unique_id:'local_other_5'},
+      {original_name:'Cleaning'},{platform:'tuya'},{config_entry_id:'other'},{device_id:'other'}]){
+      const saved={...entry};
+      Object.assign(entry,override);
+      assert.equal(request(entry),null);
+      assert.ok(!read().controls.some(g=>g.entity===entry.entity_id));
+      for(const field in override)delete entry[field];
+      Object.assign(entry,saved);
+    }
+  }
+  device.model='H8Pro';
+  assert.equal(read().model,'H8 Pro');
+  assert.equal(read().controls.length,1);
+  assert.equal(request(switches[0]),null);
+});
+
+test('a detached or unverified LocalTuya head makes the H8 read-only, even for cached controls',()=>{
+  const {switches,head,main,states,read,request,state}=localH8();
+  const sensor=states.get(head.entity_id);
+  for(const [status,raw,expected] of [['on',1,'已分离'],['off',2,'未知'],['off',undefined,'未知'],
+    ['unavailable',0,'未知'],['unknown',1,'未知']]){
+    sensor.state=status;
+    sensor.attributes.raw_state=raw;
+    assert.equal(read().airx.metrics.find(m=>m.label==='机头').value,expected);
+    assert.deepEqual(read().controls,[]);
+    for(const entry of [main,...switches])assert.equal(request(entry),null);
+  }
+  sensor.state='off';sensor.attributes.raw_state='0';
+  assert.equal(read().controls.length,6);
+  state.state='unavailable';
+  assert.equal(request(switches[2]),null);
+  assert.deepEqual(read().controls,[]);
 });

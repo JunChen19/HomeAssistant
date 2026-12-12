@@ -24,6 +24,18 @@ const has = (map, key) => Object.hasOwn(map,key);
 const yesNo = (value, yes='是', no='否') => value===true?yes:value===false?no:null;
 const metricText = item => item?.value!=null?[item.value,item.unit].filter(value=>value!=null&&value!=='').join(' '):null;
 export const isAirx = device => device?.source==='airx'&&device.airx?.kind==='humidifier';
+export const airxSwitches = {
+  灯光:['灯光','照明灯','指示灯'],提示音:['提示音','按键音','蜂鸣器'],负离子:['负离子'],
+  童锁:['童锁','儿童锁','按键锁'],'UV 灯':['uv灯','紫外灯','紫外线灯'],
+};
+export function airxHeadWarning(device) {
+  const head=isAirx(device)&&device.airx.metrics?.find(item=>item.label==='机头');
+  if(!head||head.value==='正常')return '';
+  return head.value==='已分离'?'机头已分离':'机头状态未知';
+}
+export function airxSwitchName(group) {
+  return !group.remote&&group.entity.startsWith('switch.')&&has(airxSwitches,group.name)?group.name:null;
+}
 
 function readouts(device) {
   const {petkit, neakasa, roborock, xiaomi} = device;
@@ -53,9 +65,15 @@ function readouts(device) {
   if(isAirx(device)) {
     const power={on:'已开启',off:'已关闭'}[device.airx.activity];
     if(power)rows.push(['power','电源状态',power]);
-    for(const [key,label] of [['room_humidity','当前湿度'],['target_humidity','目标湿度'],['water_level','水位'],['mode','运行模式']]) {
+    for(const [key,label] of [['room_humidity','当前湿度'],['target_humidity','目标湿度'],['water_level','水位'],['mode','运行模式'],['head','机头']]) {
       const metric=device.airx.metrics?.find(item=>item.label===label);
       if(metric)rows.push([key,label,metricText(metric)]);
+    }
+    if(!airxHeadWarning(device))for(const label of Object.keys(airxSwitches)){
+      const groups=device.controls?.filter(group=>airxSwitchName(group)===label);
+      if(groups?.length!==1||groups[0].available===false)continue;
+      const power=groups[0].operations.find(op=>op.key==='power'&&op.kind==='power'&&op.enabled!==false);
+      if(power)rows.push(['switch_'+label,label+'状态',yesNo(power.value,'已开启','已关闭')]);
     }
   }
   for(const [key,label] of [['room_temperature','当前温度'],['room_humidity','当前湿度'],['battery','电量']]) {
