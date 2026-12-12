@@ -8,8 +8,7 @@
   --climate-line: light-dark(#f2dcc8, #573c2e);
 }
 
-.xiaomi-climate-dehumidifier,
-.xiaomi-climate-humidifier {
+.xiaomi-climate-dehumidifier {
   --climate-accent: light-dark(#245d68, #a5e0e9);
   --climate-dot: light-dark(#357c88, #79cbd8);
   --climate-tint: light-dark(#eaf6f8, #1d3136);

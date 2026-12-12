@@ -66,28 +66,22 @@ function xiaomiControlsView(current){
 
 function homeDeviceDetails(current,opened){
  const xiaomi=current.source==='xiaomi_home';
- const airx=current.source==='airx';
- const neakasa=!xiaomi&&!airx;
- const profile=current.xiaomi||current.airx||current.neakasa||{};
- const fresh=airx?!deviceDataStale():!refreshFailed;
+ const profile=xiaomi?current.xiaomi||{}:current.neakasa||{};
+ const fresh=!refreshFailed;
  const online=fresh&&current.status==='online';
  const activity=online?homeDeviceText(homeDeviceStates,profile.activity):'';
  const remote=(current.controls||[]).some(group=>group.remote&&group.available);
  const status=fresh&&remote?'遥控已接入':online?'在线':fresh&&current.status==='offline'?'离线':
    fresh&&current.status==='inventory'?'已发现':'状态未知';
  const location=[current.brand,current.area,current.model].filter(Boolean).join(' · ');
- const kind=airx?'加湿器':xiaomi?homeDeviceKinds[profile.kind]:'智能猫砂盆';
+ const kind=xiaomi?homeDeviceKinds[profile.kind]:'智能猫砂盆';
  const rules=data.rules.filter(rule=>rule.device===current.id);
  const alerts=rules.filter(rule=>rule.active).map(rule=>rule.label);
  const metrics=[];
  if(xiaomi&&online){
    for(const item of profile.metrics||[])metrics.push([item.label,[item.value,item.unit].filter(Boolean).join(' ')]);
  }
- if(airx&&online){
-   const {warning}=airxStatus(profile);
-   if(warning&&!alerts.some(label=>label.includes(warning)))alerts.push(warning);
- }
- if(neakasa&&online){
+ if(!xiaomi&&online){
    if(profile.litterLevel!=null)metrics.push(['猫砂余量',profile.litterLevel+' %']);
    if(profile.litterState){
      metrics.push(['猫砂状态',homeDeviceText(homeDeviceSand,profile.litterState)]);
@@ -101,20 +95,19 @@ function homeDeviceDetails(current,opened){
    if(Number.isFinite(lastUse)&&lastUse>0)metrics.push(['最近使用',when(lastUse)]);
    if(profile.stayTime!=null)metrics.push(['停留时长',profile.stayTime+' 秒']);
  }
- const controls=neakasa?neakasaControlsView(current,online):null;
+ const controls=xiaomi?null:neakasaControlsView(current,online);
  const media=xiaomi&&['camera','doorbell'].includes(profile.kind);
  const eventRows=online?(profile.events||[]).map(entry=>[
    entry.label,[homeDeviceText(homeDeviceEventNames,entry.event),when(entry.time)].filter(Boolean).join(' · '),
  ]):[];
- const readings=airx?[]:(current.readings||[]).map(reading=>
+ const readings=(current.readings||[]).map(reading=>
    [reading.name,fresh&&reading.available?reading.value:'暂无状态']);
  const alertRows=rules.map(rule=>
    '<div class="line row between"><span>'+esc(rule.label)+'</span>'+ruleState(rule)+'</div>').join('');
- const specialized=airx?xiaomiClimateDetails(current,opened):xiaomi&&typeof xiaomiPlugDetails==='function'&&(
+ const specialized=xiaomi&&typeof xiaomiPlugDetails==='function'&&(
    (profile.kind==='plug'?xiaomiPlugDetails(current,opened):'')||
    xiaomiClimateDetails(current,opened)||xiaomiMediaDetails(current,opened));
- const deviceClass=airx?'airx-device':xiaomi?'xiaomi-device':'neakasa-device';
- return '<article class="home-device-detail '+deviceClass+(specialized?' xiaomi-specialized':'')+'">'+
+ return '<article class="home-device-detail '+(xiaomi?'xiaomi-device':'neakasa-device')+(specialized?' xiaomi-specialized':'')+'">'+
    '<div class="home-device-heading"><div><p class="sub">'+esc(location)+'</p><h1>'+esc(current.name)+'</h1></div>'+
    badge(status,online?'':'quiet')+'</div>'+
    (alerts.length?'<div class="home-device-alert" role="status">'+alerts.map(alert=>'<strong>'+esc(alert)+'</strong>').join('')+'</div>':'')+
@@ -132,7 +125,7 @@ function homeDeviceDetails(current,opened){
      homeDevicePanel(current,'settings','猫砂盆设置',controls.settingsHtml,opened)))+
    homeDevicePanel(current,'readings','完整状态',homeDeviceMetrics(readings),opened)+
    homeDevicePanel(current,'alerts','告警监控',alertRows,opened)+
-   (neakasa&&!readings.length&&!controls.settingsHtml&&!controls.buttonsHtml?
+   (!xiaomi&&!readings.length&&!controls.settingsHtml&&!controls.buttonsHtml?
      '<p class="sub">Home Assistant 暂未提供可读取的猫砂盆状态。</p>':'')+
    (data.bridge?.last_ok?'<p class="sub home-device-sync">状态读取 '+esc(when(data.bridge.last_ok))+'</p>':'')+
    '</article>';

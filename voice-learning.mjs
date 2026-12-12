@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {isAirx,voiceValue} from './voice.mjs';
+import {voiceValue} from './voice.mjs';
 
 // Keep numbers, units, word order and negations. A misheard phrase can be learned
 // verbatim without guessing that other similar-sounding requests mean the same thing.
@@ -154,9 +154,6 @@ export function createVoiceLearning(db) {
       }
       for (const device of devices) {
         add(device.name);
-        if(isAirx(device))for(const [key,label] of device.reads??[]){
-          if(key==='head'||key.startsWith('switch_'))add(label.replace(/状态$/,''));
-        }
         for (const alias of device.aliases) add(alias);
       }
       if (devices.length) for (const word of ['有点热','有点冷','屋里有点潮','有点吵','宠物设备状态','家里都还好吗','室内温湿度',

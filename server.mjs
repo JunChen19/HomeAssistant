@@ -8,7 +8,6 @@ import {dirname,resolve,sep,extname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import './public/device-summary.js';
 import {brandSources,discover,registrySnapshot} from './discovery.mjs';
-import {airxControlRequest,airxGuardEntities,airxGuardsReady} from './airx.mjs';
 import {controlRequest,isAvailable} from './controls.mjs';
 import {listRoborockControls,roborockControlRequest} from './roborock.mjs';
 import {createWasherHistory} from './washer-history.mjs';
@@ -984,15 +983,12 @@ async function washerStartServiceAvailable(url,token,command){
 async function controlDevice(uid,{device,entity,control,value,confirmed},authorize){
   if(!Number.isSafeInteger(device)||device<=0||!str(entity,200)||!/^\w+\.\w+$/.test(entity)||!str(control,40))
     fail(400,'请选择设备和有效的控制项。');
-  const row=one("SELECT source,source_key,snapshot FROM discovered WHERE uid=? AND device=? AND listed=1 AND source IN ('xiaomi_home','roborock','neakasa','airx')",uid,device);
+  const row=one("SELECT source,source_key,snapshot FROM discovered WHERE uid=? AND device=? AND listed=1 AND source IN ('xiaomi_home','roborock','neakasa')",uid,device);
   if(!row)fail(404,'未找到此设备。');
   const saved=JSON.parse(row.snapshot);
   const group=saved.controls?.find(c=>c.entity===entity);
   const savedOperation=group?.operations.find(c=>c.key===control);
   if(!savedOperation)fail(404,'此设备不支持该控制项。');
-  const airx=row.source==='airx';
-  if(airx&&entity.startsWith('switch.')&&confirmed!==true)
-    fail(409,'请在栖家确认加湿器设置后重试。');
   if(row.source==='xiaomi_home'&&saved.xiaomi?.plug?.switch===entity&&control==='power'&&confirmed!==true)
     fail(409,'请在栖家确认插座通电或断电后重试。');
   const {b,catalog}=currentCatalog(uid);
@@ -1011,7 +1007,7 @@ async function controlDevice(uid,{device,entity,control,value,confirmed},authori
       fail(404,'此设备不支持该控制项。');
   }
 
-  const key=b.url+'|'+(roborock?.activity||(neakasa||remote||airx?row.source_key:entity));
+  const key=b.url+'|'+(roborock?.activity||(neakasa||remote?row.source_key:entity));
   if(controlling.has(key))fail(409,'该设备正在执行操作，请稍后再试。');
   controlling.add(key);
   try{
@@ -1043,14 +1039,8 @@ async function controlDevice(uid,{device,entity,control,value,confirmed},authori
         fail(409,'洗衣机状态已变化，请查看设备状态后重新确认。');
       }
     }
-    let command,guards;
-    if(airx){
-      guards=airxGuardEntities(catalog.registry,row.source_key);
-      const checked=new Map(await Promise.all(guards.map(async id=>[id,id===entity?current:await readState(id)])));
-      if(!airxGuardsReady(guards,checked))
-        fail(409,'加湿器状态已变化，请检查连接和机头状态，刷新后重试。');
-      command=airxControlRequest(catalog.registry,row.source_key,current,control,value,checked);
-    }else if(neakasa){
+    let command;
+    if(neakasa){
       const motionEntries=entity.startsWith('button.')?neakasaMotionEntries(registered.entries):[];
       const readings=await Promise.all(motionEntries.map(async entry=>[entry.entity_id,await readState(entry.entity_id)]));
       const profile=neakasaProfile(motionEntries,new Map(readings));
@@ -1100,14 +1090,12 @@ async function controlDevice(uid,{device,entity,control,value,confirmed},authori
     const confirmEntity=command.confirmEntity||entity;
     const deadline=now()+5000;
     const latest=await Promise.race([refreshAfterControl(uid),delay(5000,undefined,{ref:false})]);
-    const observation=result=>result?.secret===b.secret&&(!airx||airxGuardsReady(guards,result.map))
-      ?result.map.get(confirmEntity):null;
-    let observed=observation(latest);
-    if((startingWasher||airx)&&latest?.secret===b.secret&&!command.confirmed(observed)&&now()+1000<deadline){
+    let observed=latest?.secret===b.secret?latest.map.get(confirmEntity):null;
+    if(startingWasher&&latest?.secret===b.secret&&!command.confirmed(observed)&&now()+1000<deadline){
       // The service publishes before the machine reports its next state.
       await delay(1000,undefined,{ref:false});
       const next=await Promise.race([refreshAfterControl(uid),delay(Math.max(0,deadline-now()),undefined,{ref:false})]);
-      observed=observation(next);
+      observed=next?.secret===b.secret?next.map.get(confirmEntity):null;
     }
     return {confirmed:command.confirmed(observed),home:home(uid)};
   }finally{controlling.delete(key);}

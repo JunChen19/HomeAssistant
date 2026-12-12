@@ -1,5 +1,5 @@
 import {amount,voiceAliasMatches} from './voice.mjs';
-import {airxNotes,miHelp} from './voice-mi.mjs';
+import {miHelp} from './voice-mi.mjs';
 import {petHelp} from './voice-pets.mjs';
 import {rockHelp} from './voice-rock.mjs';
 
@@ -40,7 +40,7 @@ export function voiceSummary(d){
   return samples.length?'试着说“'+samples.join('”或“')+'”':'查询在线状态，更多用法见操作手册';
 }
 function examplesFor(d){
-  return d.xiaomi||d.airx?miHelp(d):d.roborock?rockHelp(d):d.petkit||d.neakasa?petHelp(d):[];
+  return d.xiaomi?miHelp(d):d.roborock?rockHelp(d):d.petkit||d.neakasa?petHelp(d):[];
 }
 const intro='我是栖家语音助手，可以查询和操作你授权的家庭设备。';
 function deviceGuide(d){
@@ -50,7 +50,7 @@ function deviceGuide(d){
   const temperature=d.controls?.flatMap(group=>group.operations).find(op=>op.key==='temperature'&&op.kind==='number');
   const notes=[temperature&&'目标温度可设为 '+temperature.min+'–'+temperature.max+(temperature.unit||'℃')+'，每次可调 '+temperature.step+' 度。',
     feeder(d)&&d.petkit.hoppers?.some(h=>h.feed?.available)&&'加餐发送后直接出粮，请先核对粮仓和份量。',
-    d.xiaomi?.plug?.switch&&'插座通电和断电都需要确认。',...airxNotes(d)].filter(Boolean);
+    d.xiaomi?.plug?.switch&&'插座通电和断电都需要确认。'].filter(Boolean);
   return {examples:lines,notes,reply:label(d)+' · 操作手册'+(d.status==='online'?'':'（当前离线或状态未知）')+
     '\n'+notes.map(n=>n+'\n').join('')+'可以这样说\n'+lines.map(x=>'· '+x).join('\n')+
     '\n\n需要确认时，请核对设备和操作，再说“确认”或“取消”。',
