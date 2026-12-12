@@ -210,6 +210,7 @@ function requestFor(item, phrase, allowPower, heater, primaryPlugPower) {
 }
 
 function candidates(device,phrase) {
+  if(isAirx(device)&&/^(?:调到|设为|设置为)(?:百分之|.*%$)/.test(phrase))phrase='目标湿度'+phrase;
   const capability=operations(device);
   const powerDomain={heater:['climate'],dryer:['humidifier','climate','fan'],fan:['fan'],
     tv:['media_player'],speaker:['media_player'],plug:['switch']}[device.xiaomi?.kind]??[];
@@ -370,6 +371,7 @@ async function handleMi(ctx) {
       if(/^(?:在加热吗|在制热吗|正在加热吗|正在制热吗|运行状态)$/.test(phrases[0]))query='工作状态';
       if(/^(?:延时还剩多久|还有多久关闭)$/.test(phrases[0]))query='延时剩余';
       if(isAirx(current)){
+        query=query?.replace(/^的/,'');
         if(/^(?:运行状态|工作状态|现在在做什么|(?:现在|正)?在加湿吗)$/.test(first)){
           const status=ctx.statuses?.().find(item=>item.device.id===current.id);
           if(status)return {reply:`${current.name}，${status.text}。`};

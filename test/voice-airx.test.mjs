@@ -36,6 +36,7 @@ test('airx humidity, tank, mode and power use the authorized readouts and never 
   const {request,calls}=fixture(devices);
   for(const [text,expected] of [
     ['airx H8 开了吗',/已开启/],['加湿器当前湿度是多少',/当前湿度 42%/],
+    ['加湿器现在的湿度是多少',/当前湿度 42%/],['H8当前的水位是多少',/水位 0%/],
     ['气熙湿度多少',/当前湿度 42%/],['演示区的加湿器目标湿度是多少',/目标湿度 50%/],
     ['H8 水位还剩多少',/水位 0%/],['H8 水位还有多少',/水位 0%/],['看看加湿器还有多少水',/水位 0%/],
     ['气熙现在是什么模式',/运行模式 标准/],['H8加湿器运行状态',/已开启/],
@@ -62,6 +63,7 @@ test('airx writes require confirmation and return the actual control outcome',as
     ['打开 H8',/确认.*打开电源/,'power',true],
     ['关闭气熙加湿器',/确认.*关闭电源/,'power',false],
     ['把 airx 目标湿度调到百分之五十五',/确认.*目标湿度设为55%/,'humidity',55],
+    ['把加湿器调到55%',/确认.*目标湿度设为55%/,'humidity',55],
     ['加湿器切到睡眠模式',/确认.*运行模式设为睡眠/,'mode','sleep'],
     ['气熙H8运行模式设为强力',/确认.*运行模式设为强力/,'mode','boost'],
   ]){

@@ -1330,6 +1330,7 @@ test('airx H8 sync, web actions and voice confirmation share one registered HA h
   const enable=on=>api('voice/settings',{devices:on?[device.id]:[]});
   await enable(true);
   assert.match(await voice('加湿器水位多少'),/偏低/);
+  assert.match(await voice('加湿器现在的湿度是多少'),/当前湿度 43%/);
   assert.match(await voice('加湿器目标湿度是多少'),/55/);
   assert.match(await voice('加湿器切到睡眠模式'),/确认/);
   await enable(false);
