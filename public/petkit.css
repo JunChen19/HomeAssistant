@@ -57,6 +57,8 @@
 .pet-filters{display:flex;flex-wrap:wrap;gap:7px;margin:9px 0 4px}
 .pet-filters button{min-height:44px;padding-inline:9px;font-size:13px;font-variant-numeric:tabular-nums}
 .pet-review h2{margin-bottom:0}
+.pet-auto-highlights{margin-top:11px;padding-top:9px;border-top:1px solid #e6eee8}
+.pet-auto-highlights p{margin:4px 0 0}
 .pet-highlights ul{list-style:none;margin:8px 0 0;padding:0}
 .pet-highlights time{font-variant-numeric:tabular-nums}
 .pet-highlights small{display:block}

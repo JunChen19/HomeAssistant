@@ -6,7 +6,6 @@ const petSwitchNames={camera:'摄像头',microphone:'麦克风',nightVision:'夜
  visitNotification:'到访通知',eatNotification:'进食通知',motionNotification:'移动侦测',batteryNotification:'低电量提醒',
  desiccantNotification:'干燥剂提醒',lowWaterNotification:'缺水提醒',systemNotification:'系统提示音',planEnabled:'喂食计划'};
 const petEventNames={all:'全部',pet:'宠物到访',eat:'进食',feed:'出粮'};
-const petReviewTitles={original:'小佩每日精彩',review:'本地回顾'};
 const petHighlightStatuses={ready:'成片可用',expired:'已过期',unavailable:'暂无播放地址',unsupported:'请在小佩 App 查看'};
 const petPowerNames={main_power:'插电供电',on_battery:'备用电池供电',on_battery_low:'备用电池电量低'};
 const petSettingNames={surplusLevel:'食盆余粮检测阈值',eatSensitivity:'进食检测灵敏度',
@@ -17,6 +16,7 @@ let petAlbumRequest=null,petFeedRequest=null,petHighlights=null;
 let petFilter='all';
 const petClock=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 const petMediaClock=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+const petAutoClock=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 const petDay=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'numeric',day:'numeric'});
 const petTime=(h,m)=>`${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}`;
 const petStatus=condition=>condition==null?'状态未知':condition?'开启':'关闭';
@@ -179,24 +179,29 @@ function petAlbumView(d){
   ${status?`<p class="sub" role="status">${esc(status)}</p>`:''}
   ${petAlbum?petDatePicker():''}</section>
   ${selected?petReviewView(selected)+petHighlightsView()+petEventView(d,selected):''}
-  <details class="pet-box" data-pet-panel="album-settings"><summary>自动归档</summary><p class="sub">事件照片、视频和每日回顾保存在家庭服务器。已归档的影像可随时回看，并会占用本地存储空间。</p>${petAlbum?.scanned?`<p class="sub">最近处理 ${when(petAlbum.scanned)}</p>`:''}</details>`;
+  <details class="pet-box" data-pet-panel="album-settings"><summary>自动归档</summary><p class="sub">事件照片、视频和小佩原版成片保存在家庭服务器。已归档的影像可随时回看，并会占用本地存储空间。</p>${petAlbum?.scanned?`<p class="sub">最近处理 ${when(petAlbum.scanned)}</p>`:''}</details>`;
 }
-function petAvailableReviews(selected){
- const available=[];
- if(selected.review==='original')available.push('original');
- if(selected.review==='review'||selected.archiveReview?.name==='review')available.push('review');
- return available;
+function petAutoHighlightsView(){
+ const info=petAlbum?.autoHighlights;
+ if(typeof info?.enabled!=='boolean')return '';
+ if(!info.enabled)return '<p class="sub">自动获取暂不可用，可检查 Home Assistant 的小佩每日精彩桥接。</p>';
+ const checked=Number.isFinite(info.lastChecked)?petAutoClock.format(info.lastChecked):'';
+ const saved=info.saved>0?`本轮已归档 ${info.saved} 条。`:'本轮暂无新归档。';
+ const message={waiting:'等待检查。',ok:saved,partial:saved+'部分成片未能同步，可查询后手动同步。',
+   error:'最近检查失败，可查询成片后手动同步。'}[info.state]||'';
+ return `<div class="pet-auto-highlights"><div class="row between"><strong>每日自动获取</strong><span class="sub">北京时间 08:00</span></div>
+  <p class="sub" role="status">${checked?`上次检查 ${esc(checked)} · `:''}${esc(message)}</p></div>`;
 }
 function petReviewView(selected){
- const [primary,archive]=petAvailableReviews(selected);
- const cover=primary&&selected.cover?`<img data-pet-cover alt="${petReviewTitles[primary]}封面" hidden>`:'';
- const status=primary==='original'?'已归档小佩原版。':'当天尚未归档小佩原版。可在小佩 App 制作并下载。';
+ const original=selected.review==='original';
+ const cover=original&&selected.cover?'<img data-pet-cover alt="小佩每日精彩封面" hidden>':'';
+ const status=original?'已归档小佩原版。':'当天暂无已归档的成片。如尚未制作，可前往小佩 App 制作。';
  return `<section class="pet-box pet-player pet-review" data-pet-review tabindex="-1">${cover}
-   <div class="row between"><h2>${petReviewTitles[primary]||'每日回顾'}</h2>
-    ${primary?petMediaButton('preview',primary==='original'?'播放原版':'播放本地回顾',primary,true):''}</div>
+   <div class="row between"><h2>小佩每日精彩</h2>
+    ${original?petMediaButton('preview','播放原版','original',true):''}</div>
    <p class="sub">${status}</p>
-   ${primary!=='original'&&typeof native?.openPetkitApp==='function'?`<div class="actions">${petButton('open-petkit-app','打开小佩 App')}</div>`:''}
-   ${archive?`<div class="line row between"><strong>${petReviewTitles[archive]}</strong>${petMediaButton('preview','播放本地回顾',archive)}</div>`:''}</section>`;
+   ${!original&&typeof native?.openPetkitApp==='function'?`<div class="actions">${petButton('open-petkit-app','打开小佩 App')}</div>`:''}
+   ${petAutoHighlightsView()}</section>`;
 }
 function petHighlightsView(){
  if(petAlbum?.canListHighlights!==true)return '';
@@ -313,7 +318,7 @@ async function selectPetClip(d,index){
 function petOpenPlayer(d,name){
  const selected=petAlbum?.selected;
  if(selected?.day!==petDate)return;
- let items=petAvailableReviews(selected).includes(name)?[{name,label:petReviewTitles[name]}]:petFilteredItems(petEventList(selected));
+ let items=name==='original'&&selected.review==='original'?[{name,label:'小佩每日精彩'}]:petFilteredItems(petEventList(selected));
  if(native)items=items.filter(item=>Boolean(item.photo)===name.startsWith('photo-'));
  const index=items.findIndex(item=>item.name===name);
  if(index<0)return;
@@ -344,8 +349,9 @@ async function refreshPetAlbum(d,day=petDate){
   const result=await api('petkit-album',{device:d.id,calendar:true,eventPhotos:true,highlights:true,day});
   if(!current())return;
   if(!result.selected){
-   const available=result.days.filter(row=>row.day===result.today||row.review||row.clips?.length||row.photos?.length);
-   result.selected=available.find(row=>row.day===day)||available.find(row=>row.review||row.clips?.length||row.photos?.length)||available[0];
+   const hasMedia=row=>row.review==='original'||row.clips?.length||row.photos?.length;
+   const available=result.days.filter(row=>row.day===result.today||hasMedia(row));
+   result.selected=available.find(row=>row.day===day)||available.find(hasMedia)||available[0];
    result.days=available.map(row=>row.day);
   }
   petAlbum=result;petAlbumError=day&&result.selected?.day!==day?'所选日期暂无归档，已显示最近可查看的日期。':'';

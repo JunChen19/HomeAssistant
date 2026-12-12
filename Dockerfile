@@ -3,6 +3,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -r
 WORKDIR /app
 COPY server.mjs discovery.mjs controls.mjs petkit.mjs petkit-live.mjs petkit-album.mjs roborock.mjs washer-history.mjs xiaomi.mjs xiaomi-plug-usage.mjs neakasa.mjs voice.mjs voice-deepseek.mjs voice-learning.mjs voice-actions.mjs voice-dialog.mjs voice-feed.mjs voice-guide.mjs voice-mi.mjs voice-pets.mjs voice-rock.mjs ./
 COPY haos-entrypoint.mjs voice-component-retire.mjs battery-alerts.mjs device-tasks.mjs ./
+COPY petkit-auto-highlights.mjs ./
 COPY public/ ./public/
 COPY release/ ./release/
 ENV DATA_DIR=/data/nesthub HUB_HOST=0.0.0.0 NEST_HA_APP=1

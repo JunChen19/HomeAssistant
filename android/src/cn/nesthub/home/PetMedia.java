@@ -29,7 +29,7 @@ import org.json.JSONObject;
 final class PetMedia {
     static final int SAVE_PERMISSION=62;
     private static final String ROOT="petkit-media/\\d{1,16}/\\d{4}-\\d{2}-\\d{2}/";
-    private static final String VIDEO="(?:clip-\\d{10}|original|review)";
+    private static final String VIDEO="(?:clip-\\d{10}|original)";
     private static final String IMAGE="(?:photo-\\d{10}|thumb-\\d{10}|cover)";
     private static final String ALBUM="栖家";
     private static final String VIDEO_TYPE="video/mp4";

@@ -24,7 +24,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 final class PetPlayback {
-    private static final Pattern PATH=Pattern.compile("petkit-media/(\\d{1,16})/(\\d{4}-\\d{2}-\\d{2})/(clip-\\d{10}|original|review)");
+    private static final Pattern PATH=Pattern.compile("petkit-media/(\\d{1,16})/(\\d{4}-\\d{2}-\\d{2})/(clip-\\d{10}|original)");
     private static final Pattern TICKET=Pattern.compile("[a-f0-9]{64}\\.(\\d{13})\\.[a-f0-9]{64}");
     private static final String FAILED="暂时无法播放，可切换片段或返回相册重试。";
     private final Activity activity;
@@ -40,7 +40,7 @@ final class PetPlayback {
             this.path=path;
             this.ticket=ticket;
             device=asset.group(1);day=asset.group(2);name=asset.group(3);
-            this.label=label.isEmpty()?(name.startsWith("clip-")?"事件片段":"每日回顾"):label;
+            this.label=label.isEmpty()?(name.equals("original")?"小佩每日精彩":"事件片段"):label;
         }
     }
 

@@ -23,7 +23,7 @@ async function store(path,bytes,mtime){
   if(mtime)await utimes(path,new Date(mtime),new Date(mtime));
 }
 
-test('Petkit keeps event photos, legacy reviews and byte-identical Petkit originals independently',
+test('Petkit preserves legacy files privately and serves event media and byte-identical official originals',
   {skip:!hasFfmpeg&&'FFmpeg is required for the media integration test'},async t=>{
   const folder=await mkdtemp(join(tmpdir(),'nesthub-album-test-'));
   const root=join(folder,'archive'),source=join(folder,'media');
@@ -77,6 +77,12 @@ test('Petkit keeps event photos, legacy reviews and byte-identical Petkit origin
   const index=db.prepare('INSERT INTO petkit_media VALUES (?,?,?,?,?,?)');
   index.run(device.device,day,'review',0,'local-v1:historical-test','');
   index.run(device.device,day,'cover',0,'local-v1:historical-test','');
+  const legacyDay='2026-12-08';
+  const legacyDir=join(root,'1','3',legacyDay);
+  await store(join(legacyDir,'review.mp4'),clip);
+  await store(join(legacyDir,'cover.jpg'),red);
+  index.run(device.device,legacyDay,'review',0,'event-recap-test','');
+  index.run(device.device,legacyDay,'cover',0,'event-recap-test','');
 
   await store(sourcePath(paired,'eat','snapshot','jpg',true),blue,paired);
   await store(sourcePath(paired,'','video','mp4'),clip,paired);
@@ -87,11 +93,16 @@ test('Petkit keeps event photos, legacy reviews and byte-identical Petkit origin
   assert.deepEqual(selected().photos.map(({stamp,eventType})=>[stamp,eventType]),[[last,'feed'],[first,'pet']]);
   assert.deepEqual(selected().clips,[{name:clipKey(paired),stamp:paired,eventType:'eat'}]);
   assert.ok(await album.asset(device,day,photoKey(paired)));
-  assert.equal(selected().review,'review');
-  assert.equal(selected().cover,true);
-  assert.deepEqual(selected().archiveReview,{name:'review',source:'legacy-local'});
+  assert.equal(selected().review,null);
+  assert.equal(selected().cover,false);
+  assert.equal(selected().archiveReview,null);
+  assert.equal(await album.asset(device,day,'review'),null);
+  assert.equal(await album.asset(device,day,'cover'),null);
+  assert.equal(await album.asset(device,legacyDay,'review'),null);
+  assert.equal(await album.asset(device,legacyDay,'cover'),null);
+  assert.ok(!album.overview(device,{calendar:true,eventPhotos:true,day:legacyDay}).days.includes(legacyDay));
   assert.deepEqual(await readFile(review),clip);
-  assert.equal(album.overview(device,{calendar:true,day}).selected.review,'review');
+  assert.equal(album.overview(device,{calendar:true,day}).selected.review,null);
 
   const importFile=join(source,'petkit-vlog',device.mediaId,day+'.mp4');
   const corruptFile=join(dirname(importFile),'2026-12-09.mp4');
@@ -99,13 +110,31 @@ test('Petkit keeps event photos, legacy reviews and byte-identical Petkit origin
   await store(corruptFile,Buffer.alloc(64),first);
   await album.refresh();
   assert.equal(selected().reviewSource,'original');
-  assert.equal(selected().cover,false);
-  assert.deepEqual(selected().archiveReview,{name:'review',source:'legacy-local'});
+  assert.equal(selected().cover,true);
+  assert.equal(selected().archiveReview,null);
   const imported=await album.asset(device,day,'original');
   assert.deepEqual(await readFile(imported.filename),originalBytes);
   ff('-xerror','-i',imported.filename,'-f','null','-');
+  const cover=await album.asset(device,day,'cover');
+  assert.match(cover.filename,/original-cover-[0-9a-f]{64}\.jpg$/);
+  const [r,g,b]=ff('-i',cover.filename,'-vf','scale=1:1','-pix_fmt','rgb24','-f','rawvideo','-');
+  assert.ok(b>200&&r<50&&g<50,'official cover comes from the blue original video');
+  assert.equal(await album.asset(device,day,'original-cover'),null);
   assert.equal(await album.asset(device,'2026-12-09','original'),null);
   assert.deepEqual(await readFile(oldCover),red);
+  assert.deepEqual(await readFile(join(legacyDir,'review.mp4')),clip);
+  assert.deepEqual(await readFile(join(legacyDir,'cover.jpg')),red);
+  assert.equal(db.prepare("SELECT version FROM petkit_media WHERE device=? AND day=? AND name='cover'")
+    .get(device.device,day).version,'local-v1:historical-test');
+
+  const previousOriginalDay='2026-12-07';
+  const previousOriginalDir=join(root,'1','3',previousOriginalDay);
+  const previousOfficialCover=join(previousOriginalDir,'cover.jpg');
+  const previousOriginal={day:previousOriginalDay,name:'original',stamp:0,version:'source-mp4-v1:previous-original'};
+  await store(join(previousOriginalDir,'original.mp4'),originalBytes);
+  await store(previousOfficialCover,blue);
+  index.run(device.device,previousOriginalDay,'original',0,previousOriginal.version,'');
+  index.run(device.device,previousOriginalDay,'cover',0,sha(JSON.stringify(previousOriginal)),'');
 
   await store(importFile,clip,first+60000);
   await store(corruptFile,originalBytes,first+60000);
@@ -114,16 +143,18 @@ test('Petkit keeps event photos, legacy reviews and byte-identical Petkit origin
   const repaired=await album.asset(device,'2026-12-09','original');
   assert.deepEqual(await readFile(repaired.filename),originalBytes);
   assert.equal(album.overview(device,{calendar:true,eventPhotos:true,day:'2026-12-09'}).selected.cover,true);
+  assert.equal((await album.asset(device,previousOriginalDay,'cover')).filename,previousOfficialCover);
+  assert.deepEqual(await readFile(previousOfficialCover),blue);
   await rm(source,{recursive:true});
   await album.refresh();
   assert.deepEqual(await readFile(imported.filename),originalBytes);
   assert.deepEqual(await readFile(review),clip);
   assert.deepEqual(await readFile(oldCover),red);
-  assert.deepEqual(album.overview(device,{calendar:true,eventPhotos:true}).days,['2026-12-11',day,'2026-12-09']);
+  assert.deepEqual(album.overview(device,{calendar:true,eventPhotos:true}).days,['2026-12-11',day,'2026-12-09',previousOriginalDay]);
   assert.ok(await album.asset(device,day,photoKey(first)));
 });
 
-test('Petkit serves authorized photos and both archived videos, and rejects legacy review creation',async t=>{
+test('Petkit serves authorized photos and official originals through old and new album contracts',async t=>{
   const folder=await mkdtemp(join(tmpdir(),'nesthub-album-http-'));
   const child=spawn(process.execPath,[fileURLToPath(new URL('../server.mjs',import.meta.url))],{
     env:{...process.env,PORT:'0',HUB_HOST:'127.0.0.1',DATA_DIR:folder,NEST_USER:'album-test',
@@ -174,7 +205,10 @@ test('Petkit serves authorized photos and both archived videos, and rejects lega
   assert.equal(selected.review,'original');
   assert.equal(selected.canReview,false);
   assert.equal(selected.reviewState,null);
-  assert.deepEqual(selected.archiveReview,{name:'review',source:'legacy-local'});
+  assert.equal(selected.archiveReview,null);
+  const oldAlbum=await (await call('petkit-album',{...args,calendar:true},first)).json();
+  assert.equal(oldAlbum.selected.review,'original');
+  assert.equal(oldAlbum.selected.cover,false);
   const previous=await (await call('petkit-album',{...expanded,day:yesterday},first)).json();
   assert.equal(previous.selected.day,yesterday);
   assert.equal(previous.selected.canReview,false);
@@ -196,17 +230,24 @@ test('Petkit serves authorized photos and both archived videos, and rejects lega
   const download=await get(url+'/download','?ticket='+ticket);
   assert.equal(download.status,200);
   assert.match(download.headers.get('content-disposition'),/photo-\d{10}-\d{4}-\d{2}-\d{2}\.jpg/);
-  for(const [key,bytes,filename] of [['original',original,'petkit-vlog'],['review',review,'daily-review']]){
-    const videoUrl=url.replace(name,key);
-    const range=await fetch(base+videoUrl+'?ticket='+mediaTicket,{headers:{Range:'bytes=4-7'}});
-    assert.equal(range.status,206);
-    assert.equal(range.headers.get('content-type'),'video/mp4');
-    assert.equal(await range.text(),'ftyp');
-    const saved=await fetch(base+videoUrl+'/download',{headers:{Authorization:'Bearer '+first}});
-    assert.equal(saved.status,200);
-    assert.equal(saved.headers.get('content-disposition'),`attachment; filename="${filename}-${day}.mp4"`);
-    assert.deepEqual(Buffer.from(await saved.arrayBuffer()),bytes);
+  const videoUrl=url.replace(name,'original');
+  const range=await fetch(base+videoUrl+'?ticket='+mediaTicket,{headers:{Range:'bytes=4-7'}});
+  assert.equal(range.status,206);
+  assert.equal(range.headers.get('content-type'),'video/mp4');
+  assert.equal(await range.text(),'ftyp');
+  const saved=await fetch(base+videoUrl+'/download',{headers:{Authorization:'Bearer '+first}});
+  assert.equal(saved.status,200);
+  assert.equal(saved.headers.get('content-disposition'),`attachment; filename="petkit-vlog-${day}.mp4"`);
+  assert.deepEqual(Buffer.from(await saved.arrayBuffer()),original);
+  const legacyUrl=url.replace(name,'review');
+  assert.equal((await call('petkit-ticket',{...args,name:'review'},first)).status,404);
+  const staleTicket=await get(legacyUrl,'?ticket='+mediaTicket);
+  assert.ok([401,404].includes(staleTicket.status)); // The former media route no longer reads its ticket.
+  for(const suffix of ['', '/download']){
+    const retired=await fetch(base+legacyUrl+suffix,{headers:{Authorization:'Bearer '+first}});
+    assert.equal(retired.status,404);
   }
+  assert.deepEqual(await readFile(join(archiveDay,'review.mp4')),review);
   assert.equal((await call('logout',{},first)).status,200);
   assert.equal((await get(url,'?ticket='+ticket)).status,401);
 });

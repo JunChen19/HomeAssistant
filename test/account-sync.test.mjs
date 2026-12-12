@@ -6,7 +6,7 @@ import {once} from 'node:events';
 import {mkdirSync,mkdtempSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {createHash,randomBytes} from 'node:crypto';
+import {createHash,randomBytes,scryptSync} from 'node:crypto';
 import {setImmediate,setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
@@ -757,17 +757,20 @@ test('Petkit lists and syncs verified original highlights through the authorized
  const original=execFileSync(command,['-hide_banner','-loglevel','error','-f','lavfi','-i','color=blue:size=160x90:rate=12',
    '-t','0.5','-c:v','libx264','-movflags','frag_keyframe+empty_moov','-f','mp4','pipe:1']);
  const clock=Date.parse(day+'T14:00:00+08:00'),password=randomBytes(18).toString('hex'),haToken=randomBytes(24).toString('hex');
+ const clockFile=join(folder,'clock');
+ const setClock=at=>{writeFileSync(clockFile+'.next',String(at));renameSync(clockFile+'.next',clockFile);};
+ setClock(clock);
  const requests=[];
  const cameraEntry={entity_id:camera,device_id:'feeder',platform:'petkit',translation_key:'camera',config_entry_id:'p'};
  const extra='https://example.invalid/private-url?test=secret';
- let loaded=true,servicesStatus=200,bridgeStatus=200,listed=[],downloadEnabled=false,listEnabled=false;
- let listDevice=mediaId,downloadDevice=mediaId,overrideDate,downloadStatus='saved',writeOriginal=false,stallSync=false,waitForList;
+ let loaded=true,statesStatus=200,deviceOffline=false,servicesStatus=200,bridgeStatus=200,listed=[],downloadEnabled=false,listEnabled=false;
+ let listDevice=mediaId,downloadDevice=mediaId,overrideDate,downloadStatus='saved',writeOriginal=false,stallSync=false,waitForList,waitForSync;
  const ha=createServer(async(req,res)=>{
    const send=(status,value)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(value));};
    if(req.headers.authorization!=='Bearer '+haToken)return send(401,{});
-   if(req.url==='/api/states')return send(200,[
+   if(req.url==='/api/states')return send(statesStatus,[
      {entity_id:camera,state:'unavailable',attributes:{}},
-     {entity_id:'switch.plan',state:'on',attributes:{device_id:Number(mediaId),schedule:[]}},
+     {entity_id:'switch.plan',state:deviceOffline?'unavailable':'on',attributes:{device_id:Number(mediaId),schedule:[]}},
    ]);
    if(req.url==='/api/services')return send(servicesStatus,[{domain:'nesthub_petkit',services:{
      ...(listEnabled&&{list_highlights:{}}),...(downloadEnabled&&{download_highlights:{}}),
@@ -783,6 +786,7 @@ test('Petkit lists and syncs verified original highlights through the authorized
      return send(200,{changed_states:[{state:extra}],service_response:{device_id:listDevice,items:listed,url:extra}});
    }
    if(stallSync)return;
+   if(waitForSync)await waitForSync();
    if(writeOriginal){
      const temporary=join(originalDir,'pending.mp4');
      writeFileSync(temporary,original);
@@ -797,11 +801,12 @@ test('Petkit lists and syncs verified original highlights through the authorized
    'config/entity_registry/list':[cameraEntry,{...cameraEntry,entity_id:'switch.plan',translation_key:'feeding_schedule'}],
  })[type]);
  ha.listen(0,'127.0.0.1');await once(ha,'listening');
- const preload=`const read=Date.now,started=read();Date.now=()=>${clock}+read()-started;
+ const preload=`import {readFileSync} from 'node:fs'; const read=Date.now,started=read();
+   Date.now=()=>Number(readFileSync(${JSON.stringify(clockFile)},'utf8'))+read()-started;
    const timeout=AbortSignal.timeout.bind(AbortSignal);AbortSignal.timeout=ms=>timeout(ms===28000?700:ms);`;
  const child=spawn(process.execPath,['--import',`data:text/javascript,${encodeURIComponent(preload)}`,
    fileURLToPath(new URL('../server.mjs',import.meta.url))],{env:{...process.env,NEST_HA_APP:'0',PETKIT_MEDIA_DIR:media,
-   PORT:'0',HUB_HOST:'127.0.0.1',NEST_USER:'highlights-test',NEST_PASSWORD:password,DATA_DIR:folder},
+   PORT:'0',HUB_HOST:'127.0.0.1',POLL_MS:'1000',NEST_USER:'highlights-test',NEST_PASSWORD:password,DATA_DIR:folder},
    stdio:['ignore','pipe','pipe']});
  t.after(async()=>{
    if(child.exitCode===null){const exited=once(child,'exit');child.kill();await exited;}
@@ -819,22 +824,28 @@ test('Petkit lists and syncs verified original highlights through the authorized
  const feeder=(await call('sync',{})).data.devices.find(item=>item.petkit?.kind==='feeder');
  assert.equal(feeder.petkit.camera.available,false);
  const options={device:feeder.id,day,calendar:true,eventPhotos:true,highlights:true};
- assert.equal((await call('petkit-album',options)).data.canListHighlights,false);
+ const disabledAuto={enabled:false,lastChecked:null,state:'waiting',saved:0};
+ let summary=(await call('petkit-album',options)).data;
+ assert.equal(summary.canListHighlights,false);
+ assert.deepEqual(summary.autoHighlights,disabledAuto);
  assert.equal((await call('petkit-highlights',{device:feeder.id})).status,409);
  listEnabled=true;
  assert.equal((await call('petkit-album',{...options,highlights:false})).data.canListHighlights,undefined);
+ assert.equal((await call('petkit-album',{...options,highlights:false})).data.autoHighlights,undefined);
  assert.equal((await call('petkit-album',{...options,eventPhotos:false})).data.canListHighlights,undefined);
- let summary=(await call('petkit-album',options)).data;
+ summary=(await call('petkit-album',options)).data;
  assert.equal(summary.canListHighlights,true);
  assert.equal(summary.canSyncOriginal,false);
+ assert.deepEqual(summary.autoHighlights,disabledAuto);
  assert.equal(summary.selected.review,null);
  assert.deepEqual(requests,[]);
 
- const other=randomBytes(24).toString('hex'),db=new DatabaseSync(join(folder,'nesthub.sqlite'));
+ const otherPassword=randomBytes(18).toString('hex'),salt=randomBytes(16).toString('hex'),otherName='another-highlights-test';
+ const db=new DatabaseSync(join(folder,'nesthub.sqlite'));
  try{
-   db.exec("INSERT INTO users VALUES (2,'another-highlights-test','','')");
-   db.prepare('INSERT INTO sessions VALUES (?,?,?)').run(createHash('sha256').update(other).digest('hex'),2,clock+60000);
+   db.prepare('INSERT INTO users VALUES (2,?,?,?)').run(otherName,salt,scryptSync(otherPassword,salt,64).toString('hex'));
  }finally{db.close();}
+ let other=(await call('login',{name:otherName,password:otherPassword})).data.token;
  assert.equal((await call('petkit-highlights',{device:feeder.id},other)).status,404);
  assert.equal((await call('petkit-highlights',{device:feeder.id},'')).status,401);
  assert.deepEqual(requests,[]);
@@ -858,6 +869,7 @@ test('Petkit lists and syncs verified original highlights through the authorized
  servicesStatus=401;
  summary=(await call('petkit-album',options)).data;
  assert.equal(summary.canListHighlights,false);
+ assert.deepEqual(summary.autoHighlights,disabledAuto);
  assert.equal(summary.selected.review,null);
  assert.equal((await call('petkit-highlights',{device:feeder.id})).status,502);
  servicesStatus=200;
@@ -922,6 +934,62 @@ test('Petkit lists and syncs verified original highlights through the authorized
  const callsBeforeRevocation=requests.length;
  assert.ok([404,409].includes((await call('petkit-highlights',{device:feeder.id})).status));
  assert.equal(requests.length,callsBeforeRevocation);
+
+ // Restore device registration and authorize a second account while automatic services are disabled.
+ waitForList=undefined;
+ listEnabled=false;
+ loaded=true;
+ assert.equal((await call('sync',{})).status,200);
+ assert.equal((await call('bridge',{url:`http://127.0.0.1:${ha.address().port}`,token:haToken},other)).status,200);
+ const otherFeeder=(await call('sync',{},other)).data.devices.find(item=>item.petkit?.kind==='feeder');
+ assert.notEqual(otherFeeder.id,feeder.id);
+ assert.equal((await call('logout',{})).status,200);
+ assert.equal((await call('logout',{},other)).status,200);
+
+ const autoStart=requests.length;
+ statesStatus=503;
+ await delay(1100);
+ listEnabled=true;
+ deviceOffline=true;
+ const autoTime=Date.parse('2026-12-14T08:00:00+08:00');
+ setClock(autoTime);
+ listed=[{day,status:'ready'},{day:dates[1],status:'ready'},
+   {day:dates[2],status:'expired'},{day:dates[3],status:'unsupported'},{day:dates[4],status:'unavailable'}];
+ await delay(1100);
+ assert.equal(requests.length,autoStart,'An unavailable HA bridge never starts an automatic request');
+ let syncBegun,finishSync;
+ const syncing=new Promise(resolve=>{syncBegun=resolve;});
+ waitForSync=()=>new Promise(resolve=>{finishSync=resolve;syncBegun(true);});
+ statesStatus=200;
+ assert.equal(await Promise.race([syncing,delay(8000,false,{ref:false})]),true,
+   'The authorized offline device starts synchronizing without a phone session');
+ session=(await call('login',{name:'highlights-test',password})).data.token;
+ assert.equal((await call('petkit-highlights/sync',{device:feeder.id,day:dates[1]})).status,409);
+ waitForSync=undefined;
+ finishSync();
+ const autoDb=new DatabaseSync(join(folder,'nesthub.sqlite'));
+ try{
+   const state=()=>autoDb.prepare("SELECT count(*) AS n FROM petkit_auto_highlights WHERE state='ok' AND last_checked>=?").get(autoTime).n;
+   for(let i=0;i<60&&state()!==2;i++)await delay(60);
+   assert.equal(state(),2,'Both accounts finish using their existing HA authorizations, without a phone session');
+ }finally{autoDb.close();}
+ const background=requests.slice(autoStart);
+ assert.deepEqual(background.filter(([type])=>type==='sync'),
+   [['sync',{entity_id:camera,day:dates[1],expected_device_id:mediaId}]]);
+ assert.equal(background.filter(([type])=>type==='list').length,2);
+ other=(await call('login',{name:otherName,password:otherPassword})).data.token;
+ const offline=await (await fetch(base+'/api/home',{headers:{Authorization:'Bearer '+session}})).json();
+ assert.equal(offline.devices.find(item=>item.id===feeder.id).status,'offline');
+ const acquired=(await call('petkit-album',{...options,day:dates[1]})).data;
+ assert.equal(acquired.selected.review,'original');
+ assert.equal(acquired.autoHighlights.enabled,true);
+ assert.equal(acquired.autoHighlights.state,'ok');
+ assert.equal(acquired.autoHighlights.saved,1);
+ assert.ok(acquired.autoHighlights.lastChecked>=autoTime);
+ const otherAcquired=(await call('petkit-album',{...options,device:otherFeeder.id,day:dates[1]},other)).data;
+ assert.equal(otherAcquired.selected.review,'original');
+ assert.equal(otherAcquired.autoHighlights.saved,2);
+ assert.equal(requests.length,autoStart+background.length);
 });
 
 test('device controls obey capability flags, advertised values and entity types',()=>{

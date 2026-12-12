@@ -65,8 +65,8 @@ test('new clients request photo dates and can still use a video-only server resp
   assert.match(html,/全部 2.*宠物到访 1.*进食 1.*出粮 0/);
   assert.match(html,/进食 · 视频/);
   const legacyReview=run('petReviewView(petAlbum.selected)');
-  assert.match(legacyReview,/当天尚未归档小佩原版/);
-  assert.doesNotMatch(legacyReview,/小佩每日精彩|data-pet="make-review"/);
+  assert.match(legacyReview,/小佩每日精彩.*当天暂无已归档的成片/s);
+  assert.doesNotMatch(legacyReview,/每日自动获取|data-pet="preview"/);
   assert.equal(run('petHighlightsView()'),'');
 });
 
@@ -88,22 +88,37 @@ test('MAX2 filter replacement still asks before sending the existing action',asy
   assert.deepEqual(requests,[{route:'petkit-action',payload:{device:1,action:'filter'}}]);
 });
 
-test('imported highlights and archived local reviews play separately on the same day',()=>{
+test('only imported Petkit highlights are shown or played with legacy album responses',()=>{
   const plays=[];
   const run=renderer({native:{playPetkitPlaylist(value){plays.push(JSON.parse(value)[0]);}}});
-  const local=run("petReviewView({day,review:'review',canReview:true,reviewState:'working'})");
-  assert.match(local,/本地回顾.*播放本地回顾/s);
-  assert.match(local,/当天尚未归档小佩原版/);
-  assert.doesNotMatch(local,/小佩每日精彩|制作本地回顾|正在制作/);
+  const local=run("petReviewView({day,review:'review',cover:true,canReview:true,reviewState:'working'})");
+  assert.match(local,/小佩每日精彩.*当天暂无已归档的成片/s);
+  assert.doesNotMatch(local,/本地回顾|data-pet-cover|data-pet="preview"|正在制作/);
 
   run("petAlbum.selected={day,review:'original',archiveReview:{name:'review',source:'legacy-local'}}");
   const both=run('petReviewView(petAlbum.selected)');
-  assert.match(both,/小佩每日精彩.*data-name="original".*本地回顾.*data-name="review"/s);
+  assert.match(both,/小佩每日精彩.*data-name="original"/s);
+  assert.doesNotMatch(both,/本地回顾|data-name="review"/);
   run("petOpenPlayer(d,'original');petOpenPlayer(d,'review')");
   assert.deepEqual(plays.map(({label,path})=>[label,path]),[
     ['小佩每日精彩',`petkit-media/1/${day}/original`],
-    ['本地回顾',`petkit-media/1/${day}/review`],
   ]);
+});
+
+test('daily synchronization status is displayed only when provided by the server',()=>{
+  const run=renderer();
+  assert.equal(run('petAutoHighlightsView()'),'');
+  run("petAlbum.autoHighlights={enabled:true,lastChecked:Date.parse(day+'T00:00:00Z'),state:'ok',saved:2}");
+  assert.match(run('petAutoHighlightsView()'),/北京时间 08:00.*上次检查.*08:00.*本轮已归档 2 条/s);
+  run("Object.assign(petAlbum.autoHighlights,{state:'partial',saved:1})");
+  assert.match(run('petAutoHighlightsView()'),/归档 1 条.*部分成片未能同步.*手动同步/s);
+  run("Object.assign(petAlbum.autoHighlights,{state:'error',saved:0})");
+  assert.match(run('petAutoHighlightsView()'),/最近检查失败.*手动同步/);
+  run("Object.assign(petAlbum.autoHighlights,{state:'waiting',lastChecked:null})");
+  assert.match(run('petAutoHighlightsView()'),/等待检查/);
+  assert.doesNotMatch(run('petAutoHighlightsView()'),/上次检查/);
+  run('petAlbum.autoHighlights.enabled=false');
+  assert.match(run('petAutoHighlightsView()'),/暂不可用.*检查 Home Assistant/);
 });
 
 test('only the Android bridge can offer the official Petkit app from the album',async()=>{

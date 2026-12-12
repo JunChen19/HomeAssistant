@@ -20,6 +20,7 @@ import {getXiaomiPlugUsage,getXiaomiPlugRecorderStatistics} from './xiaomi-plug-
 import {cameraLiveFrame,dayMs,dayOffset,feedingPlan,localDay,mealRequest,mealTimeline,petkitControlAvailable,validDay} from './petkit.mjs';
 import {createPetkitLive,petkitLiveCookie,petkitLivePath} from './petkit-live.mjs';
 import {createPetkitAlbum,petkitThumbnail,servePetkitAsset} from './petkit-album.mjs';
+import {createPetkitAutoHighlights} from './petkit-auto-highlights.mjs';
 import {chooseVoiceAction,validateDeepSeekKey} from './voice-deepseek.mjs';
 import {guardedAction,localBatch,petCare} from './voice-actions.mjs';
 import {guideVoice,pageVoice,voiceSummary} from './voice-guide.mjs';
@@ -295,6 +296,7 @@ async function poll(uid,force=false){
       if(b.error)event(uid,null,'recovery','家庭数据源已恢复','设备监控已继续。');
       run("UPDATE bridge SET last_ok=?,error='' WHERE uid=?",now(),uid);db.exec('COMMIT');
     }catch(e){db.exec('ROLLBACK');throw e;}wake(uid);
+    if(snapshot)startPetkitAutoHighlights();
     if(washers.length||snapshot){
       const current=()=>one('SELECT secret FROM bridge WHERE uid=?',uid)?.secret===b.secret;
       const readHistory=async path=>{
@@ -474,7 +476,8 @@ async function voiceCommand(res,uid,sessionHash,{text,followUp,conversationId=''
       return {text,reply:'候选说法中有否定或取消的意思，没有执行。请重新说明。',followUp:false};
     if(/^(?:算了|取消|不用了|算啦|先不|不确认|取消操作)[。！! ]*$/u.test(text))
       return {text,reply:'已取消待处理的请求。',followUp:false};
-    const page=pageVoice({text,devices,previous:prior?.state,canOpenPetkitApp:canOpenPetkitApp===true});
+    const page=pageVoice({text,devices,previous:prior?.state,canOpenPetkitApp:canOpenPetkitApp===true,
+      autoHighlightsFor:device=>voiceAutoHighlights(uid,device)});
     if(page)return respond(page);
     if(/^\d+ · /.test(text)&&!prior?.state?.pick&&!prior?.state?.petPick&&!prior?.state?.rockPick)return {text,reply:'请重新选择设备。',followUp:false};
     if((restricted(text)&&!/^别扫了[。！! ]*$/.test(text))||/别给|别喂|别出粮|不要|暂不|先不|稍后|晚点|分钟后|小时后|今晚再|等会|假设|要是/.test(text))
@@ -988,7 +991,9 @@ function haHasService(services,{domain,service}){
 const listHighlightsService={domain:'nesthub_petkit',service:'list_highlights'};
 const syncHighlightsService={domain:'nesthub_petkit',service:'download_highlights'};
 const highlightStatuses=new Set(['ready','expired','unavailable','unsupported']);
-const highlightsInFlight=new Set();
+let highlightDownloadActive=false;
+const automaticHighlightAvailability=new Map();
+const autoHighlightsUnavailable={enabled:false,lastChecked:null,state:'waiting',saved:0};
 
 function petkitHighlightTarget(entry){
   const {uid,device,profile,sourceKey}=entry;
@@ -1002,33 +1007,51 @@ function petkitHighlightTarget(entry){
   if(camera.hidden_by||camera.translation_key!=='camera'||!catalog.registry.configEntries.some(
     config=>config.entry_id===camera.config_entry_id&&config.domain==='petkit'&&config.state==='loaded'))
     fail(409,'小佩相机授权已变化，请同步后重试。');
-  return {uid,device,b,entity,mediaId,sourceKey};
+  const identity=digest(JSON.stringify([b.url,b.secret,sourceKey,mediaId]));
+  return {uid,device,b,entity,mediaId,sourceKey,identity,entry};
 }
 
 async function petkitHighlightServices(target,timeout){
   const directory=await lstat(albumSource).catch(()=>null);
   if(!directory?.isDirectory())fail(409,'小佩共享媒体目录暂不可用。');
   await access(albumSource,constants.R_OK|constants.X_OK).catch(()=>fail(409,'小佩共享媒体目录暂不可用。'));
+  recheckPetkitHighlightTarget(target);
   const services=await haServices(target.b.url,bridgeToken(target.b),timeout);
   if(!services)fail(502,'无法核对 Home Assistant 的小佩服务，请检查连接和授权。');
   return services;
 }
 
 async function petkitHighlightCapabilities(entry){
+  let target;
   try{
-    const services=await petkitHighlightServices(petkitHighlightTarget(entry),1200);
-    return {canListHighlights:haHasService(services,listHighlightsService),
-      canSyncOriginal:haHasService(services,syncHighlightsService)};
-  }catch{return {canListHighlights:false,canSyncOriginal:false};}
+    target=petkitHighlightTarget(entry);
+    const services=await petkitHighlightServices(target,1200);
+    const capabilities=highlightCapabilities(target,services);
+    return {...capabilities,autoHighlights:capabilities.canListHighlights&&capabilities.canSyncOriginal?
+      {enabled:true,...petkitAutoHighlights.status(target)}:autoHighlightsUnavailable};
+  }catch{
+    if(target)automaticHighlightAvailability.delete(target.device);
+    return {canListHighlights:false,canSyncOriginal:false,autoHighlights:autoHighlightsUnavailable};
+  }
 }
 
-function recheckPetkitHighlightTarget(target,sessionHash){
+function highlightCapabilities(target,services){
+  recheckPetkitHighlightTarget(target);
+  const canListHighlights=haHasService(services,listHighlightsService),canSyncOriginal=haHasService(services,syncHighlightsService);
+  automaticHighlightAvailability.set(target.device,{identity:target.identity,enabled:canListHighlights&&canSyncOriginal});
+  return {canListHighlights,canSyncOriginal};
+}
+
+function recheckPetkitHighlightTarget(target){
+  const current=petkitHighlightTarget(petkitDevice(target.uid,target.device,'feeder'));
+  if(current.identity!==target.identity||current.entity!==target.entity)
+    fail(409,'小佩设备或授权已变化，请同步后重试。');
+}
+
+function authorizePetkitHighlightRequest(target,sessionHash){
   if(!one('SELECT 1 FROM sessions WHERE token=? AND uid=? AND until>?',sessionHash,target.uid,now()))
     fail(401,'请重新登录家庭账号。');
-  const current=petkitHighlightTarget(petkitDevice(target.uid,target.device,'feeder'));
-  if(current.b.url!==target.b.url||current.b.secret!==target.b.secret||current.sourceKey!==target.sourceKey||
-    current.entity!==target.entity||current.mediaId!==target.mediaId)
-    fail(409,'小佩设备或授权已变化，请同步后重试。');
+  recheckPetkitHighlightTarget(target);
 }
 
 async function petkitHighlightResponse(target,command,payload,timeout){
@@ -1061,13 +1084,10 @@ async function petkitHighlightResponse(target,command,payload,timeout){
   return result;
 }
 
-async function listPetkitHighlights(entry,sessionHash){
-  const target=petkitHighlightTarget(entry);
-  if(!haHasService(await petkitHighlightServices(target),listHighlightsService))
-    fail(409,'Home Assistant 未启用小佩原版查询。');
-  recheckPetkitHighlightTarget(target,sessionHash);
+async function petkitHighlightDates(target,recheck){
+  recheck();
   const {items}=await petkitHighlightResponse(target,listHighlightsService,{entity_id:target.entity},10000);
-  recheckPetkitHighlightTarget(target,sessionHash);
+  recheck();
   if(!Array.isArray(items)||items.length>100)fail(502,'Home Assistant 返回的小佩原版列表无效。');
   const today=localDay(now()),days=new Map();
   for(const item of items){
@@ -1075,42 +1095,113 @@ async function listPetkitHighlights(entry,sessionHash){
     if(!validDay(day)||day>today||!highlightStatuses.has(status))continue;
     days.set(day,days.has(day)&&days.get(day)!==status?'unavailable':status);
   }
-  const recent=[...days].sort(([a],[b])=>b.localeCompare(a)).slice(0,7);
+  return [...days].sort(([a],[b])=>b.localeCompare(a)).slice(0,7);
+}
+
+async function listPetkitHighlights(entry,sessionHash){
+  const target=petkitHighlightTarget(entry);
+  if(!haHasService(await petkitHighlightServices(target),listHighlightsService))
+    fail(409,'Home Assistant 未启用小佩原版查询。');
+  const recheck=()=>authorizePetkitHighlightRequest(target,sessionHash);
+  const recent=await petkitHighlightDates(target,recheck);
   const visible=await Promise.all(recent.map(async([day,status])=>({
     day,status,...(await album.asset(entry,day,'original')&&{archived:true}),
   })));
-  recheckPetkitHighlightTarget(target,sessionHash);
+  recheck();
   return {items:visible};
+}
+
+async function downloadPetkitHighlight(target,day,recheck,background=false){
+  if(highlightDownloadActive)return 'busy';
+  highlightDownloadActive=true;
+  try{
+    recheck();
+    const entry={...target.entry,mediaId:target.mediaId};
+    // Each background target has already proved access to this date through its own HA authorization.
+    const archived=background?await album.importOriginal(entry,day):await album.asset(entry,day,'original');
+    recheck();
+    if(archived)return 'ready';
+    const result=await petkitHighlightResponse(target,syncHighlightsService,
+      {entity_id:target.entity,day,expected_device_id:target.mediaId},28000);
+    recheck();
+    if(result.day!==day)fail(502,'Home Assistant 返回的小佩原版日期与请求不匹配。');
+    if(result.status!=='saved'&&result.status!=='exists')
+      return ['expired','unavailable','unsupported'].includes(result.status)?result.status:'failed';
+    const archive=album.importOriginal(entry,day)
+      .catch(()=>fail(502,'小佩原版暂时无法归档，请稍后重试。'));
+    const ready=await (background?archive:Promise.race([archive,delay(4000,null,{ref:false})]));
+    recheck();
+    return ready?'ready':'pending';
+  }finally{highlightDownloadActive=false;}
 }
 
 async function syncPetkitHighlight(entry,day,sessionHash){
   if(!validDay(day)||day>localDay(now()))fail(400,'请选择有效的小佩原版日期。');
   const target=petkitHighlightTarget(entry);
-  const key=target.b.url+'|'+target.entity+'|'+day;
-  if(highlightsInFlight.has(key))fail(409,'该日期的小佩原版正在同步。');
-  highlightsInFlight.add(key);
-  try{
-    if(!haHasService(await petkitHighlightServices(target),syncHighlightsService))
-      fail(409,'Home Assistant 未启用小佩原版同步。');
-    recheckPetkitHighlightTarget(target,sessionHash);
-    const archived=await album.asset(entry,day,'original');
-    recheckPetkitHighlightTarget(target,sessionHash);
-    if(archived)return 'ready';
-    const result=await petkitHighlightResponse(target,syncHighlightsService,
-      {entity_id:target.entity,day,expected_device_id:target.mediaId},28000);
-    recheckPetkitHighlightTarget(target,sessionHash);
-    if(result.day!==day)fail(502,'Home Assistant 返回的小佩原版日期与请求不匹配。');
-    if(result.status==='expired')fail(410,'小佩原版已过期，请在小佩 App 查看。');
-    if(result.status==='unavailable')fail(404,'该日期暂无可同步的小佩原版。');
-    if(result.status==='unsupported')fail(409,'该原版来源暂不支持同步，请在小佩 App 下载。');
-    if(result.status!=='saved'&&result.status!=='exists')fail(502,'暂时无法同步小佩原版，请稍后重试。');
-    const archive=album.importOriginal({...entry,mediaId:target.mediaId},day)
-      .catch(()=>fail(502,'小佩原版暂时无法归档，请稍后重试。'));
-    const ready=await Promise.race([archive,delay(4000,null,{ref:false})]);
-    recheckPetkitHighlightTarget(target,sessionHash);
-    return ready?'ready':'pending';
-  }finally{highlightsInFlight.delete(key);}
+  if(!haHasService(await petkitHighlightServices(target),syncHighlightsService))
+    fail(409,'Home Assistant 未启用小佩原版同步。');
+  const result=await downloadPetkitHighlight(target,day,()=>authorizePetkitHighlightRequest(target,sessionHash));
+  if(result==='expired')fail(410,'小佩原版已过期，请在小佩 App 查看。');
+  if(result==='unavailable')fail(404,'该日期暂无可同步的小佩原版。');
+  if(result==='unsupported')fail(409,'该原版来源暂不支持同步，请在小佩 App 下载。');
+  if(result==='busy')fail(409,'另一份小佩原版正在同步，请稍后重试。');
+  if(result==='failed')fail(502,'暂时无法同步小佩原版，请稍后重试。');
+  return result;
 }
+
+function autoHighlightTarget(uid,device){
+  try{return petkitHighlightTarget(petkitDevice(uid,device,'feeder'));}
+  catch{return null;}
+}
+
+function voiceAutoHighlights(uid,device){
+  const target=autoHighlightTarget(uid,device);
+  if(!target)return autoHighlightsUnavailable;
+  const known=automaticHighlightAvailability.get(device);
+  return known?.identity===target.identity&&known.enabled?{enabled:true,...petkitAutoHighlights.status(target)}:
+    autoHighlightsUnavailable;
+}
+
+async function collectPetkitHighlights(target){
+  const recheck=()=>recheckPetkitHighlightTarget(target);
+  const recent=await petkitHighlightDates(target,recheck);
+  let saved=0,retry=false;
+  for(const [day,status] of recent){
+    if(status!=='ready')continue;
+    try{
+      recheck();
+      if(await album.asset(target.entry,day,'original'))continue;
+      const state=await downloadPetkitHighlight(target,day,recheck,true);
+      if(state==='ready')saved++;
+      if(state==='pending'||state==='busy'||state==='failed')retry=true;
+    }catch{
+      retry=true;
+      try{recheck();}catch{break;}
+    }
+  }
+  return {state:retry?'partial':'ok',saved,retry};
+}
+
+const petkitAutoHighlights=createPetkitAutoHighlights(db,{
+  clock:now,
+  targets:()=>albumSource?query(`SELECT uid,device FROM discovered WHERE listed=1 AND source='petkit'
+    AND json_extract(snapshot,'$.petkit.kind')='feeder' ORDER BY uid,device`)
+    .map(({uid,device})=>autoHighlightTarget(uid,device)).filter(Boolean):[],
+  available:async target=>{
+    try{
+      const capabilities=highlightCapabilities(target,await petkitHighlightServices(target));
+      return capabilities.canListHighlights&&capabilities.canSyncOriginal;
+    }catch{
+      automaticHighlightAvailability.delete(target.device);
+      return false;
+    }
+  },
+  run:collectPetkitHighlights,
+});
+function startPetkitAutoHighlights(){
+  void petkitAutoHighlights.wake().catch(error=>console.error('Petkit automatic highlights failed:',error.name));
+}
+setInterval(startPetkitAutoHighlights,30000).unref();
 
 async function controlDevice(uid,{device,entity,control,value,confirmed},authorize){
   if(!Number.isSafeInteger(device)||device<=0||!str(entity,200)||!/^\w+\.\w+$/.test(entity)||!str(control,40))
@@ -1301,7 +1392,7 @@ async function petkitCamera(uid,device){
   return {src:'data:image/jpeg;base64,'+image.toString('base64'),captured:now()};
 }
 
-const mediaPath=/^\/api\/petkit-media\/(\d{1,16})\/(\d{4}-\d{2}-\d{2})\/(clip-\d{10}|photo-\d{10}|thumb-\d{10}|original|review|cover)(\/download)?$/;
+const mediaPath=/^\/api\/petkit-media\/(\d{1,16})\/(\d{4}-\d{2}-\d{2})\/(clip-\d{10}|photo-\d{10}|thumb-\d{10}|original|cover)(\/download)?$/;
 const thumbnailScope=device=>`/api/petkit-media/${device}/thumbnails`;
 const albumDayScope=(device,day)=>`/api/petkit-media/${device}/${day}/album`;
 const mediaSignature=(prefix,path)=>createHmac('sha256',key).update('petkit-media|'+prefix+'|'+path).digest('hex');
@@ -1471,7 +1562,7 @@ const server=http.createServer(async(req,res)=>{
   }
   if(post&&path==='/api/petkit-ticket'){
     const entry=petkitDevice(uid,p.device,'feeder');
-    if(typeof p.name!=='string'||!await album.asset(entry,p.day,p.name))fail(404,'此文件暂不可用或已到期。');
+    if(typeof p.name!=='string'||p.name==='review'||!await album.asset(entry,p.day,p.name))fail(404,'此文件暂不可用或已到期。');
     return send(200,{ticket:issueMediaTicket(sessionHash,`/api/petkit-media/${p.device}/${p.day}/${p.name}`)});
   }
   if(post&&path==='/api/sync'){

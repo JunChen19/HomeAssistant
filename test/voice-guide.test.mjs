@@ -37,7 +37,7 @@ test('choose between cameras before confirming and never route to a different na
   assert.equal(pageVoice({text:'打开另一台实时画面',devices:[feeder,{...second,petkit:null}]}).state,undefined);
 });
 test('album, map, history and plan use only fixed local destinations',()=>{
-  for(const [kind,text,extra] of [['album','查看每日回顾',{}],['map','打开清扫地图',{roborock:{kind:'vacuum',map:{}}}],['history','打开洗护记录',{roborock:{kind:'washer'}}],['plan','修改喂食计划',{petkit:{kind:'feeder',plan:{}}}]]){
+  for(const [kind,text,extra] of [['pet_highlights','查看每日回顾',{}],['map','打开清扫地图',{roborock:{kind:'vacuum',map:{}}}],['history','打开洗护记录',{roborock:{kind:'washer'}}],['plan','修改喂食计划',{petkit:{kind:'feeder',plan:{}}}]]){
     const devices=[{...feeder,...extra}];
     const ask=pageVoice({text,devices});
     assert.equal(ask.navigate,undefined);
@@ -143,4 +143,26 @@ test('highlight lookup and sync voice requests only confirm navigation to the al
     assert.deepEqual(pageVoice({text:'确认',devices,previous:ask.state}).navigate,{kind,device:1});
     assert.equal(pageVoice({text:'确认',devices:[],previous:ask.state}).navigate,undefined);
   }
+});
+
+test('daily highlights status reads cached authorized results and never starts navigation or a sync',()=>{
+  const calls=[];
+  let state={enabled:true,lastChecked:Date.parse('2026-12-13T00:00:00Z'),state:'ok',saved:2};
+  const autoHighlightsFor=id=>{calls.push(id);return state;};
+  const read=(text='查询粮机的每日精彩同步状态',authorized=devices)=>pageVoice({text,devices:authorized,autoHighlightsFor});
+  const result=read();
+  assert.match(result.reply,/上次检查为北京时间.*08:00.*本轮已归档 2 条/);
+  assert.equal(result.navigate,undefined);
+  assert.equal(result.state,undefined);
+  state={...state,state:'partial',saved:1};
+  assert.match(read('上次每日精彩自动获取状态').reply,/本轮已归档 1 条.*部分成片未能同步/);
+  state={...state,state:'error',saved:0};
+  assert.match(read('每日精彩同步结果').reply,/最近检查失败.*手动同步/);
+  state={enabled:true,lastChecked:null,state:'waiting',saved:0};
+  assert.match(read('自动获取小佩每日精彩状态').reply,/等待自动检查/);
+  state=undefined;
+  assert.match(read().reply,/暂未提供.*自动获取状态/);
+  assert.equal(read('每日精彩同步状态',[]).navigate,undefined);
+  assert.doesNotMatch(read('查看本地回顾').reply,/跳转/);
+  assert.deepEqual(calls,[1,1,1,1,1]);
 });

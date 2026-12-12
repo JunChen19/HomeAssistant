@@ -115,7 +115,7 @@ test('Petkit archive normalizes old and new clips, handles Shanghai midnight and
     await album.refresh();
     const result=album.overview(entry);
     assert.equal(result.state,'ready');
-    assert.deepEqual(result.days.map(row=>[row.day,row.review,row.clips.length]),[['2026-11-30',null,1],['2026-11-29','review',3]]);
+    assert.deepEqual(result.days.map(row=>[row.day,row.review,row.clips.length]),[['2026-11-30',null,1],['2026-11-29',null,3]]);
     assert.deepEqual(result.days[1].clips.map(clip=>clip.stamp),[aviStamp,Date.parse('2026-11-29T14:00:00Z'),oldStamp]);
     assert.equal(result.days[1].clips[0].eventType,'eat');
     const thumbName='thumb-'+aviStamp/1000;
@@ -126,21 +126,20 @@ test('Petkit archive normalizes old and new clips, handles Shanghai midnight and
     assert.deepEqual([...jpeg.subarray(0,3)],[255,216,255]);
     assert.deepEqual(await album.thumbnail(entry,'2026-11-29',thumbName),thumbnail);
     assert.equal(await album.thumbnail({...entry,device:4},'2026-11-29',thumbName),null);
-    const recap=await album.asset(entry,'2026-11-29','review');
-    const cover=await album.asset(entry,'2026-11-29','cover');
-    assert(cover?.size>100);
-    const buffer=await readFile(recap.filename);
+    const event=await album.asset(entry,'2026-11-29',oldClip);
+    const buffer=await readFile(event.filename);
     assert.equal(buffer.subarray(4,8).toString(),'ftyp');
-    assert.deepEqual(album.overview(entry,{calendar:true,eventPhotos:true,day:'2026-11-29'}).selected.archiveReview,
-      {name:'review',source:'event-video'});
-    const http=createServer((req,res)=>req.url==='/thumbnail'?servePetkitAsset(req,res,thumbnail,false):servePetkitAsset(req,res,recap,true));
+    assert.equal(await album.asset(entry,'2026-11-29','review'),null);
+    assert.equal(await album.asset(entry,'2026-11-29','cover'),null);
+    await assert.rejects(readFile(join(oldDir,'review.mp4')),{code:'ENOENT'});
+    const http=createServer((req,res)=>req.url==='/thumbnail'?servePetkitAsset(req,res,thumbnail,false):servePetkitAsset(req,res,event,true));
     await new Promise(done=>http.listen(0,'127.0.0.1',done));
     try{
       const url=`http://127.0.0.1:${http.address().port}`;
       const stream=await fetch(url,{headers:{Range:'bytes=4-7'}});
       assert.equal(stream.status,206);
       assert.equal(stream.headers.get('content-range'),`bytes 4-7/${buffer.length}`);
-      assert.match(stream.headers.get('content-disposition'),/daily-review-2026-11-29\.mp4/);
+      assert.equal(stream.headers.get('content-disposition'),`attachment; filename="${oldClip}-2026-11-29.mp4"`);
       assert.equal(await stream.text(),'ftyp');
       assert.equal((await fetch(url,{headers:{Range:'bytes=-0'}})).status,416);
       const photo=await fetch(url+'/thumbnail');
@@ -149,7 +148,8 @@ test('Petkit archive normalizes old and new clips, handles Shanghai midnight and
     }finally{await new Promise(done=>http.close(done));}
     await saveClip('2026-11-29T14:15:00Z');
     await album.refresh();
-    assert.deepEqual(await readFile(recap.filename),buffer);
+    assert.deepEqual(await readFile(event.filename),buffer);
+    await assert.rejects(readFile(join(oldDir,'review.mp4')),{code:'ENOENT'});
     const orig=join(src,'petkit-vlog',entry.mediaId);
     await mkdir(orig,{recursive:true});
     const importPath=join(orig,'2026-11-29.mp4');
@@ -157,6 +157,7 @@ test('Petkit archive normalizes old and new clips, handles Shanghai midnight and
     await utimes(importPath,new Date('2026-11-29T13:00:00Z'),new Date('2026-11-29T13:00:00Z'));
     await album.refresh();
     assert.equal(album.overview(entry).days[1].review,'original');
+    assert.ok((await album.asset(entry,'2026-11-29','cover'))?.size>100);
     await rm(src,{recursive:true});
     clock=Date.parse('2027-03-01T01:00:00Z');
     await album.refresh();
