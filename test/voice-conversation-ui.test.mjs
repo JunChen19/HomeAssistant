@@ -68,3 +68,20 @@ test('swiping cancels a recognition result deferred until the finger lifts', () 
   assert.equal(requests, 0);
   assert.equal(runInContext('deferredVoiceResult', context), undefined);
 });
+
+test('the mobile voice destination opens Petkit only for the current foreground conversation', async() => {
+  let opened=0;
+  const context=createContext({
+    window:{},
+    document:{hidden:false},
+    native:{openPetkitApp(){opened++;}},
+  });
+  const run=script=>runInContext(script,context);
+  run(source);
+  run('voicePage={};voiceConversation={};');
+  await run("openVoiceDestination({kind:'petkit_app'},voiceConversation,{})");
+  await run("document.hidden=true;openVoiceDestination({kind:'petkit_app'},voiceConversation,voicePage)");
+  assert.equal(opened,0);
+  await run("document.hidden=false;openVoiceDestination({kind:'petkit_app'},voiceConversation,voicePage)");
+  assert.equal(opened,1);
+});

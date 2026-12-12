@@ -1,8 +1,9 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {execFile} from 'node:child_process';
-import {constants,createReadStream} from 'node:fs';
-import {lstat,mkdir,mkdtemp,open,readdir,rename,rm,writeFile} from 'node:fs/promises';
+import {constants,createReadStream,createWriteStream} from 'node:fs';
+import {link,lstat,mkdir,open,readdir,rename,rm,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
+import {pipeline} from 'node:stream/promises';
 import {promisify} from 'node:util';
 import {dayMs,localDay,validDay} from './petkit.mjs';
 
@@ -13,9 +14,9 @@ const dayName=/^\d{8}$/;
 const eventTypes=['feed','eat','pet'];
 const playbackVersion='mp4-v1:';
 const photoVersion='jpeg-v1:';
-const localReviewVersion='local-v1:';
+const importedVersion='source-mp4-v1:';
+const legacyReviewVersion='local-v1:';
 const maxPhotoBytes=8*1024*1024;
-const maxReviewItems=30;
 const noFollow=constants.O_RDONLY|constants.O_NOFOLLOW;
 export const petkitThumbnail=/^thumb-\d{10}$/;
 const missing=e=>e?.code==='ENOENT'||e?.code==='ENOTDIR';
@@ -27,6 +28,7 @@ const extension=key=>key==='cover'||key.startsWith('photo-')||petkitThumbnail.te
 const sameFile=(first,second)=>second?.isFile()&&first.dev===second.dev&&first.ino===second.ino&&
   first.size===second.size&&first.mtimeMs===second.mtimeMs;
 const versionHash=items=>createHash('sha256').update(JSON.stringify(items)).digest('hex');
+const videoSignature=({day,name,stamp,version})=>({day,name,stamp,version});
 
 async function archiveDirectory(root,{uid,device,day},create=false){
   if(!Number.isSafeInteger(uid)||uid<1||!Number.isSafeInteger(device)||device<1||!validDay(day))return false;
@@ -51,10 +53,8 @@ export function createPetkitAlbum(db,{root,source,deviceRows,command='ffmpeg',cl
     device INTEGER PRIMARY KEY REFERENCES devices(id), started TEXT NOT NULL, scanned INTEGER NOT NULL, state TEXT NOT NULL
   );`);
   let active=null;
-  let manualReview=null;
-  const automaticReviews=new Set();
-  const reviewFailures=new Map();
   const failedVideoInputs=new Map();
+  const originalImports=new Map();
   let thumbnailQueue=Promise.resolve();
   const thumbnails=new Map();
   const rows=(device,day)=>db.prepare('SELECT day,name,stamp,version,event_type AS eventType FROM petkit_media WHERE device=? AND day=? ORDER BY stamp,name').all(device,day);
@@ -140,21 +140,77 @@ export function createPetkitAlbum(db,{root,source,deviceRows,command='ffmpeg',cl
     return true;
   }
 
+  function archiveOriginal(input,entry,observed,budget,atomicSource=false){
+    const key=file(entry,'original');
+    let activeImport=originalImports.get(key);
+    if(!activeImport){
+      activeImport=storeOriginal(input,entry,observed,budget,atomicSource).finally(()=>originalImports.delete(key));
+      originalImports.set(key,activeImport);
+    }
+    return activeImport;
+  }
+
+  async function storeOriginal(input,entry,observed,budget,atomicSource){
+    const source=await info(input);
+    if(!source?.isFile()||source.size<32||!atomicSource&&observed-source.mtimeMs<15000||
+      !await archiveDirectory(root,entry,true))return;
+    const dest=file(entry,'original');
+    const saved=await info(dest);
+    if(saved&&!saved.isFile())return;
+    if(saved&&indexedVersion.get(entry.device,entry.day,'original'))return;
+    if(budget.video<=0)return;
+    const version=importedVersion+`${source.size}:${source.mtimeMs}`;
+    const failed=failedVideoInputs.get(input);
+    if(failed?.version===version&&observed-failed.at<10*60000)return;
+    budget.video--;
+    const temporary=dest+'.'+randomUUID()+'.part.mp4';
+    try{
+      if(!saved){
+        const handle=await open(input,noFollow);
+        try{
+          if(!sameFile(source,await handle.stat()))return;
+          await pipeline(handle.createReadStream({autoClose:false}),createWriteStream(temporary,{mode:0o600,flags:'wx'}));
+          if(!sameFile(source,await handle.stat())||!sameFile(source,await info(input)))return;
+        }finally{await handle.close();}
+      }
+      // Read the MP4 packets without decoding or writing a different playable copy.
+      await encode(['-xerror','-protocol_whitelist','file','-f','mov','-i',saved?dest:temporary,
+        '-map','0:v:0','-map','0:a?','-c','copy','-f','null','-'],60000);
+      if(saved){
+        if(!sameFile(saved,await info(dest)))return;
+      }else await link(temporary,dest);
+      upsert.run(entry.device,entry.day,'original',0,saved?importedVersion+`${saved.size}:${saved.mtimeMs}`:version,'');
+      failedVideoInputs.delete(input);
+    }catch(error){
+      failedVideoInputs.set(input,{version,at:observed});
+      if(failedVideoInputs.size>256)failedVideoInputs.delete(failedVideoInputs.keys().next().value);
+      throw error;
+    }finally{await rm(temporary,{force:true});}
+  }
+
+  async function importOriginal(entry,day){
+    const existing=await asset(entry,day,'original');
+    if(existing)return existing;
+    if(!source||!validDay(day)||day>localDay(clock())||!/^\d{1,18}$/.test(entry.mediaId||''))return null;
+    const originals=join(source,'petkit-vlog'),directory=join(originals,entry.mediaId);
+    for(const folder of [source,originals,directory])if(!(await info(folder))?.isDirectory())return null;
+    // The HA bridge has already atomically promoted the source file for this date.
+    await archiveOriginal(join(directory,day+'.mp4'),{...entry,day},clock(),{video:1},true);
+    return asset(entry,day,'original');
+  }
+
   async function encode(args,timeout=600000){
     await ffmpeg(command,['-nostdin','-hide_banner','-loglevel','error','-y',...args],{timeout,killSignal:'SIGKILL',windowsHide:true});
   }
 
   async function renderAutomaticReview(entry){
     const all=rows(entry.device,entry.day);
-    const original=all.find(row=>row.name==='original'&&row.version.startsWith(playbackVersion));
+    const original=all.find(row=>row.name==='original');
     const saved=all.find(row=>row.name==='review');
-    if(!original&&saved?.version.startsWith(localReviewVersion))return;
     const clips=all.filter(row=>row.name.startsWith('clip-')&&row.version.startsWith(playbackVersion));
-    if(!original&&!clips.length)return;
+    if(!original&&!saved&&!clips.length)return;
     if(!await archiveDirectory(root,entry))return;
-    // Keep legacy clip-based signatures stable for existing archived reviews.
-    const legacyRow=({day,name,stamp,version})=>({day,name,stamp,version});
-    const signature=versionHash(original?legacyRow(original):clips.map(legacyRow));
+    const signature=original?versionHash(videoSignature(original)):saved?.version??versionHash(clips.map(videoSignature));
     const output=original?'original':'review';
     const cover=file(entry,'cover');
     const review=file(entry,output);
@@ -162,95 +218,24 @@ export function createPetkitAlbum(db,{root,source,deviceRows,command='ffmpeg',cl
     const prefix=join(directory,'.'+randomUUID());
     const tempVideo=prefix+'.mp4',list=prefix+'.txt',tempCover=prefix+'.jpg';
     try{
-      if(!original&&(saved?.version!==signature||!(await info(review))?.isFile())){
+      if(!original&&!saved){
+        if(await info(review))return;
         for(const clip of clips)if(!await asset(entry,entry.day,clip.name))throw Error('Missing archived clip');
-        await writeFile(list,clips.map(clip=>`file '${clip.name}.mp4'`).join('\n')+'\n',{mode:0o600});
+        await writeFile(list,clips.map(clip=>`file '${clip.name}.mp4'`).join('\n')+'\n',{mode:0o600,flag:'wx'});
         await encode(['-protocol_whitelist','file','-f','concat','-safe','1','-i',list,'-map','0:v:0','-map','0:a?','-t','180',
           '-vf','scale=960:540:force_original_aspect_ratio=decrease,pad=960:540:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24',
           '-c:v','libx264','-preset','veryfast','-threads','2','-pix_fmt','yuv420p','-c:a','aac','-movflags','+faststart',tempVideo],90000);
-        await rename(tempVideo,review);
+        await link(tempVideo,review);
         upsert.run(entry.device,entry.day,'review',0,signature,'');
       }
-      if(all.find(row=>row.name==='cover')?.version===signature&&(await info(cover))?.isFile())return;
+      if(await info(cover))return;
       if(!(await info(review))?.isFile())return;
       await encode(['-protocol_whitelist','file','-i',review,'-frames:v','1','-vf','scale=480:-2','-q:v','4',tempCover],30000);
-      await rename(tempCover,cover);
+      await link(tempCover,cover);
       upsert.run(entry.device,entry.day,'cover',0,signature,'');
     }finally{
       await Promise.all([tempVideo,list,tempCover].map(path=>rm(path,{force:true})));
     }
-  }
-
-  function reviewSources(items){
-    const events=new Map();
-    for(const item of items){
-      if(item.name.startsWith('clip-')&&item.version.startsWith(playbackVersion))events.set(item.stamp,item);
-      else if(item.name.startsWith('photo-')&&item.version.startsWith(photoVersion)&&!events.has(item.stamp))events.set(item.stamp,item);
-    }
-    return [...events.values()];
-  }
-
-  async function renderLocalReview(entry,sources,signature){
-    if(!await archiveDirectory(root,entry))throw Error('Missing media directory');
-    const temporary=await mkdtemp(join(dayPath(root,entry),'.review-'));
-    const end=performance.now()+90000;
-    const step=(args,limit)=>{
-      const remaining=Math.floor(end-performance.now());
-      if(remaining<=0)throw Error('Petkit review timed out');
-      return encode(args,Math.min(limit,remaining));
-    };
-    const segments=[];
-    try{
-      for(const source of sources){
-        const input=await asset(entry,entry.day,source.name);
-        if(!input)throw Error('Missing review asset');
-        const photo=source.name.startsWith('photo-');
-        const segment=`segment-${segments.length}.mp4`;
-        await step(['-xerror','-protocol_whitelist','file','-max_pixels','16777216','-threads','1',
-          ...(photo?['-f','image2','-pattern_type','none','-loop','1','-framerate','24']:['-f','mov']),
-          '-i',input.filename,'-map','0:v:0','-an','-t',photo?'2':'6',
-          '-filter_threads','1','-vf','scale=960:540:force_original_aspect_ratio=decrease,pad=960:540:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24',
-          '-c:v','libx264','-preset','veryfast','-threads','1','-pix_fmt','yuv420p',join(temporary,segment)],15000);
-        segments.push(segment);
-      }
-      const list=join(temporary,'inputs.txt'),video=join(temporary,'review.mp4'),cover=join(temporary,'cover.jpg');
-      await writeFile(list,segments.map(name=>`file '${name}'`).join('\n')+'\n',{mode:0o600});
-      await step(['-protocol_whitelist','file','-f','concat','-safe','1','-i',list,'-an','-c:v','copy','-movflags','+faststart',video],15000);
-      await step(['-protocol_whitelist','file','-i',video,'-frames:v','1','-vf','scale=480:-2','-q:v','4',cover],8000);
-      if(indexedVersion.get(entry.device,entry.day,'original'))return;
-      await rename(video,file(entry,'review'));
-      upsert.run(entry.device,entry.day,'review',0,signature,'');
-      await rename(cover,file(entry,'cover'));
-      upsert.run(entry.device,entry.day,'cover',0,signature,'');
-    }finally{await rm(temporary,{recursive:true,force:true});}
-  }
-
-  async function requestReview(entry,day){
-    if(!validDay(day)||day>localDay(clock()))return 'invalid';
-    const all=rows(entry.device,day);
-    if(all.some(item=>item.name==='original'))return 'original';
-    const items=reviewSources(all);
-    if(!items.length)return 'empty';
-    // Sample the chronological sequence from the first to the last event.
-    const sources=items.length<=maxReviewItems?items:Array.from({length:maxReviewItems},(_,i)=>
-      items[Math.round(i*(items.length-1)/(maxReviewItems-1))]);
-    const signature=localReviewVersion+versionHash(sources.map(({name,version})=>
-      [name,name.startsWith('photo-')?version.split(':').at(-1):version]));
-    if(all.some(item=>item.name==='review'&&item.version===signature)&&await asset(entry,day,'review')){
-      reviewFailures.delete(entry.device);
-      return 'ready';
-    }
-    if(manualReview)return manualReview.device===entry.device&&manualReview.day===day?'working':'busy';
-    if(automaticReviews.has(entry.device+'/'+day))return 'busy';
-    const failed=reviewFailures.get(entry.device);
-    if(failed?.day===day&&clock()-failed.at<15000)return 'retry';
-    const job={device:entry.device,day};
-    manualReview=job;
-    reviewFailures.delete(entry.device);
-    void renderLocalReview({...entry,day},sources,signature).catch(()=>{
-      reviewFailures.set(entry.device,{day,at:clock()});
-    }).finally(()=>{manualReview=null;});
-    return 'working';
   }
 
   async function warmThumbnails(entry){
@@ -287,6 +272,16 @@ export function createPetkitAlbum(db,{root,source,deviceRows,command='ffmpeg',cl
             }
           }
         }
+        const originalsRoot=join(source,'petkit-vlog');
+        const originals=join(originalsRoot,entry.mediaId);
+        if(inputRoots.length&&(await info(originalsRoot))?.isDirectory()&&(await info(originals))?.isDirectory()){
+          for(const name of (await names(originals,'file')).sort().reverse()){
+            const day=name.slice(0,-4);
+            if(name.endsWith('.mp4')&&validDay(day)&&day<=today){
+              try{await archiveOriginal(join(originals,name),{...entry,day},now,budget);}catch{status='error';}
+            }
+          }
+        }
         folders.sort((a,b)=>Number(!!b.eventType)-Number(!!a.eventType));
         for(const [subdir,extensions,prefix,method] of [
           ['snapshot','jpg|jpeg','photo-',archivePhoto],['video','mp4|avi','clip-',archiveVideo]
@@ -307,34 +302,19 @@ export function createPetkitAlbum(db,{root,source,deviceRows,command='ffmpeg',cl
             }
           }
         }
-        const originalsRoot=join(source,'petkit-vlog');
-        const originals=join(originalsRoot,entry.mediaId);
-        if(inputRoots.length&&(await info(originalsRoot))?.isDirectory()&&(await info(originals))?.isDirectory()){
-          for(const name of await names(originals,'file')){
-            const day=name.slice(0,-4);
-            if(name.endsWith('.mp4')&&validDay(day)&&day<=today)
-              await archive(archiveVideo,join(originals,name),day,'original',0);
-          }
-        }
       }
       const oldVideos=db.prepare(`SELECT day,name,stamp FROM petkit_media WHERE device=? AND version NOT LIKE ?
-        AND (name LIKE 'clip-%' OR name='original')`).all(entry.device,playbackVersion+'%');
+        AND name LIKE 'clip-%'`).all(entry.device,playbackVersion+'%');
       for(const {day,name,stamp} of oldVideos){
         if(validDay(day)&&keys.test(name)&&await archiveDirectory(root,{...entry,day}))
           await archive(archiveVideo,file({...entry,day},name),day,name,stamp);
       }
       await warmThumbnails(entry);
-      const dates=db.prepare(`SELECT DISTINCT media.day FROM petkit_media media WHERE media.device=? AND
-        ((media.day>=? AND media.day<? AND media.name LIKE 'clip-%' AND NOT EXISTS(
-          SELECT 1 FROM petkit_media review WHERE review.device=media.device AND review.day=media.day
-            AND review.name='review' AND review.version LIKE ?)) OR media.name='original')
-        ORDER BY media.day DESC`).all(entry.device,recentFrom,today,localReviewVersion+'%');
+      const dates=db.prepare(`SELECT DISTINCT day FROM petkit_media WHERE device=? AND
+        ((day>=? AND day<? AND name LIKE 'clip-%') OR name='original')
+        ORDER BY day DESC`).all(entry.device,recentFrom,today);
       for(const {day} of dates){
-        if(manualReview?.device===entry.device&&manualReview.day===day)continue;
-        const key=entry.device+'/'+day;
-        automaticReviews.add(key);
         try{await renderAutomaticReview({...entry,day});}catch{status='error';}
-        finally{automaticReviews.delete(key);}
       }
       if(status!=='error'&&db.prepare('SELECT 1 FROM petkit_media WHERE device=? LIMIT 1').get(entry.device))status='ready';
     }catch{status='error';}
@@ -364,21 +344,22 @@ export function createPetkitAlbum(db,{root,source,deviceRows,command='ffmpeg',cl
     if(extended&&requested===yesterday&&!days.includes(yesterday))days.splice(1,0,yesterday);
     const dayDetails=day=>{
       const items=rows(entry.device,day).reverse();
-      const has=name=>items.some(item=>item.name===name);
-      const review=has('original')?'original':has('review')?'review':null;
+      const original=items.find(item=>item.name==='original');
+      const archived=items.find(item=>item.name==='review');
+      const review=original?'original':archived?'review':null;
+      const cover=items.find(item=>item.name==='cover');
       const media=({name,stamp,eventType})=>({name,stamp,eventType});
       const clips=items.filter(item=>item.name.startsWith('clip-')).map(media);
-      const details={day,review,cover:has('cover'),clips};
+      const details={day,review,cover:!!cover&&(!original||cover.version===versionHash(videoSignature(original))),clips};
       if(!extended)return details;
       const photoByStamp=new Map(items.filter(item=>item.name.startsWith('photo-')).map(item=>[item.stamp,item]));
       for(const clip of clips){
         if(!clip.eventType)clip.eventType=photoByStamp.get(clip.stamp)?.eventType||'';
         photoByStamp.delete(clip.stamp);
       }
-      const reviewState=manualReview?.device===entry.device&&manualReview.day===day?'working':
-        reviewFailures.get(entry.device)?.day===day?'error':null;
+      const archiveReview=archived?{name:'review',source:archived.version.startsWith(legacyReviewVersion)?'legacy-local':'event-video'}:null;
       return {...details,photos:[...photoByStamp.values()].map(media),
-        reviewSource:review==='review'?'local':review,canReview:review!=='original'&&reviewSources(items).length>0,reviewState};
+        archiveReview,reviewSource:review==='review'?'local':review,canReview:false,reviewState:null};
     };
     if(!calendar)return {today,scanned,state,days:days.map(dayDetails)};
     const selected=days.includes(requested)?requested:recorded[0]||today;
@@ -436,7 +417,7 @@ export function createPetkitAlbum(db,{root,source,deviceRows,command='ffmpeg',cl
     return pending;
   }
 
-  return {refresh,overview,asset,thumbnail,requestReview};
+  return {refresh,overview,asset,thumbnail,importOriginal};
 }
 
 export function servePetkitAsset(req,res,asset,download){

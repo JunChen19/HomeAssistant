@@ -57,8 +57,9 @@
 .pet-filters{display:flex;flex-wrap:wrap;gap:7px;margin:9px 0 4px}
 .pet-filters button{min-height:44px;padding-inline:9px;font-size:13px;font-variant-numeric:tabular-nums}
 .pet-review h2{margin-bottom:0}
-.pet-review .actions:empty{display:none}
-.pet-media-kind{font-size:13px;background:#e6f0e9;color:#315643;border-radius:999px;padding:3px 9px;white-space:nowrap}
+.pet-highlights ul{list-style:none;margin:8px 0 0;padding:0}
+.pet-highlights time{font-variant-numeric:tabular-nums}
+.pet-highlights small{display:block}
 .pet-video-stage{min-height:65px;touch-action:pan-y}
 .pet-photo-stage img:not([hidden]){aspect-ratio:auto;max-height:70vh}
 .pet-swipe-hint{margin:7px 0 0;text-align:center}

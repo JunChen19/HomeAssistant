@@ -161,6 +161,7 @@ async function sendVoiceTurn(text, alternatives=[], fromCapture=false) {
   const originPage = voicePage;
   const turn = {text};
   const payload = {text, followUp:conversation.followUp, conversationId:conversation.id, requestId:voiceId()};
+  if(typeof native!=='undefined'&&typeof native?.openPetkitApp==='function')payload.canOpenPetkitApp=true;
   const candidates = [...new Set(alternatives.filter(value => typeof value === 'string').map(value => value.trim()))]
     .filter(value => value && value !== text && value.length <= 240).slice(0, 4);
   if (candidates.length) payload.alternatives = candidates;
@@ -200,7 +201,12 @@ async function sendVoiceTurn(text, alternatives=[], fromCapture=false) {
 
 // Only navigate to local, known views. A late response must never reopen a dismissed conversation.
 async function openVoiceDestination({kind,device:id,day}, conversation, originPage) {
-  const albumFilters = {album:'all', pet_eat:'eat', pet_visit:'pet', pet_feed:'feed', pet_review:'all'};
+  if(kind==='petkit_app'){
+    if(!document.hidden&&voicePage&&voicePage===originPage&&conversation===voiceConversation)native?.openPetkitApp?.();
+    return;
+  }
+  const albumFilters = {album:'all', pet_eat:'eat', pet_visit:'pet', pet_feed:'feed', pet_highlights:'all',
+    pet_highlight_list:'all',pet_highlight_sync:'all'};
   if (!Number.isSafeInteger(id) || !Object.hasOwn(albumFilters, kind) &&
       !['camera','pet_live','map','history','plan','plug_usage','detail'].includes(kind)) return;
   await refresh();
@@ -222,8 +228,13 @@ async function openVoiceDestination({kind,device:id,day}, conversation, originPa
     const date = day==='today'||day==='yesterday' ?
       new Date(Date.now()+8*3600000-(day==='yesterday'?86400000:0)).toISOString().slice(0,10) : '';
     await openPetAlbum(current, albumFilters[kind], date);
-    if (kind === 'pet_review' && detail === id && petPage === 'album') {
-      app.querySelector('[data-pet-review]')?.focus();
+    if(detail!==id||petPage!=='album')return;
+    if(kind==='pet_highlights')app.querySelector('[data-pet-review]')?.focus();
+    if(kind==='pet_highlight_list'||kind==='pet_highlight_sync'){
+      const panel=app.querySelector('[data-pet-highlights]');
+      if(kind==='pet_highlight_sync'&&petAlbum?.canSyncOriginal!==true)toast('当前家庭服务暂未提供同步小佩原版。');
+      else if(!panel)toast('当前家庭服务暂未提供小佩成片查询。');
+      (panel||app.querySelector('[data-pet-review]'))?.focus();
     }
     return;
   }

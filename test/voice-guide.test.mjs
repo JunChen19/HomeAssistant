@@ -49,10 +49,10 @@ test('voice keeps explicitly requested Shanghai dates through device selection',
   assert.equal(pageVoice({text:'看看猫',devices}).state.view.kind,'camera');
   const second={...feeder,id:2,name:'另一台',aliases:['另一台']};
   const both=[feeder,second];
-  const pick=pageVoice({text:'制作昨天的每日精彩',devices:both});
+  const pick=pageVoice({text:'查看昨天的小佩每日精彩',devices:both});
   const ask=pageVoice({text:pick.choices[1],devices:both,previous:pick.state});
   assert.match(ask.reply,/昨天/);
-  assert.deepEqual(pageVoice({text:'确认',devices:both,previous:ask.state}).navigate,{kind:'pet_review',device:2,day:'yesterday'});
+  assert.deepEqual(pageVoice({text:'确认',devices:both,previous:ask.state}).navigate,{kind:'pet_highlights',device:2,day:'yesterday'});
   const today=pageVoice({text:'查看今天的进食视频',devices});
   assert.deepEqual(pageVoice({text:'确认',devices,previous:today.state}).navigate,{kind:'pet_eat',device:1,day:'today'});
 });
@@ -79,16 +79,15 @@ test('a negative, conditional or unmatched room cannot propose opening a camera'
 test('Petkit media phrases confirm fixed destinations and require the right device capabilities',()=>{
   const cases=[
     ['看实时视频','pet_live'],['看粮机直播','pet_live'],['看宠物视频','pet_visit'],
-    ['看粮机进食视频','pet_eat'],['打开出粮影像','pet_feed'],['制作每日精彩','pet_review'],
-    ['制作粮机今日的本地回顾','pet_review'],
+    ['看粮机进食视频','pet_eat'],['打开出粮影像','pet_feed'],['看小佩每日精彩','pet_highlights'],
+    ['查看粮机已制作好的每日精彩','pet_highlights'],['打开我制作好的每日精彩','pet_highlights'],
   ];
   for(const [text,kind] of cases){
     const ask=pageVoice({text,devices});
     assert.equal(ask.navigate,undefined);
-    assert.deepEqual(pageVoice({text:'确认',devices,previous:ask.state}).navigate,
-      {kind,device:1,...(kind==='pet_review'&&{day:'today'})});
+    assert.deepEqual(pageVoice({text:'确认',devices,previous:ask.state}).navigate,{kind,device:1});
     assert.equal(pageVoice({text:'确认',devices:[],previous:ask.state}).navigate,undefined);
-    if(kind==='pet_review')assert.match(ask.reply,/点击「制作本地回顾」/);
+    if(kind==='pet_highlights')assert.match(ask.reply,/已导入的小佩原版/);
   }
   const offline={...feeder,status:'offline'};
   const disabled={...feeder,petkit:{...feeder.petkit,switches:{camera:{on:false}}}};
@@ -100,5 +99,48 @@ test('Petkit media phrases confirm fixed destinations and require the right devi
   }
   for(const text of ['不要看实时视频','别制作每日精彩','看书房粮机进食视频','关闭直播']){
     assert.equal(pageVoice({text,devices}).state,undefined);
+  }
+});
+test('requests to make highlights point to the Petkit app without starting work or navigation',()=>{
+  for(const text of ['制作每日精彩','生成昨天的每日精彩','制作粮机今日的本地回顾','帮我做每日精彩','把每日精彩制作出来']){
+    const reply=pageVoice({text,devices});
+    assert.match(reply.reply,/小佩 App 制作.*制作完成后可在小佩 App 播放和下载/);
+    assert.equal(reply.state,undefined);
+    assert.equal(reply.navigate,undefined);
+  }
+  const guide=guideVoice({text:'粮机操作手册',devices});
+  assert.ok(guide.examples.some(text=>text.includes('查看演示粮机的小佩每日精彩')));
+  assert.ok(!guide.examples.some(text=>text.startsWith('制作')));
+  assert.equal(pageVoice({text:'不想制作每日精彩',devices}).state,undefined);
+  assert.match(pageVoice({text:'不想制作每日精彩',devices}).reply,/已取消/);
+  const unavailable=pageVoice({text:'查看小佩每日精彩',devices:[]});
+  assert.match(unavailable.reply,/已授权的对应设备没有提供/);
+  assert.equal(unavailable.state,undefined);
+  assert.equal(unavailable.navigate,undefined);
+});
+test('only an authorized Android voice request can confirm opening the official Petkit app',()=>{
+  const localAndroid={devices,canOpenPetkitApp:true};
+  const ask=pageVoice({text:'制作每日精彩',...localAndroid});
+  assert.equal(ask.navigate,undefined);
+  assert.match(ask.reply,/请在小佩 App 制作.*是否打开小佩 App/s);
+  assert.deepEqual(ask.choices,['确认跳转','取消']);
+  const confirm=(text,opts)=>pageVoice({text,previous:ask.state,...localAndroid,...opts});
+  assert.deepEqual(confirm('确认跳转').navigate,{kind:'petkit_app'});
+  assert.equal(confirm('取消')?.navigate,undefined);
+  assert.equal(confirm('不想打开')?.navigate,undefined);
+  assert.equal(confirm('确认跳转',{devices:[]}).navigate,undefined);
+  assert.equal(confirm('确认跳转',{canOpenPetkitApp:false}).navigate,undefined);
+  assert.equal(pageVoice({text:'制作每日精彩',devices:[],canOpenPetkitApp:true}).state,undefined);
+});
+test('highlight lookup and sync voice requests only confirm navigation to the album',()=>{
+  for(const [text,kind,action] of [
+    ['查询小佩成片','pet_highlight_list','查询小佩成片'],
+    ['同步小佩每日精彩','pet_highlight_sync','同步原版'],
+  ]){
+    const ask=pageVoice({text,devices});
+    assert.match(ask.reply,new RegExp('点击「'+action+'」'));
+    assert.equal(ask.navigate,undefined);
+    assert.deepEqual(pageVoice({text:'确认',devices,previous:ask.state}).navigate,{kind,device:1});
+    assert.equal(pageVoice({text:'确认',devices:[],previous:ask.state}).navigate,undefined);
   }
 });

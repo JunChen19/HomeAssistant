@@ -6,13 +6,15 @@ const petSwitchNames={camera:'摄像头',microphone:'麦克风',nightVision:'夜
  visitNotification:'到访通知',eatNotification:'进食通知',motionNotification:'移动侦测',batteryNotification:'低电量提醒',
  desiccantNotification:'干燥剂提醒',lowWaterNotification:'缺水提醒',systemNotification:'系统提示音',planEnabled:'喂食计划'};
 const petEventNames={all:'全部',pet:'宠物到访',eat:'进食',feed:'出粮'};
+const petReviewTitles={original:'小佩每日精彩',review:'本地回顾'};
+const petHighlightStatuses={ready:'成片可用',expired:'已过期',unavailable:'暂无播放地址',unsupported:'请在小佩 App 查看'};
 const petPowerNames={main_power:'插电供电',on_battery:'备用电池供电',on_battery_low:'备用电池电量低'};
 const petSettingNames={surplusLevel:'食盆余粮检测阈值',eatSensitivity:'进食检测灵敏度',
  visitSensitivity:'到访检测灵敏度',motionSensitivity:'移动检测灵敏度'};
 const petOptionNames={disabled:'关闭',less:'较少',moderate:'适中',full:'较多',low:'低',mid:'中',high:'高'};
 let petPage='device',petAlbum=null,petDate='',petAlbumError='',petVideo=null,petCamera=null,petMeal=null,petFeed=false;
-let petAlbumRequest=null,petFeedRequest=null;
-let petFilter='all',petReviewRequest=null,petReviewTimer=null,petReviewDeadline=null;
+let petAlbumRequest=null,petFeedRequest=null,petHighlights=null;
+let petFilter='all';
 const petClock=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 const petMediaClock=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
 const petDay=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'numeric',day:'numeric'});
@@ -21,8 +23,7 @@ const petStatus=condition=>condition==null?'状态未知':condition?'开启':'�
 function resetPetkitDetail(){
  if(typeof petkitLive!=='undefined')petkitLive.close();
  petPage='device';petAlbum=null;petDate='';petAlbumError='';petVideo=null;petCamera=null;petMeal=null;petFeed=false;
- petAlbumRequest=null;petFeedRequest=null;petFilter='all';petReviewRequest=null;
- clearTimeout(petReviewTimer);clearTimeout(petReviewDeadline);
+ petAlbumRequest=null;petFeedRequest=null;petHighlights=null;petFilter='all';
 }
 function editingPetkit(){
  return typeof petkitLive!=='undefined'&&petkitLive.isFullscreen()||
@@ -71,7 +72,7 @@ function petFeeder(d){
   }).join('')}</div><div class="pet-pair pet-actions">${p.feeding===true&&p.cancelFeed?petButton('cancel-feed-command','停止手动出粮',{disabled:petControlDisabled(d,p.cancelFeed)}):petButton('feed','手动加餐',{primary:true,disabled:!canFeed})}</div>
   ${petFeed?`<form data-pet-form="feed" class="pet-form"><div class="pet-pair"><label>粮仓<select name="hopper" required>${h.map((row,i)=>row.feed?.available?`<option value="${i+1}">${i+1} 号仓</option>`:'').join('')}</select></label><label>份量<select name="amount" required><option value="">选择份量</option>${Array.from({length:10},(_,i)=>`<option value="${i+1}">${i+1} 份</option>`).join('')}</select></label></div><div class="pet-pair pet-actions">${petButton('cancel-feed','取消')}<button class="primary" type="submit">核对并加餐</button></div></form>`:''}</section>
   ${p.camera?petCameraView(d):''}
-  <section class="pet-box row between"><div><h2>每日回顾</h2><span class="sub">按日期查看事件照片与视频</span></div>${petButton('album','打开相册',{attrs:`data-feeder="${d.id}"`})}</section>
+  <section class="pet-box row between"><div><h2>影像相册</h2><span class="sub">按日期查看事件照片与视频</span></div>${petButton('album','打开相册',{attrs:`data-feeder="${d.id}"`})}</section>
   ${flags.length&&!p.stale?`<section class="pet-box"><h2>今日喂食活动</h2><p>${esc(flags.join(' · '))}</p>${p.bowl!=null?`<p class="sub">食盆余粮检测 ${p.bowl}%</p>`:''}</section>`:''}
   ${petPlanView(d)}
   <details class="pet-box" data-pet-panel="settings"><summary>相机、耗材与设备设置</summary>${petSwitchRows(d)}${petSettingRows(d)}
@@ -177,25 +178,51 @@ function petAlbumView(d){
  return `<section class="pet-box"><div class="row between pet-album-heading"><div><h1>影像相册</h1><p class="sub">${esc(d.name)} · 按北京时间归档</p></div>${petButton('reload-album','刷新')}</div>
   ${status?`<p class="sub" role="status">${esc(status)}</p>`:''}
   ${petAlbum?petDatePicker():''}</section>
-  ${selected?petReviewView(selected)+petEventView(d,selected):''}
+  ${selected?petReviewView(selected)+petHighlightsView()+petEventView(d,selected):''}
   <details class="pet-box" data-pet-panel="album-settings"><summary>自动归档</summary><p class="sub">事件照片、视频和每日回顾保存在家庭服务器。已归档的影像可随时回看，并会占用本地存储空间。</p>${petAlbum?.scanned?`<p class="sub">最近处理 ${when(petAlbum.scanned)}</p>`:''}</details>`;
 }
+function petAvailableReviews(selected){
+ const available=[];
+ if(selected.review==='original')available.push('original');
+ if(selected.review==='review'||selected.archiveReview?.name==='review')available.push('review');
+ return available;
+}
 function petReviewView(selected){
- const request=petReviewRequest?.day===selected.day?petReviewRequest:null;
- const generating=request?.working||selected.reviewState==='working';
- const error=request?.error||(selected.reviewState==='error'?'本地回顾生成失败，可重新制作。':'');
- const source=selected.reviewSource==='original'||selected.review==='original'?'小佩原版':'栖家合成';
- const expired=generating&&request?.started&&Date.now()-request.started>=120000;
- const empty=selected.canReview===undefined?'当前家庭服务器暂不支持手动制作回顾。':
-   selected.canReview?'':'当天暂无可用于制作回顾的素材。';
- const message=generating?(expired?'暂未收到制作结果，可刷新或重试。':'正在制作本地回顾…'):error||(selected.review?
-   (request?.ready?'本地回顾制作完成。':''):empty);
- return `<section class="pet-box pet-player pet-review" data-pet-review tabindex="-1">${selected.cover?'<img data-pet-cover alt="每日回顾封面" hidden>':''}
-   <div class="row between"><h2>每日回顾</h2>${selected.review?`<span class="pet-media-kind">${source}</span>`:''}</div>
-   ${message?`<p class="sub" role="status">${esc(message)}</p>`:''}
-   ${selected.canReview&&!generating?'<p class="sub">从当天的照片和视频中选取素材，生成静音短片。</p>':''}
-   <div class="actions">${selected.review?petMediaButton('preview','播放回顾',selected.review,true):''}
-   ${selected.canReview?petButton('make-review',expired?'重试制作':selected.review?'重新制作':'制作本地回顾',{disabled:generating&&!expired}):''}</div></section>`;
+ const [primary,archive]=petAvailableReviews(selected);
+ const cover=primary&&selected.cover?`<img data-pet-cover alt="${petReviewTitles[primary]}封面" hidden>`:'';
+ const status=primary==='original'?'已归档小佩原版。':'当天尚未归档小佩原版。可在小佩 App 制作并下载。';
+ return `<section class="pet-box pet-player pet-review" data-pet-review tabindex="-1">${cover}
+   <div class="row between"><h2>${petReviewTitles[primary]||'每日回顾'}</h2>
+    ${primary?petMediaButton('preview',primary==='original'?'播放原版':'播放本地回顾',primary,true):''}</div>
+   <p class="sub">${status}</p>
+   ${primary!=='original'&&typeof native?.openPetkitApp==='function'?`<div class="actions">${petButton('open-petkit-app','打开小佩 App')}</div>`:''}
+   ${archive?`<div class="line row between"><strong>${petReviewTitles[archive]}</strong>${petMediaButton('preview','播放本地回顾',archive)}</div>`:''}</section>`;
+}
+function petHighlightsView(){
+ if(petAlbum?.canListHighlights!==true)return '';
+ const state=petHighlights;
+ const job=state?.sync;
+ const canSync=petAlbum.canSyncOriginal===true&&state?.items?.some(item=>item.status==='ready'&&!petHighlightArchived(item));
+ const message=state&&(state.loading?'正在查询小佩成片…':state.error||(!state.items?.length?'暂无近期成片记录。':''));
+ return `<section class="pet-box pet-highlights" aria-label="小佩成片" data-pet-highlights tabindex="-1">
+  <div class="row between">${petButton('list-highlights',state?.items?'重新查询':'查询小佩成片',{disabled:state?.loading||job?.busy})}
+  ${state?petButton('close-highlights','收起'):''}</div>
+  ${message?`<p class="sub" role="status">${esc(message)}</p>`:''}
+  ${canSync?'<p class="sub" id="pet-highlight-sync-help">同步会将原版保存到家庭服务器。</p>':''}
+  ${state?.items?.length?`<ul>${state.items.map(item=>{
+   const {day,status}=item;
+   const archived=petHighlightArchived(item);
+   const attrs=`data-day="${day}" aria-describedby="pet-highlight-sync-help"`;
+   return `<li class="line row between"><div><time datetime="${day}">${day}</time>
+    <small class="sub">${archived?'已归档':petHighlightStatuses[status]}</small></div>
+    ${archived?petButton('view-highlight','查看',{attrs:`data-day="${day}"`}):
+      canSync&&status==='ready'?petButton('sync-highlight','同步原版',{disabled:job?.busy||job?.day===day&&job?.pending,attrs}):''}</li>`;
+  }).join('')}</ul>`:''}
+  ${job?`<p class="sub" role="status">${esc(job.day+' · '+job.message)}</p>
+   ${job.pending?petButton('refresh-highlight-sync','刷新结果',{disabled:job.busy}):''}`:''}</section>`;
+}
+function petHighlightArchived(item){
+ return item.archived===true||petAlbum?.selected?.day===item.day&&petAlbum.selected.review==='original';
 }
 function petEventView(d,selected){
  const items=petEventList(selected);
@@ -286,8 +313,7 @@ async function selectPetClip(d,index){
 function petOpenPlayer(d,name){
  const selected=petAlbum?.selected;
  if(selected?.day!==petDate)return;
- const source=name==='original'?'小佩原版':'栖家合成';
- let items=name===selected.review?[{name,label:'每日回顾 · '+source}]:petFilteredItems(petEventList(selected));
+ let items=petAvailableReviews(selected).includes(name)?[{name,label:petReviewTitles[name]}]:petFilteredItems(petEventList(selected));
  if(native)items=items.filter(item=>Boolean(item.photo)===name.startsWith('photo-'));
  const index=items.findIndex(item=>item.name===name);
  if(index<0)return;
@@ -302,7 +328,6 @@ function petOpenPlayer(d,name){
 }
 function closePetPlayer(){
  petVideo=null;petPage='album';draw();
- if(petAlbum?.selected?.reviewState==='working'||petReviewRequest?.working)void refreshPetAlbum(device(detail));
 }
 function drawPetAlbum(){
  const focus=document.activeElement?.closest('[data-pet-date], [data-pet-filter]');
@@ -311,12 +336,12 @@ function drawPetAlbum(){
  if(focus?.dataset.petFilter)app.querySelector(`[data-pet-filter="${focus.dataset.petFilter}"]`)?.focus({preventScroll:true});
 }
 async function refreshPetAlbum(d,day=petDate){
- clearTimeout(petReviewTimer);
  const request={session,device:d.id};petAlbumRequest=request;
  const current=()=>petAlbumRequest===request&&request.session===session&&detail===request.device&&petPage==='album';
+ let loaded=false;
  if(day!==petDate){petDate=day;petAlbumError='';drawPetAlbum();}
  try{
-  const result=await api('petkit-album',{device:d.id,calendar:true,eventPhotos:true,day});
+  const result=await api('petkit-album',{device:d.id,calendar:true,eventPhotos:true,highlights:true,day});
   if(!current())return;
   if(!result.selected){
    const available=result.days.filter(row=>row.day===result.today||row.review||row.clips?.length||row.photos?.length);
@@ -325,50 +350,66 @@ async function refreshPetAlbum(d,day=petDate){
   }
   petAlbum=result;petAlbumError=day&&result.selected?.day!==day?'所选日期暂无归档，已显示最近可查看的日期。':'';
   petDate=result.selected?.day||result.today;
-  if(petReviewRequest?.day===petDate&&!petReviewRequest.posting&&result.selected?.reviewState!=='working'){
-   if(result.selected?.reviewState==='error')petReviewRequest.working=false;
-   else if(result.selected?.review)Object.assign(petReviewRequest,{working:false,ready:true,error:''});
-   else if(petReviewRequest.working)Object.assign(petReviewRequest,{working:false,error:'未找到制作结果，请重试。'});
-  }
+  if(petAlbum.canListHighlights!==true)petHighlights=null;
+  loaded=true;
  }catch(error){
   if(!current())return;
   petAlbumError=error.message;
  }
  drawPetAlbum();
- const selected=petAlbum?.selected;
- const review=petReviewRequest?.day===petDate?petReviewRequest:null;
- if(selected?.day===petDate&&(selected.reviewState==='working'||review?.working)&&!review?.posting){
-  const job=review||watchPetReview(d,{day:petDate,started:Date.now()});
-  if(Date.now()-job.started<120000)petReviewTimer=setTimeout(()=>{
-   if(current())void refreshPetAlbum(d,job.day);
-  },2000);
- }
+ return loaded;
 }
-function watchPetReview(d,request){
- petReviewRequest=request;
- clearTimeout(petReviewDeadline);
- petReviewDeadline=setTimeout(()=>{
-  if(petReviewRequest===request&&detail===d.id&&session&&petPage==='album'&&petDate===request.day)drawPetAlbum();
- },120000);
- return request;
-}
-async function petMakeReview(d){
- const day=petDate,selected=petAlbum?.selected;
- if(!selected?.canReview||selected.day!==day)return;
- const previous=petReviewRequest?.day===day?petReviewRequest:null;
- if((selected.reviewState==='working'||previous?.working)&&(!previous||Date.now()-previous.started<120000))return;
- if(petAlbum.selected.review&&!confirm('重新制作会替换当天的栖家回顾。继续制作？'))return;
- const request=watchPetReview(d,{day,started:Date.now(),working:true,posting:true});
- drawPetAlbum();
+async function listPetHighlights(d){
+ if(petPage!=='album'||petAlbum?.canListHighlights!==true||petHighlights?.loading||petHighlights?.sync?.busy)return;
+ const state={session,device:d.id,loading:true};
+ petHighlights=state;drawPetAlbum();
  try{
-  await api('petkit-review',{device:d.id,day});
- }catch(error){
-  Object.assign(request,{working:false,error:error.message});
- }
- request.posting=false;
- if(petReviewRequest!==request||detail!==d.id||!session||petPage!=='album'||petDate!==day)return;
- if(request.working)await refreshPetAlbum(d,day);
- else drawPetAlbum();
+  const {items}=await api('petkit-highlights',{device:d.id});
+  if(!Array.isArray(items))throw Error('暂时无法读取小佩成片。');
+  state.items=items.filter(row=>typeof row?.day==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(row.day)&&
+    Object.hasOwn(petHighlightStatuses,row.status)).sort((a,b)=>b.day.localeCompare(a.day));
+ }catch(error){state.error=error.message;}
+ state.loading=false;
+ if(currentPetHighlights(state))drawPetAlbum();
+}
+function currentPetHighlights(state){
+ return state&&petHighlights===state&&state.session===session&&detail===state.device&&petPage==='album';
+}
+async function syncPetHighlight(d,day){
+ const state=petHighlights;
+ if(!currentPetHighlights(state)||petAlbum?.canSyncOriginal!==true||state.sync?.busy||
+   state.sync?.day===day&&state.sync.pending||
+   !state.items?.some(item=>item.day===day&&item.status==='ready'&&!petHighlightArchived(item)))return;
+ const dateAtStart=petDate;
+ const job={day,busy:true,message:'正在同步小佩原版…'};
+ state.sync=job;drawPetAlbum();
+ try{
+  const result=await api('petkit-highlights/sync',{device:d.id,day});
+  if(!currentPetHighlights(state))return;
+  if(result.state==='ready'&&petDate===dateAtStart)return readPetHighlightSync(d,state);
+  if(result.state!=='pending'&&result.state!=='ready')throw Error('暂时无法确认小佩原版同步结果。');
+  Object.assign(job,{pending:true,message:'请稍后点击「刷新结果」查看归档。'});
+ }catch(error){job.message=error.message;}
+ job.busy=false;
+ if(currentPetHighlights(state))drawPetAlbum();
+}
+async function readPetHighlightSync(d,state){
+ const job=state.sync;
+ const loaded=await refreshPetAlbum(d,job.day);
+ if(!currentPetHighlights(state))return;
+ const archived=loaded&&petAlbum?.selected?.day===job.day&&petAlbum.selected.review==='original';
+ if(archived)state.items.find(item=>item.day===job.day).archived=true;
+ Object.assign(job,{busy:false,pending:!archived,message:archived?'小佩原版已归档，可以播放。':'暂未读到归档，请稍后刷新结果。'});
+ drawPetAlbum();
+ if(archived)app.querySelector('[data-pet-review]')?.focus();
+}
+async function viewArchivedPetHighlight(d,day){
+ const state=petHighlights;
+ if(!currentPetHighlights(state)||!state.items?.some(item=>item.day===day&&petHighlightArchived(item)))return;
+ const loaded=await refreshPetAlbum(d,day);
+ if(!loaded||!currentPetHighlights(state))return;
+ if(petAlbum?.selected?.day===day&&petAlbum.selected.review==='original')app.querySelector('[data-pet-review]')?.focus();
+ else toast('暂未读取到当天归档的小佩原版。');
 }
 function openPetAlbum(d,filter='all',day=''){
  petFilter=Object.hasOwn(petEventNames,filter)?filter:'all';
@@ -431,11 +472,21 @@ async function petHandleClick(button){
  if(action==='device'){resetPetkitDetail();draw();return;}
  if(action==='reload-album'){petVideo=null;return refreshPetAlbum(current);}
  if(action==='album-today')return refreshPetAlbum(current,petAlbum.today);
+ if(action==='open-petkit-app'){native?.openPetkitApp?.();return;}
+ if(action==='list-highlights')return listPetHighlights(current);
+ if(action==='close-highlights'){petHighlights=null;drawPetAlbum();return;}
+ if(action==='sync-highlight')return syncPetHighlight(current,button.dataset.day);
+ if(action==='view-highlight')return viewArchivedPetHighlight(current,button.dataset.day);
+ if(action==='refresh-highlight-sync'){
+  const state=petHighlights;
+  if(!currentPetHighlights(state)||!state.sync?.pending||state.sync.busy)return;
+  state.sync.busy=true;drawPetAlbum();
+  return readPetHighlightSync(current,state);
+ }
  if(action==='album-filter'){
   if(Object.hasOwn(petEventNames,button.dataset.petFilter)){petFilter=button.dataset.petFilter;drawPetAlbum();}
   return;
  }
- if(action==='make-review')return petMakeReview(current);
  if(action==='start-live'){
   if(button.disabled||typeof petkitLive==='undefined')return;
   const starting=petkitLive.start(current.id);

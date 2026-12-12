@@ -8,16 +8,22 @@ const label=d=>[d.area,d.name].filter(Boolean).join(' · ');
 const identity=d=>JSON.stringify([d.id,d.sourceKey,d.name,d.area]);
 const feeder=d=>d.petkit?.kind==='feeder';
 const hasCamera=d=>feeder(d)&&!!d.petkit.camera;
-const albumPageKinds=new Set(['album','pet_eat','pet_visit','pet_feed','pet_review']);
+const albumPageKinds=new Set(['album','pet_eat','pet_visit','pet_feed','pet_highlights','pet_highlight_list','pet_highlight_sync']);
 const dayLabels={today:'今天',yesterday:'昨天'};
+const canceledPageRequest=/不要|不用|别|取消|不想|不看|不打开|不跳|不制作|不生成|如果|假如|稍后|等会|明天|之后/;
+const highlightCreation=/(?:制作|生成|合成)(?!好|完成)|做(?:一[个份段]|[个份]|一下)|做(?=(?:今天的?|昨天的?|小佩)?每日精彩)/;
+const highlightHelp='请在小佩 App 制作「每日精彩」。制作完成后可在小佩 App 播放和下载。';
+const confirmPageRequest=/^(?:确认跳转|跳转|打开|确认|确定|好的?|是的|可以|嗯)$/;
 const pages=[
   ['pet_live','实时视频',/实时视频|实时影像|直播|^看看猫咪$/,hasCamera],
   ['camera','实时画面',/实时画面|相机画面|摄像头画面|相机单帧|^看看猫$|查看相机|单帧画面/,hasCamera],
   ['pet_eat','进食影像',/(?:宠物)?进食(?:影像|视频|照片|录像|回放)/,feeder],
   ['pet_visit','宠物到访影像',/(?:宠物)?到访(?:影像|视频|照片|录像|回放)|宠物(?:影像|视频|照片|录像|回放)/,feeder],
   ['pet_feed','出粮影像',/出粮(?:影像|视频|照片|录像|回放|归档)/,feeder],
-  ['pet_review','本地回顾',/(?:制作|生成)(?:今天的?|今日的?|昨天的?|昨日的?|的)?(?:每日精彩|每日回顾|本地回顾)|本地回顾|每日精彩/,feeder],
-  ['album','影像相册',/相册|每日回顾|事件视频|出粮归档|视频回放|录像|视频片段/,feeder],
+  ['pet_highlight_list','小佩成片查询',/(?:查询|查看|看看)(?:今天的?|昨天的?|的)?(?:小佩)?成片|(?:小佩)?成片(?:查询|列表)/,feeder],
+  ['pet_highlight_sync','小佩每日精彩同步',/(?:同步|导入)(?:今天的?|昨天的?|的)?(?:小佩)?每日精彩|(?:小佩)?每日精彩(?:同步|导入)/,feeder],
+  ['pet_highlights','小佩每日精彩',/(?:小佩)?每日精彩/,feeder],
+  ['album','影像相册',/相册|每日回顾|本地回顾|事件视频|出粮归档|视频回放|录像|视频片段/,feeder],
   ['map','清扫地图',/地图/,d=>d.roborock?.kind==='vacuum'&&!!d.roborock.map],
   ['history','洗护记录',/洗护记录|洗衣记录|洗护历史|洗衣历史/,d=>d.roborock?.kind==='washer'],
   ['plan','喂食计划编辑页',/(?:编辑|修改|新增|添加|删除|调整|打开|查看编辑|设置|更改|新建).*(?:喂食计划|餐次|定时喂食|喂食时间)/,d=>feeder(d)&&!!d.petkit.plan],
@@ -53,16 +59,16 @@ function examplesFor(d){
 const intro='我是栖家语音助手，可以查询和操作你授权的家庭设备。';
 function deviceGuide(d){
   const examples=examplesFor(d);
-  const views=pages.filter(([, , ,supports])=>supports(d)).map(([,title])=>'打开'+d.name+title);
+  const views=pages.filter(([kind,,,supports])=>kind!=='pet_highlight_sync'&&supports(d)).map(([,title])=>'打开'+d.name+title);
   const media=feeder(d)?[
     ...(hasCamera(d)?['看'+d.name+'实时视频']:[]),
-    '看'+d.name+'进食视频','看'+d.name+'宠物视频','制作'+d.name+'每日精彩',
+    '看'+d.name+'进食视频','看'+d.name+'宠物视频','查看'+d.name+'的小佩每日精彩','查询'+d.name+'的小佩成片',
   ]:[];
   const lines=[...new Set([...examples.slice(0,2),...media,...examples.slice(2),d.name+'状态怎么样',d.name+'在线吗',...views])];
   const temperature=d.controls?.flatMap(group=>group.operations).find(op=>op.key==='temperature'&&op.kind==='number');
   const notes=[temperature&&'目标温度可设为 '+temperature.min+'–'+temperature.max+(temperature.unit||'℃')+'，每次可调 '+temperature.step+' 度。',
     feeder(d)&&d.petkit.hoppers?.some(h=>h.feed?.available)&&'加餐发送后直接出粮，请先核对粮仓和份量。',
-    feeder(d)&&'查看影像需先确认跳转。制作回顾时，跳转后请在相册点击「制作本地回顾」。',
+    feeder(d)&&'查看影像需先确认跳转。'+highlightHelp,
     d.xiaomi?.plug?.switch&&'插座通电和断电都需要确认。'].filter(Boolean);
   return {examples:lines,notes,reply:label(d)+' · 操作手册'+(d.status==='online'?'':'（当前离线或状态未知）')+
     '\n'+notes.map(n=>n+'\n').join('')+'可以这样说\n'+lines.map(x=>'· '+x).join('\n')+
@@ -94,9 +100,13 @@ function kindOfSetting(s,kind){
   if(kind==='history'&&/上次|最近一次/.test(s))return true;
   return false;
 }
-export function pageVoice({text,devices,previous}){
+export function pageVoice({text,devices,previous,canOpenPetkitApp=false}){
   const s=clean(text);
-  if(previous?.view&&/^(?:确认跳转|跳转|打开|确认|确定|好的?|是的|可以|嗯)$/.test(s)){
+  if(previous?.petkitApp&&confirmPageRequest.test(s)){
+    return canOpenPetkitApp&&devices.some(feeder)?
+      {reply:'请在小佩 App 中自行点击制作「每日精彩」。',navigate:{kind:'petkit_app'}}:{reply:highlightHelp};
+  }
+  if(previous?.view&&confirmPageRequest.test(s)){
     const {key,kind,day}=previous.view;
     const page=pages.find(([k])=>k===kind);
     const d=devices.find(d=>identity(d)===key);
@@ -107,6 +117,12 @@ export function pageVoice({text,devices,previous}){
   if(s==='确认跳转')return {reply:'没有待确认的页面，请重新说明。'};
   const aliases=voiceAliasMatches(s,devices);
   const intent=aliases.length?s.toLowerCase().replace(aliases[0].alias,''):s;
+  if(/每日精彩|每日回顾|本地回顾/.test(intent)&&highlightCreation.test(intent)){
+    if(canceledPageRequest.test(s))return {reply:'已取消页面请求。'};
+    if(canOpenPetkitApp&&devices.some(feeder))return {reply:highlightHelp+'是否打开小佩 App？',choices:['确认跳转','取消'],
+      followUp:true,state:{petkitApp:true}};
+    return {reply:highlightHelp};
+  }
   let page=pages.find(([, ,pattern])=>pattern.test(intent));
   let day;
   let found;
@@ -116,16 +132,16 @@ export function pageVoice({text,devices,previous}){
   }
   if(!page)return null;
   if(kindOfSetting(intent,page[0]))return null;
-  if(/不要|不用|别|取消|不看|不打开|不跳|不制作|不生成|如果|假如|稍后|等会|明天|之后/.test(s))
+  if(canceledPageRequest.test(s))
     return {reply:'已取消页面请求。'};
   const [kind,title,,supports]=page;
   if(albumPageKinds.has(kind)&&!found){
     if(/昨天|昨日/.test(intent))day='yesterday';
-    else if(/今天|今日/.test(intent)||kind==='pet_review')day='today';
+    else if(/今天|今日/.test(intent))day='today';
   }
   // Do not substitute the only authorized camera for a different named room/device.
   if(!found&&kind!=='plan'){
-    const extra=intent.replace(page[2],'').replace(/(?:打开|跳转到|跳转|进入|带我去|给我|查看|看看|看下|看一下|看|播放|制作|生成|一下|我想|我要|能不能|可以|请|帮我|的|页面|一张|今天|今日|昨天|昨日|最近|吧|吗|清扫|扫地|机器人|小佩|石头|喂食器|相机|摄像头|影像|设备|实时|视频|回放)/gu,'');
+    const extra=intent.replace(page[2],'').replace(/(?:打开|跳转到|跳转|进入|带我去|给我|查询|查看|看看|看下|看一下|看|播放|(?:我|已)?(?:制作|生成)(?:好|完成)的?|一下|我想|我要|能不能|可以|请|帮我|的|页面|一张|今天|今日|昨天|昨日|最近|吧|吗|清扫|扫地|机器人|小佩|石头|喂食器|相机|摄像头|影像|设备|实时|视频|回放)/gu,'');
     if(extra)return {reply:'请说出已授权的完整设备名和要查看的页面。'};
   }
   const named=unique(aliases);
@@ -134,6 +150,9 @@ export function pageVoice({text,devices,previous}){
   if(found.length>1)return pick(found,'viewPick',{kind,...(day&&{day})});
   const d=found[0],error=pageReady(kind,d);
   if(error)return {reply:error};
-  const note={camera:'打开后获取一帧画面，可手动刷新。',pet_live:'跳转后尝试连接直播。',pet_review:'请在相册点击「制作本地回顾」开始。',plan:'请在页面核对并保存，当前没有修改计划。'}[kind]||'';
+  const note={camera:'打开后获取一帧画面，可手动刷新。',pet_live:'跳转后尝试连接直播。',pet_highlights:'相册会显示已导入的小佩原版。',
+    pet_highlight_list:'如 Home Assistant 提供查询入口，请在相册点击「查询小佩成片」。',
+    pet_highlight_sync:'如果相册提供同步，请先点击「查询小佩成片」，再对可用记录点击「同步原版」。',
+    plan:'请在页面核对并保存，当前没有修改计划。'}[kind]||'';
   return {reply:note+'是否跳转到'+label(d)+'的'+(dayLabels[day]||'')+title+'？',choices:['确认跳转','取消'],followUp:true,state:{view:{kind,key:identity(d),...(day&&{day})}}};
 }

@@ -1,0 +1,11 @@
+{
+  "domain": "nesthub_petkit",
+  "name": "栖家 · 小佩每日精彩",
+  "version": "1.0.0",
+  "documentation": "https://github.com/JunChen19/HomeAssistant",
+  "config_flow": true,
+  "dependencies": ["petkit"],
+  "integration_type": "service",
+  "iot_class": "cloud_polling",
+  "codeowners": []
+}

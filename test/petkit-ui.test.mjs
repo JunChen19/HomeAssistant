@@ -7,7 +7,7 @@ const source=readFileSync(new URL('../public/petkit.js',import.meta.url),'utf8')
 const day='2026-12-13';
 const stamp=Date.parse(day+'T11:00:00+08:00');
 const selected={
-  day,review:null,canReview:true,
+  day,review:null,
   clips:[
     {name:'clip-1797130800',stamp,eventType:'eat'},
     {name:'clip-1797130801',stamp:stamp+1000,eventType:'pet'},
@@ -60,14 +60,14 @@ test('new clients request photo dates and can still use a video-only server resp
     return {days:[day],today:day,selected:{day,review:null,clips:selected.clips}};
   }});
   await run('refreshPetAlbum(d)');
-  assert.deepEqual(requests,[{route:'petkit-album',payload:{device:1,calendar:true,eventPhotos:true,day}}]);
+  assert.deepEqual(requests,[{route:'petkit-album',payload:{device:1,calendar:true,eventPhotos:true,highlights:true,day}}]);
   const html=run('petEventView(d,petAlbum.selected)');
   assert.match(html,/全部 2.*宠物到访 1.*进食 1.*出粮 0/);
   assert.match(html,/进食 · 视频/);
   const legacyReview=run('petReviewView(petAlbum.selected)');
-  assert.match(legacyReview,/当前家庭服务器暂不支持手动制作回顾/);
-  assert.doesNotMatch(legacyReview,/当天暂无可用于制作回顾的素材|data-pet="make-review"/);
-  assert.match(run('petReviewView({day,canReview:false})'),/当天暂无可用于制作回顾的素材/);
+  assert.match(legacyReview,/当天尚未归档小佩原版/);
+  assert.doesNotMatch(legacyReview,/小佩每日精彩|data-pet="make-review"/);
+  assert.equal(run('petHighlightsView()'),'');
 });
 
 test('MAX2 filter replacement still asks before sending the existing action',async()=>{
@@ -88,10 +88,97 @@ test('MAX2 filter replacement still asks before sending the existing action',asy
   assert.deepEqual(requests,[{route:'petkit-action',payload:{device:1,action:'filter'}}]);
 });
 
-test('an unfinished local review can be retried after two minutes',()=>{
-  const run=renderer();
-  run("selected={...selected,reviewState:'working'};petReviewRequest={day,started:Date.now()-120001,working:true}");
-  const html=run('petReviewView(selected)');
-  assert.match(html,/暂未收到制作结果/);
-  assert.match(html,/<button type="button" data-pet="make-review">重试制作/);
+test('imported highlights and archived local reviews play separately on the same day',()=>{
+  const plays=[];
+  const run=renderer({native:{playPetkitPlaylist(value){plays.push(JSON.parse(value)[0]);}}});
+  const local=run("petReviewView({day,review:'review',canReview:true,reviewState:'working'})");
+  assert.match(local,/本地回顾.*播放本地回顾/s);
+  assert.match(local,/当天尚未归档小佩原版/);
+  assert.doesNotMatch(local,/小佩每日精彩|制作本地回顾|正在制作/);
+
+  run("petAlbum.selected={day,review:'original',archiveReview:{name:'review',source:'legacy-local'}}");
+  const both=run('petReviewView(petAlbum.selected)');
+  assert.match(both,/小佩每日精彩.*data-name="original".*本地回顾.*data-name="review"/s);
+  run("petOpenPlayer(d,'original');petOpenPlayer(d,'review')");
+  assert.deepEqual(plays.map(({label,path})=>[label,path]),[
+    ['小佩每日精彩',`petkit-media/1/${day}/original`],
+    ['本地回顾',`petkit-media/1/${day}/review`],
+  ]);
+});
+
+test('only the Android bridge can offer the official Petkit app from the album',async()=>{
+  assert.doesNotMatch(renderer()('petReviewView(selected)'),/打开小佩 App/);
+  let opened=0;
+  const run=renderer({
+    native:{openPetkitApp(){opened++;}},
+    device(){return {id:1,petkit:{kind:'feeder'}};},
+  });
+  assert.match(run('petReviewView(selected)'),/打开小佩 App/);
+  assert.equal(opened,0);
+  await run("petHandleClick({dataset:{pet:'open-petkit-app'}})");
+  assert.equal(opened,1);
+});
+
+test('highlight lookup requires capability and ignores a result arriving after the panel is closed',async()=>{
+  let respond;
+  const requests=[];
+  const run=renderer({
+    device(){return {id:1,petkit:{kind:'feeder'}};},
+    api(route,payload){requests.push([route,payload.device]);return new Promise(resolve=>{respond=resolve;});},
+  });
+  assert.equal(run('petHighlightsView()'),'');
+  await run('listPetHighlights(d)');
+  assert.equal(requests.length,0);
+  run('petAlbum.canListHighlights=true;');
+  const looking=run('listPetHighlights(d)');
+  assert.match(run('petHighlightsView()'),/正在查询/);
+  await run("petHandleClick({dataset:{pet:'close-highlights'}})");
+  respond({items:[{day,status:'ready'}]});
+  await looking;
+  assert.deepEqual(requests,[['petkit-highlights',1]]);
+  assert.doesNotMatch(run('petHighlightsView()'),/成片可用/);
+});
+
+test('highlight lookup displays recent dates, status and archived playback without exposing URLs',async()=>{
+  const run=renderer({async api(){
+    return {items:[
+      {day:'2026-12-09',status:'unsupported',url:'https://demo.invalid/manifest.mp4'},
+      {day:'2026-12-12',status:'ready',archived:true},
+      {day:'2026-12-11',status:'expired'},
+      {day:'2026-12-10',status:'unavailable'},
+    ]};
+  }});
+  run('petAlbum.canListHighlights=true;');
+  await run('listPetHighlights(d)');
+  const html=run('petHighlightsView()');
+  assert.match(html,/12-12.*已归档.*查看.*12-11.*已过期.*12-10.*暂无播放地址.*12-09.*请在小佩 App 查看/s);
+  assert.doesNotMatch(html,/demo\.invalid|制作中|同步原版/);
+});
+
+test('sync requires explicit eligible selection and reports completion only after a read-back',async()=>{
+  const prior='2026-12-12',requests=[];
+  let imported=false;
+  const run=renderer({
+    prior,device(){return {id:1,petkit:{kind:'feeder'}};},
+    async api(route,payload){
+      requests.push([route,payload.day]);
+      if(route==='petkit-highlights')return {items:[{day:prior,status:'ready'},{day,status:'expired'}]};
+      if(route==='petkit-highlights/sync')return {state:'pending'};
+      return {days:[day,prior],today:day,canListHighlights:true,canSyncOriginal:true,
+        selected:{day:payload.day,review:imported?'original':null,clips:[]}};
+    },
+  });
+  run('Object.assign(petAlbum,{canListHighlights:true,canSyncOriginal:true});');
+  await run('listPetHighlights(d)');
+  assert.match(run('petHighlightsView()'),/同步会将原版保存到家庭服务器/);
+  await run('syncPetHighlight(d,day)');
+  assert.deepEqual(requests,[['petkit-highlights',undefined]]);
+  await run('syncPetHighlight(d,prior)');
+  assert.match(run('petHighlightsView()'),/请稍后点击「刷新结果」/);
+  assert.doesNotMatch(run('petHighlightsView()'),/小佩原版已归档/);
+  imported=true;
+  await run("petHandleClick({dataset:{pet:'refresh-highlight-sync'}})");
+  assert.equal(run('petDate'),prior);
+  assert.match(run('petHighlightsView()'),/小佩原版已归档，可以播放/);
+  assert.deepEqual(requests,[['petkit-highlights',undefined],['petkit-highlights/sync',prior],['petkit-album',prior]]);
 });

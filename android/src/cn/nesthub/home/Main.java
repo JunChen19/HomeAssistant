@@ -213,6 +213,22 @@ public class Main extends Activity {
         @JavascriptInterface public void playPetkitMedia(String path){whenUsable(()->petPlayback.play(path));}
         @JavascriptInterface public void playPetkitPlaylist(String raw,int index){whenUsable(()->petPlayback.playlist(raw,index));}
         @JavascriptInterface public void savePetkitToGallery(String path,String name){whenUsable(()->petMedia.saveToGallery(path,name));}
+        @JavascriptInterface public void openPetkitApp(){
+            whenUsable(()->{
+                if(!hasWindowFocus()||!Local.auth(Main.this).has("token"))return;
+                final String packageName="com.petkit.android";
+                try{
+                    Intent launch=getPackageManager().getLaunchIntentForPackage(packageName);
+                    if(launch==null||launch.getComponent()==null||!packageName.equals(launch.getComponent().getPackageName())){
+                        message("未找到可打开的小佩 App。请安装或启用中国版小佩宠物。");
+                        return;
+                    }
+                    startActivity(launch);
+                }catch(ActivityNotFoundException|SecurityException error){
+                    message("暂时无法打开小佩 App，请从手机桌面打开。");
+                }
+            });
+        }
         @JavascriptInterface public void saveVoiceReviewCsv(String csv){
             whenUsable(()->{
                 if(!Local.auth(Main.this).has("token") || pendingVoiceCsv!=null) return;
@@ -258,7 +274,7 @@ public class Main extends Activity {
                 }
                 int status=503;String body="{\"error\":\"无法连接家庭服务器，请检查地址、网络和证书。\"}";boolean start=false;
                 try{
-                    if(!(method.equals("GET")&&path.matches("home|voice/settings|voice/learning")||method.equals("POST")&&path.matches("login|logout|bridge|sync|control|device-map|device-name|device-visibility|petkit-action|petkit-care|petkit-camera|petkit-live/(start|stop)|petkit-album|petkit-review|washer-history|voice/command|voice/habits/reset|voice/settings|voice/learning/remove|voice/unsupported/status")))throw new IOException();
+                    if(!(method.equals("GET")&&path.matches("home|voice/settings|voice/learning")||method.equals("POST")&&path.matches("login|logout|bridge|sync|control|device-map|device-name|device-visibility|petkit-action|petkit-care|petkit-camera|petkit-live/(start|stop)|petkit-album|petkit-highlights(/sync)?|washer-history|voice/command|voice/habits/reset|voice/settings|voice/learning/remove|voice/unsupported/status")))throw new IOException();
                     JSONObject payload=new JSONObject(raw),auth=Local.auth(Main.this);
                     String server=path.equals("login")?Net.address(payload.getString("server")):auth.getString("server");
                     payload.remove("server");

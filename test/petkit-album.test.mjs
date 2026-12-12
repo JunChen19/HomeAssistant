@@ -7,7 +7,6 @@ import {mkdtemp,mkdir,readFile,rm,symlink,utimes,writeFile} from 'node:fs/promis
 import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
-import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {createPetkitAlbum} from '../petkit-album.mjs';
 import {localDay} from '../petkit.mjs';
@@ -18,21 +17,13 @@ const ff=(...args)=>execFileSync(ffmpeg,['-nostdin','-hide_banner','-loglevel','
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const photoKey=stamp=>'photo-'+stamp/1000;
 const clipKey=stamp=>'clip-'+stamp/1000;
-const pending=async read=>{
-  for(let i=0;i<600;i++){
-    const result=await read();
-    if(result)return result;
-    await delay(50);
-  }
-  assert.fail('Timed out waiting for review state');
-};
 async function store(path,bytes,mtime){
   await mkdir(dirname(path),{recursive:true});
   await writeFile(path,bytes);
   if(mtime)await utimes(path,new Date(mtime),new Date(mtime));
 }
 
-test('Petkit archives Care+ independent photos and produces a persistent, refreshable local review',
+test('Petkit keeps event photos, legacy reviews and byte-identical Petkit originals independently',
   {skip:!hasFfmpeg&&'FFmpeg is required for the media integration test'},async t=>{
   const folder=await mkdtemp(join(tmpdir(),'nesthub-album-test-'));
   const root=join(folder,'archive'),source=join(folder,'media');
@@ -52,10 +43,13 @@ test('Petkit archives Care+ independent photos and produces a persistent, refres
   const first=at('07:05'),paired=at('14:30'),last=at('23:01'),broken=at('17:00'),linked=at('18:00');
   const photo=(color)=>ff('-f','lavfi','-i','color=c='+color+':size=160x90','-frames:v','1','-c:v','mjpeg','-f','image2pipe','-');
   const red=photo('red'),green=photo('lime'),blue=photo('blue');
-  const video=join(folder,'fixture.mp4');
+  const video=join(folder,'fixture.mp4'),original=join(folder,'original-fixture.mp4');
   ff('-f','lavfi','-i','color=c=white:size=160x90:rate=24','-f','lavfi','-i','sine=frequency=800',
-     '-t','9','-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac',video);
+     '-t','0.75','-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac',video);
+  ff('-f','lavfi','-i','color=c=blue:size=160x90:rate=24','-t','0.75',
+     '-c:v','libx264','-pix_fmt','yuv420p','-movflags','+faststart',original);
   const clip=await readFile(video);
+  const originalBytes=await readFile(original);
   await store(sourcePath(first,'pet','snapshot','jpg'),red,first);
   const previous=first-86400000;
   await store(sourcePath(previous,'pet','snapshot','jpg'),red,previous);
@@ -69,16 +63,20 @@ test('Petkit archives Care+ independent photos and produces a persistent, refres
   assert.deepEqual(await readFile((await album.asset(device,day,photoKey(first))).filename),red);
   assert.equal(await album.asset(device,day,'../fixture'),null);
   assert.equal(await album.asset(other,day,photoKey(first)),null);
-  assert.equal(await album.requestReview(device,'2026-02-31'),'invalid');
-  assert.equal(await album.requestReview(device,'2026-12-11'),'invalid');
-  assert.equal(await album.requestReview(device,'2026-12-08'),'empty');
-  assert.equal(await album.requestReview(device,day),'working');
-  assert.equal(await album.requestReview(device,day),'working');
-  assert.equal(selected().reviewState,'working');
-  await pending(()=>selected().reviewState!=='working');
-  assert.equal(selected().reviewSource,'local');
-  assert.equal(album.overview(device,{calendar:true,day}).selected.review,'review');
-  assert.equal(await album.requestReview(device,day),'ready');
+  clock+=3600000;
+  await album.refresh();
+  assert.equal(selected().review,null);
+  assert.equal(selected().archiveReview,null);
+  assert.equal(selected().canReview,false);
+  assert.equal(selected().reviewState,null);
+
+  const archiveDay=join(root,'1','3',day);
+  const review=join(archiveDay,'review.mp4'),oldCover=join(archiveDay,'cover.jpg');
+  await store(review,clip);
+  await store(oldCover,red);
+  const index=db.prepare('INSERT INTO petkit_media VALUES (?,?,?,?,?,?)');
+  index.run(device.device,day,'review',0,'local-v1:historical-test','');
+  index.run(device.device,day,'cover',0,'local-v1:historical-test','');
 
   await store(sourcePath(paired,'eat','snapshot','jpg',true),blue,paired);
   await store(sourcePath(paired,'','video','mp4'),clip,paired);
@@ -89,50 +87,43 @@ test('Petkit archives Care+ independent photos and produces a persistent, refres
   assert.deepEqual(selected().photos.map(({stamp,eventType})=>[stamp,eventType]),[[last,'feed'],[first,'pet']]);
   assert.deepEqual(selected().clips,[{name:clipKey(paired),stamp:paired,eventType:'eat'}]);
   assert.ok(await album.asset(device,day,photoKey(paired)));
-  assert.equal(await album.requestReview(device,day),'working');
-  await pending(()=>selected().reviewState!=='working');
-  assert.equal(selected().reviewState,null);
-  assert.equal(await album.requestReview(device,day),'ready');
-  const review=(await album.asset(device,day,'review')).filename;
-  const reviewHash=sha(await readFile(review));
-  const probe=spawnSync(ffmpeg,['-nostdin','-hide_banner','-i',review,'-t','0','-f','null','-'],{encoding:'utf8'});
-  assert.equal(probe.status,0);
-  assert.match(probe.stderr,/Duration: 00:00:10\.00/);
-  assert.doesNotMatch(probe.stderr,/Audio:/);
-  const [r,g,b]=ff('-ss','9.5','-i',review,'-frames:v','1','-vf','scale=1:1','-pix_fmt','rgb24','-f','rawvideo','-');
-  assert.ok(g>220&&r<40&&b<40,'late event must appear at the end of the review');
-  assert.ok(await album.asset(device,day,'cover'));
+  assert.equal(selected().review,'review');
+  assert.equal(selected().cover,true);
+  assert.deepEqual(selected().archiveReview,{name:'review',source:'legacy-local'});
+  assert.deepEqual(await readFile(review),clip);
+  assert.equal(album.overview(device,{calendar:true,day}).selected.review,'review');
 
-  const late=at('23:44');
-  await store(sourcePath(late,'eat','snapshot','jpg'),blue,late);
-  await album.refresh();
-  const lateFile=(await album.asset(device,day,photoKey(late))).filename;
-  await rm(lateFile);
-  await symlink(video,lateFile);
-  assert.equal(await album.asset(device,day,photoKey(late)),null);
-  assert.equal(await album.requestReview(device,day),'working');
-  await pending(()=>selected().reviewState!=='working');
-  assert.equal(selected().reviewState,'error');
-  assert.equal(await album.requestReview(device,day),'retry');
-  assert.equal(sha(await readFile(review)),reviewHash);
-
-  await rm(source,{recursive:true});
-  clock=at('23:50')+3600000;
-  await album.refresh();
-  assert.equal(sha(await readFile(review)),reviewHash);
-  assert.deepEqual(album.overview(device,{calendar:true,eventPhotos:true}).days,['2026-12-11',day,'2026-12-09']);
-  assert.ok(await album.asset(device,day,photoKey(first)));
   const importFile=join(source,'petkit-vlog',device.mediaId,day+'.mp4');
-  await store(importFile,clip,first);
+  const corruptFile=join(dirname(importFile),'2026-12-09.mp4');
+  await store(importFile,originalBytes,first);
+  await store(corruptFile,Buffer.alloc(64),first);
   await album.refresh();
   assert.equal(selected().reviewSource,'original');
-  assert.equal(selected().canReview,false);
-  assert.equal(await album.requestReview(device,day),'original');
-  assert.equal(sha(await readFile(review)),reviewHash);
-  assert.ok(await album.asset(device,day,'original'));
+  assert.equal(selected().cover,false);
+  assert.deepEqual(selected().archiveReview,{name:'review',source:'legacy-local'});
+  const imported=await album.asset(device,day,'original');
+  assert.deepEqual(await readFile(imported.filename),originalBytes);
+  ff('-xerror','-i',imported.filename,'-f','null','-');
+  assert.equal(await album.asset(device,'2026-12-09','original'),null);
+  assert.deepEqual(await readFile(oldCover),red);
+
+  await store(importFile,clip,first+60000);
+  await store(corruptFile,originalBytes,first+60000);
+  await album.refresh();
+  assert.deepEqual(await readFile(imported.filename),originalBytes);
+  const repaired=await album.asset(device,'2026-12-09','original');
+  assert.deepEqual(await readFile(repaired.filename),originalBytes);
+  assert.equal(album.overview(device,{calendar:true,eventPhotos:true,day:'2026-12-09'}).selected.cover,true);
+  await rm(source,{recursive:true});
+  await album.refresh();
+  assert.deepEqual(await readFile(imported.filename),originalBytes);
+  assert.deepEqual(await readFile(review),clip);
+  assert.deepEqual(await readFile(oldCover),red);
+  assert.deepEqual(album.overview(device,{calendar:true,eventPhotos:true}).days,['2026-12-11',day,'2026-12-09']);
+  assert.ok(await album.asset(device,day,photoKey(first)));
 });
 
-test('Petkit photo tickets and review requests remain private to the authorized feeder and date',async t=>{
+test('Petkit serves authorized photos and both archived videos, and rejects legacy review creation',async t=>{
   const folder=await mkdtemp(join(tmpdir(),'nesthub-album-http-'));
   const child=spawn(process.execPath,[fileURLToPath(new URL('../server.mjs',import.meta.url))],{
     env:{...process.env,PORT:'0',HUB_HOST:'127.0.0.1',DATA_DIR:folder,NEST_USER:'album-test',
@@ -148,9 +139,9 @@ test('Petkit photo tickets and review requests remain private to the authorized 
   const db=new DatabaseSync(join(folder,'nesthub.sqlite'));
   const day=localDay(),yesterday=localDay(Date.now()-86400000);
   const stamp=Date.now()-60000,name=photoKey(Math.floor(stamp/1000)*1000);
-  const canRender=hasFfmpeg&&spawnSync('ffmpeg',['-version']).status===0;
-  const photo=canRender?ff('-f','lavfi','-i','color=c=pink:size=160x90','-frames:v','1','-c:v','mjpeg','-f','image2pipe','-'):
-    Buffer.from([255,216,255,217]);
+  const photo=Buffer.from([255,216,255,217]);
+  const original=Buffer.from('0000ftyp-original-bytes');
+  const review=Buffer.from('0000ftyp-legacy-review-bytes');
   const first=randomBytes(32).toString('hex'),second=randomBytes(32).toString('hex');
   try{
     db.exec("INSERT INTO users VALUES (2,'second-test','',''); INSERT INTO devices VALUES (1,1,'Feeder','petkit',''),(2,2,'Another feeder','petkit',''),(3,1,'Fountain','petkit','');");
@@ -160,24 +151,30 @@ test('Petkit photo tickets and review requests remain private to the authorized 
     const discovered=db.prepare("INSERT INTO discovered VALUES (?,?,?,'petkit',1,?)");
     for(const [uid,id,kind] of [[1,1,'feeder'],[2,2,'feeder'],[1,3,'fountain']])
       discovered.run(uid,id,'fake-'+id,JSON.stringify({petkit:{kind}}));
-    db.prepare('INSERT INTO petkit_media VALUES (?,?,?,?,?,?)').run(1,day,name,stamp,'jpeg-v1:test:'+sha(photo),'feed');
+    const index=db.prepare('INSERT INTO petkit_media VALUES (?,?,?,?,?,?)');
+    index.run(1,day,name,stamp,'jpeg-v1:test:'+sha(photo),'feed');
+    index.run(1,day,'original',0,'source-mp4-v1:test','');
+    index.run(1,day,'review',0,'local-v1:old-test','');
   }finally{db.close();}
-  await store(join(folder,'petkit-album','1','1',day,name+'.jpg'),photo);
+  const archiveDay=join(folder,'petkit-album','1','1',day);
+  await Promise.all([[name+'.jpg',photo],['original.mp4',original],['review.mp4',review]]
+    .map(([file,bytes])=>store(join(archiveDay,file),bytes)));
   const call=(route,body,token)=>fetch(base+'/api/'+route,{
     method:'POST',headers:{'Content-Type':'application/json',...(token&&{Authorization:'Bearer '+token})},body:JSON.stringify(body)});
   const get=(path,params='')=>fetch(base+path+params);
   const args={device:1,day,name};
   assert.equal((await call('petkit-review',args)).status,401);
+  assert.equal((await call('petkit-review',args,first)).status,404);
   assert.equal((await call('petkit-review',args,second)).status,404);
-  assert.equal((await call('petkit-review',{...args,device:3},first)).status,404);
-  assert.equal((await call('petkit-review',{...args,day:'../anything'},first)).status,400);
-  assert.equal((await call('petkit-review',{...args,day:'2099-12-31'},first)).status,400);
-  assert.equal((await call('petkit-review',{...args,day:'2020-12-31'},first)).status,409);
   assert.equal((await call('petkit-ticket',args,second)).status,404);
   assert.equal((await call('petkit-ticket',{...args,name:'../original'},first)).status,404);
   const {ticket}=await (await call('petkit-ticket',args,first)).json();
   const expanded={...args,calendar:true,eventPhotos:true};
-  const {mediaTicket}=await (await call('petkit-album',expanded,first)).json();
+  const {mediaTicket,selected}=await (await call('petkit-album',expanded,first)).json();
+  assert.equal(selected.review,'original');
+  assert.equal(selected.canReview,false);
+  assert.equal(selected.reviewState,null);
+  assert.deepEqual(selected.archiveReview,{name:'review',source:'legacy-local'});
   const previous=await (await call('petkit-album',{...expanded,day:yesterday},first)).json();
   assert.equal(previous.selected.day,yesterday);
   assert.equal(previous.selected.canReview,false);
@@ -199,19 +196,16 @@ test('Petkit photo tickets and review requests remain private to the authorized 
   const download=await get(url+'/download','?ticket='+ticket);
   assert.equal(download.status,200);
   assert.match(download.headers.get('content-disposition'),/photo-\d{10}-\d{4}-\d{2}-\d{2}\.jpg/);
-  if(canRender){
-    const request=await call('petkit-review',args,first);
-    assert.equal(request.status,202);
-    assert.deepEqual(await request.json(),{state:'working'});
-    const summary=await pending(async()=>{
-      const {selected}=await (await call('petkit-album',expanded,first)).json();
-      return selected.reviewState!=='working'&&selected;
-    });
-    assert.equal(summary.review,'review');
-    assert.equal(summary.reviewSource,'local');
-    const review=await get(url.replace(name,'review'),'?ticket='+mediaTicket);
-    assert.equal(review.headers.get('content-type'),'video/mp4');
-    assert.equal(Buffer.from(await review.arrayBuffer()).subarray(4,8).toString(),'ftyp');
+  for(const [key,bytes,filename] of [['original',original,'petkit-vlog'],['review',review,'daily-review']]){
+    const videoUrl=url.replace(name,key);
+    const range=await fetch(base+videoUrl+'?ticket='+mediaTicket,{headers:{Range:'bytes=4-7'}});
+    assert.equal(range.status,206);
+    assert.equal(range.headers.get('content-type'),'video/mp4');
+    assert.equal(await range.text(),'ftyp');
+    const saved=await fetch(base+videoUrl+'/download',{headers:{Authorization:'Bearer '+first}});
+    assert.equal(saved.status,200);
+    assert.equal(saved.headers.get('content-disposition'),`attachment; filename="${filename}-${day}.mp4"`);
+    assert.deepEqual(Buffer.from(await saved.arrayBuffer()),bytes);
   }
   assert.equal((await call('logout',{},first)).status,200);
   assert.equal((await get(url,'?ticket='+ticket)).status,401);

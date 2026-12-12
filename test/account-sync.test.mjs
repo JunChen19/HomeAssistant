@@ -748,6 +748,182 @@ test('PETKIT routes validate both hoppers, the feeding schedule, camera and foun
    ['button.replenished','button.sound','button.desiccant','button.filter','button.pause','button.resume']);
 });
 
+test('Petkit lists and syncs verified original highlights through the authorized HA bridge',async t=>{
+ const folder=mkdtempSync(join(tmpdir(),'nesthub-highlights-api-'));
+ const media=join(folder,'media'),mediaId='123456',camera='camera.fixture',day='2026-12-13';
+ const originalDir=join(media,'petkit-vlog',mediaId);
+ mkdirSync(originalDir,{recursive:true});
+ const command=process.env.NEST_TEST_FFMPEG||'ffmpeg';
+ const original=execFileSync(command,['-hide_banner','-loglevel','error','-f','lavfi','-i','color=blue:size=160x90:rate=12',
+   '-t','0.5','-c:v','libx264','-movflags','frag_keyframe+empty_moov','-f','mp4','pipe:1']);
+ const clock=Date.parse(day+'T14:00:00+08:00'),password=randomBytes(18).toString('hex'),haToken=randomBytes(24).toString('hex');
+ const requests=[];
+ const cameraEntry={entity_id:camera,device_id:'feeder',platform:'petkit',translation_key:'camera',config_entry_id:'p'};
+ const extra='https://example.invalid/private-url?test=secret';
+ let loaded=true,servicesStatus=200,bridgeStatus=200,listed=[],downloadEnabled=false,listEnabled=false;
+ let listDevice=mediaId,downloadDevice=mediaId,overrideDate,downloadStatus='saved',writeOriginal=false,stallSync=false,waitForList;
+ const ha=createServer(async(req,res)=>{
+   const send=(status,value)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(value));};
+   if(req.headers.authorization!=='Bearer '+haToken)return send(401,{});
+   if(req.url==='/api/states')return send(200,[
+     {entity_id:camera,state:'unavailable',attributes:{}},
+     {entity_id:'switch.plan',state:'on',attributes:{device_id:Number(mediaId),schedule:[]}},
+   ]);
+   if(req.url==='/api/services')return send(servicesStatus,[{domain:'nesthub_petkit',services:{
+     ...(listEnabled&&{list_highlights:{}}),...(downloadEnabled&&{download_highlights:{}}),
+   }}]);
+   const list=req.url==='/api/services/nesthub_petkit/list_highlights?return_response';
+   if(!list&&req.url!=='/api/services/nesthub_petkit/download_highlights?return_response')return send(404,{});
+   const chunks=[];for await(const chunk of req)chunks.push(chunk);
+   const args=JSON.parse(Buffer.concat(chunks));
+   requests.push([list?'list':'sync',args]);
+   if(bridgeStatus!==200)return send(bridgeStatus,{error:extra});
+   if(list){
+     if(waitForList)await waitForList();
+     return send(200,{changed_states:[{state:extra}],service_response:{device_id:listDevice,items:listed,url:extra}});
+   }
+   if(stallSync)return;
+   if(writeOriginal){
+     const temporary=join(originalDir,'pending.mp4');
+     writeFileSync(temporary,original);
+     renameSync(temporary,join(originalDir,args.day+'.mp4'));
+   }
+   return send(200,{service_response:{device_id:downloadDevice,day:overrideDate||args.day,status:downloadStatus,url:extra}});
+ });
+ websocket(ha,haToken,type=>({
+   'config_entries/get':[{entry_id:'p',domain:'petkit',state:loaded?'loaded':'not_loaded'}],
+   'config/area_registry/list':[],
+   'config/device_registry/list':[{id:'feeder',name:'Demo feeder',model_id:'D4SH',config_entries:['p'],identifiers:[['petkit','test-feeder']]}],
+   'config/entity_registry/list':[cameraEntry,{...cameraEntry,entity_id:'switch.plan',translation_key:'feeding_schedule'}],
+ })[type]);
+ ha.listen(0,'127.0.0.1');await once(ha,'listening');
+ const preload=`const read=Date.now,started=read();Date.now=()=>${clock}+read()-started;
+   const timeout=AbortSignal.timeout.bind(AbortSignal);AbortSignal.timeout=ms=>timeout(ms===28000?700:ms);`;
+ const child=spawn(process.execPath,['--import',`data:text/javascript,${encodeURIComponent(preload)}`,
+   fileURLToPath(new URL('../server.mjs',import.meta.url))],{env:{...process.env,NEST_HA_APP:'0',PETKIT_MEDIA_DIR:media,
+   PORT:'0',HUB_HOST:'127.0.0.1',NEST_USER:'highlights-test',NEST_PASSWORD:password,DATA_DIR:folder},
+   stdio:['ignore','pipe','pipe']});
+ t.after(async()=>{
+   if(child.exitCode===null){const exited=once(child,'exit');child.kill();await exited;}
+   ha.closeAllConnections();ha.close();rmSync(folder,{recursive:true,force:true});
+ });
+ const [line]=await once(child.stdout,'data'),base='http://127.0.0.1:'+line.toString().trim().split(' ').at(-1);
+ let session='';
+ const call=async(path,body,credential=session)=>{
+   const response=await fetch(`${base}/api/${path}`,{method:'POST',
+     headers:{Authorization:'Bearer '+credential,'Content-Type':'application/json'},body:JSON.stringify(body)});
+   return {status:response.status,data:await response.json()};
+ };
+ session=(await call('login',{name:'highlights-test',password})).data.token;
+ assert.equal((await call('bridge',{url:`http://127.0.0.1:${ha.address().port}`,token:haToken})).status,200);
+ const feeder=(await call('sync',{})).data.devices.find(item=>item.petkit?.kind==='feeder');
+ assert.equal(feeder.petkit.camera.available,false);
+ const options={device:feeder.id,day,calendar:true,eventPhotos:true,highlights:true};
+ assert.equal((await call('petkit-album',options)).data.canListHighlights,false);
+ assert.equal((await call('petkit-highlights',{device:feeder.id})).status,409);
+ listEnabled=true;
+ assert.equal((await call('petkit-album',{...options,highlights:false})).data.canListHighlights,undefined);
+ assert.equal((await call('petkit-album',{...options,eventPhotos:false})).data.canListHighlights,undefined);
+ let summary=(await call('petkit-album',options)).data;
+ assert.equal(summary.canListHighlights,true);
+ assert.equal(summary.canSyncOriginal,false);
+ assert.equal(summary.selected.review,null);
+ assert.deepEqual(requests,[]);
+
+ const other=randomBytes(24).toString('hex'),db=new DatabaseSync(join(folder,'nesthub.sqlite'));
+ try{
+   db.exec("INSERT INTO users VALUES (2,'another-highlights-test','','')");
+   db.prepare('INSERT INTO sessions VALUES (?,?,?)').run(createHash('sha256').update(other).digest('hex'),2,clock+60000);
+ }finally{db.close();}
+ assert.equal((await call('petkit-highlights',{device:feeder.id},other)).status,404);
+ assert.equal((await call('petkit-highlights',{device:feeder.id},'')).status,401);
+ assert.deepEqual(requests,[]);
+
+ const dates=Array.from({length:8},(_,i)=>'2026-12-'+String(13-i).padStart(2,'0'));
+ listed=dates.map((day,i)=>({day,status:i===1?'expired':'ready',url:extra,archived:true}));
+ listed.push({day:'2026-02-31',status:'ready'},{day:'2026-12-14',status:'ready'},
+   {day:'2026-12-01',status:'fake'},{day:dates[2],status:'unsupported'});
+ assert.deepEqual((await call('petkit-highlights',{device:feeder.id,entity_id:'camera.untrusted'})).data,
+   {items:dates.slice(0,7).map((day,i)=>({day,status:['ready','expired','unavailable'][i]||'ready'}))});
+ assert.deepEqual(requests.at(-1),['list',{entity_id:camera}]);
+ listDevice='000000';
+ const mismatch=await call('petkit-highlights',{device:feeder.id});
+ assert.equal(mismatch.status,502);
+ assert.doesNotMatch(JSON.stringify(mismatch.data),/000000|private-url/);
+ listDevice=mediaId;
+ listed=Array.from({length:101},()=>({day,status:'ready'}));
+ assert.equal((await call('petkit-highlights',{device:feeder.id})).status,502);
+ listed=[{day,status:'ready',unknown:'x'.repeat(65*1024)}];
+ assert.equal((await call('petkit-highlights',{device:feeder.id})).status,502);
+ servicesStatus=401;
+ summary=(await call('petkit-album',options)).data;
+ assert.equal(summary.canListHighlights,false);
+ assert.equal(summary.selected.review,null);
+ assert.equal((await call('petkit-highlights',{device:feeder.id})).status,502);
+ servicesStatus=200;
+ bridgeStatus=403;
+ assert.equal((await call('petkit-highlights',{device:feeder.id})).status,502);
+ bridgeStatus=200;
+ renameSync(media,media+'.unavailable');
+ assert.equal((await call('petkit-album',options)).data.canListHighlights,false);
+ assert.equal((await call('petkit-highlights',{device:feeder.id})).status,409);
+ renameSync(media+'.unavailable',media);
+
+ assert.equal((await call('petkit-highlights/sync',{device:feeder.id,day})).status,409);
+ downloadEnabled=true;
+ assert.equal((await call('petkit-album',options)).data.canSyncOriginal,true);
+ assert.equal((await call('petkit-highlights/sync',{device:feeder.id,day:'../escape'})).status,400);
+ assert.equal((await call('petkit-highlights/sync',{device:feeder.id,day:'2026-12-14'})).status,400);
+ assert.equal((await call('petkit-highlights/sync',{device:feeder.id,day},other)).status,404);
+ stallSync=true;
+ assert.deepEqual(await call('petkit-highlights/sync',{device:feeder.id,day}),
+   {status:504,data:{error:'同步结果暂未确认，请稍后刷新相册。'}});
+ stallSync=false;
+ for(const [status,http] of [['expired',410],['unavailable',404],['unsupported',409],['failed',502]]){
+   downloadStatus=status;
+   const result=await call('petkit-highlights/sync',{device:feeder.id,day});
+   assert.equal(result.status,http);
+   assert.doesNotMatch(JSON.stringify(result.data),/private-url/);
+ }
+ downloadStatus='saved';
+ overrideDate=dates[1];
+ assert.equal((await call('petkit-highlights/sync',{device:feeder.id,day})).status,502);
+ overrideDate=undefined;
+ downloadDevice='000000';
+ assert.equal((await call('petkit-highlights/sync',{device:feeder.id,day})).status,502);
+ downloadDevice=mediaId;
+ assert.deepEqual(await call('petkit-highlights/sync',{device:feeder.id,day}),{status:202,data:{state:'pending'}});
+ writeOriginal=true;
+ assert.deepEqual(await call('petkit-highlights/sync',{device:feeder.id,day}),{status:200,data:{state:'ready'}});
+ assert.deepEqual(requests.at(-1),['sync',{entity_id:camera,day,expected_device_id:mediaId}]);
+ const beforeRepeat=requests.length;
+ assert.equal((await call('petkit-highlights/sync',{device:feeder.id,day})).data.state,'ready');
+ assert.equal(requests.length,beforeRepeat);
+ summary=(await call('petkit-album',options)).data;
+ assert.equal(summary.selected.review,'original');
+ const download=await fetch(`${base}/api/petkit-media/${feeder.id}/${day}/original/download?ticket=${summary.mediaTicket}`);
+ assert.equal(download.status,200);
+ assert.deepEqual(Buffer.from(await download.arrayBuffer()),original);
+ listed=[{day,status:'ready'},{day:dates[1],status:'expired',archived:true}];
+ assert.deepEqual((await call('petkit-highlights',{device:feeder.id})).data,
+   {items:[{day,status:'ready',archived:true},{day:dates[1],status:'expired'}]});
+
+ let started,release;
+ const startedList=new Promise(resolve=>{started=resolve;});
+ waitForList=async()=>{started();await new Promise(resolve=>{release=resolve;});};
+ const pending=call('petkit-highlights',{device:feeder.id});
+ await startedList;
+ assert.equal((await call('logout',{})).status,200);
+ release();
+ assert.equal((await pending).status,401);
+ session=(await call('login',{name:'highlights-test',password})).data.token;
+ loaded=false;
+ assert.equal((await call('sync',{})).status,200);
+ const callsBeforeRevocation=requests.length;
+ assert.ok([404,409].includes((await call('petkit-highlights',{device:feeder.id})).status));
+ assert.equal(requests.length,callsBeforeRevocation);
+});
+
 test('device controls obey capability flags, advertised values and entity types',()=>{
  const climate={entity_id:'climate.bedroom',state:'cool',attributes:{
    supported_features:1,hvac_modes:['off','cool'],temperature:24,min_temp:18,max_temp:30,target_temp_step:0.5,

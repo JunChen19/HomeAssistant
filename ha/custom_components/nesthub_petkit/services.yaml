@@ -1,0 +1,34 @@
+list_highlights:
+  name: 查询小佩每日精彩
+  description: 读取当前小佩账号的每日精彩日期与状态。
+  fields:
+    entity_id:
+      name: 小佩双子星相机
+      required: true
+      selector:
+        entity:
+          filter:
+            - integration: petkit
+              domain: camera
+download_highlights:
+  name: 同步小佩每日精彩
+  description: 保存指定日期已生成的小佩原版 MP4。
+  fields:
+    entity_id:
+      name: 小佩双子星相机
+      required: true
+      selector:
+        entity:
+          filter:
+            - integration: petkit
+              domain: camera
+    day:
+      name: 精彩日期（北京时间）
+      required: true
+      selector:
+        date:
+    expected_device_id:
+      name: 查询结果中的小佩设备编号
+      required: true
+      selector:
+        text:
