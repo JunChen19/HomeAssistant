@@ -10,7 +10,7 @@ metadata:
 从栖家 Git 仓库根目录读取 `AGENTS.md` 和 `README.md`。有用户提供的本地交接 README 时，从中读取已授权的环境信息和项目偏好。每次从实际发布目标读回状态。HAOS 应用版本与 Android `versionName` 对齐，项目展示版本和 Android `versionCode` 单独维护。
 
 - **开发、验证与推送**见 [开发与 Git](references/development.md)。从正常入口验收本次变更，更新版本记录与受影响的公开预览，检查待推送差异并回读远端提交。
-- **HAOS 服务端及网页**见 [HAOS 发布](references/haos.md)。先验证 GHCR 预构建镜像，再备份、同步原应用的 `config.yaml` 并核对 Supervisor 更新目录。用户负责在 Home Assistant 界面备份、更新、安装和还原。
+- **HAOS 服务端及网页**见 [HAOS 发布](references/haos.md)。先验证 GHCR 预构建镜像，再同步原应用的 `config.yaml` 并核对 Supervisor 更新目录。按 `AGENTS.md` 自动升级已安装的栖家应用并验收。沿用每日自动备份，无需再次确认或另做升级前备份。还原按离线恢复流程处理。
 - **Android APK** 见 [Android 构建和发布](references/android.md)。重新使用现有签名，校验 APK 及更新清单。按 `AGENTS.md` 完成家庭服务器验收后再报告可更新。缺少原签名时暂停 APK 发布。
 - **应用离线恢复或回退**仅在本次明确要求时使用 [离线升级](references/offline.md)。
 

@@ -33,16 +33,13 @@
 ## 同步家庭服务器清单
 
 1. 镜像验收成功后，通过 Finder「前往 → 连接服务器」打开 `smb://<HAOS 主机>/local_apps`，按私有交接说明登录并核对实际挂载路径。常见挂载位置为 `/Volumes/local_apps`，重名时以 Finder 或当前挂载结果为准。目标文件是原有 `nesthub_monitor/config.yaml`。
-2. 从发布标签导出清单，备份共享目录旧文件，在同一共享目录暂存新文件，核对内容后替换。下面命令以独立 shell 执行。`share` 使用已核实的挂载位置，`backup_dir` 使用私有本地目录。
+2. 从发布标签导出清单，在同一共享目录暂存新文件，核对内容后替换。下面命令以独立 shell 执行。`share` 使用已核实的挂载位置。
 
    ```sh
    (
      set -eu
      share='/Volumes/local_apps/nesthub_monitor'
-     backup_dir='<私有备份目录>'
      test -f "$share/config.yaml"
-     mkdir -p "$backup_dir"
-     cp -p "$share/config.yaml" "$backup_dir/config-before-$version-$(date +%Y%m%d-%H%M%S).yaml"
      staged=$(mktemp "$share/.nesthub-config.XXXXXXXX")
      trap 'rm -f -- "$staged"' EXIT
      git show "${tag}:config.yaml" > "$staged"
@@ -55,11 +52,11 @@
 
    最后一次检查会从共享目录读回，与 Git 标签中的清单比较 SHA-256，统一处理 CRLF 和 LF。独立发布 APK 时按 Android 流程更新 `release/`，目标由运行中的 `NEST_ANDROID_RELEASE_DIR` 决定。当前清单指向 `/local_apps/nesthub_monitor/release`。
 3. 清单落盘后，刷新应用目录。使用已授权的 Home Assistant 会话，在「设置 → 应用」点击「检查更新」，打开栖家应用并核对更新弹窗中的安装版和最新版。有 Supervisor API 授权时，用 `check-haos-release.mjs --supervisor <Supervisor API 地址>` 回读 `version_latest` 和 `build: false`，通过环境变量 `SUPERVISOR_TOKEN` 提供令牌。只有共享目录访问时，记录目录待验。
-4. 告知用户已验证的当前安装版、目标版、镜像摘要、清单状态，以及 `<Home Assistant 地址>/config/app/local_nesthub_monitor/info`。用户在 HA 界面自行检查更新、选择保留旧版备份并点击更新。等用户反馈安装结果，再完成上线验收。
+4. 核对已安装的栖家应用、目标版本和可用更新。目标已运行时直接验收。需要升级时，使用已授权的 Home Assistant 会话对栖家对应的更新实体调用 `update.install`，传入 `backup: false`，沿用每日自动备份，无需用户确认。只升级栖家应用。请求超时先查询更新进度和运行版本，避免重复安装。
 
 ## 上线验收与故障定位
 
-- 用户完成安装后，核对安装版本与运行状态。使用 `check-haos-release.mjs --server <栖家地址>` 比对运行中的首页、JavaScript 和 CSS 与发布标签的 SHA-256。有 Supervisor API 授权时可同时使用 `--supervisor` 核对运行状态。
+- 安装完成后，核对安装版本与运行状态。使用 `check-haos-release.mjs --server <栖家地址>` 比对运行中的首页、JavaScript 和 CSS 与发布标签的 SHA-256。有 Supervisor API 授权时可同时使用 `--supervisor` 核对运行状态。
 - 有已登录的栖家会话时，只读检查变更页面、真实设备状态和可用控件。实际下发设备指令需用户授权。交付报告区分镜像和清单就绪、应用目录已确认、家庭实例已上线、页面已验收。
 - Supervisor 日志出现 `Starting build` 或拉取 `docker:…-cli` 时，先核对共享清单和目录刷新。出现 `Downloading docker image ghcr.io/…` 时，检查镜像标签、主机网络与 GHCR 拉取日志。`github.com` 的应用仓库刷新和 `ghcr.io` 的镜像拉取分别排查。进度 0% 时同时检查备份和镜像拉取阶段。
 - 用户明确要求离线恢复或回退时，参考[离线升级](offline.md)。现有组装脚本依赖 Windows `tar.exe`、旧 Dockerfile 及未加密的应用专用备份。当前 Dockerfile 已变更，先适配并验证，再用于真实备份。每次回退使用可用的配套应用备份，并保留上线后新产生的数据。

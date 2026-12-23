@@ -126,7 +126,7 @@ Android 相册未导入当天原版时，可点「打开小佩 App」进入手�
 3. 首次启动前在应用配置页填写 `username` 和至少 10 个字符的 `initial_password`。已有部署沿用原账号。`ha_ui_url` 填写本机可访问的 Home Assistant 网页地址，以便从栖家打开品牌授权及相机页面。
 4. 启动应用，通过 `http://<家庭服务器地址>:8787` 登录。在「设置 → 品牌授权」打开 Home Assistant 并完成授权，再到「设备」同步。
 
-发布新版 HAOS 时，为对应源码推送 `haos-v<版本>` 标签，GitHub Actions 构建并测试镜像。确认 GHCR 上对应版本可匿名拉取后，把新版 `config.yaml` 放入原目录。首次发布需要在包设置中将镜像设为公开。在 Home Assistant「设置 → 应用」执行「检查更新」，从栖家应用详情核对可用版本。有授权时，使用 `check-haos-release.mjs --supervisor <Supervisor API 地址>` 读取更新目录，通过环境变量 `SUPERVISOR_TOKEN` 提供令牌。安装后使用 `--server <栖家地址>` 核对实际运行网页和发布标签一致。
+发布新版 HAOS 时，为对应源码推送 `haos-v<版本>` 标签，GitHub Actions 构建并测试镜像。确认 GHCR 上对应版本可匿名拉取后，把新版 `config.yaml` 放入原目录。首次发布需要在包设置中将镜像设为公开。在 Home Assistant「设置 → 应用」执行「检查更新」，从栖家应用详情核对可用版本。本仓库的授权发布流程会自动升级已安装的栖家应用，沿用每日自动备份，不额外生成升级前备份。有授权时，使用 `check-haos-release.mjs --supervisor <Supervisor API 地址>` 读取更新目录，通过环境变量 `SUPERVISOR_TOKEN` 提供令牌。安装后使用 `--server <栖家地址>` 核对实际运行网页和发布标签一致。
 
 米家云端清单为可选项。将 `ha/custom_components/nesthub_inventory` 放入 Home Assistant 的 `custom_components/`，重启后添加「栖家 · 米家设备清单」。组件沿用 Xiaomi Home 的授权读取该账号可见的设备，令牌保存在 Home Assistant。已发现但缺少可控实体的设备依然可以列在清单里。
 

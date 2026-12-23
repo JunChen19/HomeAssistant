@@ -12,7 +12,8 @@
 
 ## 版本与发布
 
-- HAOS 和 Android APK 的发布由 Codex 在同一轮完成。沿用已授权的访问自行推送标签、同步家庭服务器、读回目标版本并验收，无需用户逐步确认。遇到访问阻塞时先排查并重试，只在需要用户恢复访问或完成 Home Assistant 界面里的实际备份、安装时请用户处理。
+- HAOS 和 Android APK 的发布由 Codex 在同一轮完成。沿用已授权的访问自行推送标签、同步家庭服务器、自动更新栖家应用并验收，无需用户确认。遇到访问阻塞时先排查并重试，只有需要用户恢复访问时才请用户处理。
+- 在 Home Assistant 中更新已安装的栖家应用时，沿用每日自动备份，不另做升级前备份。通过栖家对应的更新实体调用 `update.install` 时设置 `backup: false`。此授权仅适用于栖家应用的正常升级，不包括升级 HAOS 操作系统、其他应用或执行还原。
 - HAOS 和 Android APK 使用同一个安装版本号。发布时核对 `config.yaml` 的 `version` 与 `android/AndroidManifest.xml` 的 `versionName` 一致。发布全新版本时，共同版本号应高于两端已发布的安装版本，Android 的 `versionCode` 也应递增。给另一端补齐现有版本时，沿用已发布的标签和安装包。项目展示版本单独维护。
 - 同步远端前检查 Git 状态和本地提交，保留已经完成的改动及尚未发布的版本号，再合并远端更新。
 - 发布前核对设置页的项目版本，更新 `README.md` 中的版本记录、功能边界、使用说明和受影响的页面预览。公开截图使用演示账号和演示设备数据。
@@ -20,8 +21,8 @@
 - 自验证与 README 更新完成后，使用 Git 将提交推送到 `git@github.com:JunChen19/HomeAssistant.git`，并核对远端提交。需要独立发布会话时，在交接中写明验证结果和待核实项。
 - 每次发布新版本，在实际发布的源码提交创建带说明的 Git 标签并推送。项目使用 `project-v<版本>`，Android 使用 `android-v<版本>`，HAOS 使用 `haos-v<版本>`。核对远端标签指向发布提交，并在交付中记录标签。已发布的标签保留原指向。
 - 交付 Android 新版本时，除非用户要求只交付源码或本地 APK，在同一轮完成下方的家庭服务器分发和推送验收。
-- 交付栖家 HAOS 新版本时，推送目标版本的 `haos-v<版本>` 标签，等发布工作流成功并验证 GHCR 镜像，再备份、同步家庭服务器的应用 `config.yaml`。运行 `node scripts/check-haos-release.mjs --version <目标版本> --published-config <共享目录中的配置>`，核对远端标签、可匿名访问的镜像、镜像架构和提交，以及共享清单。若能通过已授权的 Supervisor API 验证更新目录，回读 `version_latest` 和 `build: false`，否则注明目录尚待刷新确认。应用备份和安装由用户在 Home Assistant 确认。安装完成后，核对实际运行的版本并验收。
-- HAOS 和 APK 发布验收须包含更新入口。同步 HAOS 清单后刷新应用目录，读回目标版本并在应用详情确认可用更新。只有共享目录访问时，记录目录待验。用户完成安装后，用 `check-haos-release.mjs --server <栖家地址>` 比对运行中的网页资源。有授权时加 `--supervisor <Supervisor API 地址>` 核对目录和安装状态。修改发布流程时运行 `node --test test/haos-release.test.mjs test/android-update.test.mjs`。
+- 交付栖家 HAOS 新版本时，推送目标版本的 `haos-v<版本>` 标签，等发布工作流成功并验证 GHCR 镜像，再同步家庭服务器的应用 `config.yaml`。运行 `node scripts/check-haos-release.mjs --version <目标版本> --published-config <共享目录中的配置>`，核对远端标签、可匿名访问的镜像、镜像架构和提交，以及共享清单。
+- HAOS 和 APK 发布验收须包含更新入口。同步 HAOS 清单后刷新应用目录，核对栖家应用详情中的 `version_latest` 与目标版本一致且 `build: false`。有对应更新时直接安装，已是目标版本时跳过安装。只有共享目录访问时，注明目录和安装待验。安装后核对实际版本与运行状态，用 `check-haos-release.mjs --server <栖家地址>` 比对运行中的网页资源。有授权时加 `--supervisor <Supervisor API 地址>` 核对目录和安装状态。修改发布流程时运行 `node --test test/haos-release.test.mjs test/android-update.test.mjs`。
 
 ### APK 分发和推送确认
 
