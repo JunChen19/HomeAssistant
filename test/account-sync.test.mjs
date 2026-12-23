@@ -1435,11 +1435,11 @@ test('the shared Android page groups devices, opens brand authorization in setti
  const washerButton={key:'press',label:'启动洗护',kind:'action',enabled:true,confirm:'确认已关好舱门？'};
  const record={startedAt:120000,startKnown:true,endedAt:360000,result:'completed',settings:{program:'quick',temperature:'40'}};
  const history={available:true,rows:[record],before:record.startedAt};
- const washer={id:10,name:'测试洗衣机',image:'washer',source:'roborock',status:'online',roborock:{kind:'washer',activity:'standby',history},
+ const washer={id:10,name:'测试洗衣机',model:'roborock.wm.a141',image:'washer',source:'roborock',status:'online',roborock:{kind:'washer',activity:'standby',history},
    controls:[{entity:'button.start',available:true,operations:[washerButton]}]};
  const pets=[{id:11,name:'测试喂食器',source:'petkit',image:'feeder'},{id:12,name:'测试猫砂盆',source:'neakasa',image:'litter'}];
  const home={bridge:{last_ok:1},haUi:'https://demo.example',
-   devices:[{id:7,name:'测试插座',source:'xiaomi_home',image:'plug',controls:[group]},robot,dock,washer,...pets],
+   devices:[{id:7,name:'测试插座',model:'cuco.plug.v3',source:'xiaomi_home',image:'plug',controls:[group]},robot,dock,washer,...pets],
    rules:[],events:[],sync:{},sources:[]};
  let activeHome={...home,devices:[]},openedBrand,scrolledToAuthorization=false;
  const window={
@@ -1492,12 +1492,14 @@ test('the shared Android page groups devices, opens brand authorization in setti
  activeHome=home;
  await runInContext('refresh()',context);
  activeHome={...home,devices:[...home.devices.map(d=>d.id===10?{...d,roborock:{...d.roborock,activity:'washing'}}:d),
-   {id:13,name:'隐藏设备',source:'xiaomi_home',image:'plug',status:'offline',hidden:true}],
+   {id:13,name:'隐藏设备',model:'xiaomi.heater.ma8',source:'xiaomi_home',image:'heater',status:'offline',hidden:true}],
    rules:[{device:7,label:'测试告警甲',active:true,available:true},{device:7,label:'测试告警乙',active:true,available:true},
      {device:13,label:'隐藏设备告警',active:true,available:true}],
    events:[{id:1,kind:'task_end',title:'测试机器人 · 清扫已结束',time:360000,message:'扫地机已上报本次清扫的结束时间。'}]};
  await runInContext('refresh()',context);
  await click({tab:'总览'});
+ assert.ok(app.innerHTML.includes('assets/products/roborock-z1.jpg'));
+ assert.ok(app.innerHTML.includes('assets/products/xiaomi-plug-3.jpg'));
  assert.match(app.innerHTML,/2 台待处理/);
  assert.match(app.innerHTML,/需要处理.*正在工作/);
  assert.match(app.innerHTML,/测试告警甲/);
@@ -1526,6 +1528,7 @@ test('the shared Android page groups devices, opens brand authorization in setti
  await click({device:'7'});
  assert.match(app.innerHTML,/返回设备/);
  await click({},['data-back']);
+ assert.ok(app.innerHTML.includes('assets/products/xiaomi-heater-ma8.jpg'));
  activeHome=home;
  await runInContext('refresh()',context);
  assert.doesNotMatch(app.innerHTML,/data-authorize=|石头 Roborock/);

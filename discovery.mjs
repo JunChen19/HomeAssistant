@@ -318,7 +318,11 @@ export function discover(registry,states){
     const monitoringEntries=activeEntries.filter(e=>!configEntries.get(e.config_entry_id)?.disabled_by);
     const tasks=enabled?taskSignals(source,monitoringEntries,states,roborock,washer):[];
     const batteryAlert=enabled&&batteryAlertFor(source,monitoringEntries,states,petkit?.kind,offline);
+    // Keep the display model and legacy image key for older clients. Some
+    // integrations put the specific product code in a separate field.
+    const modelId=tidy(details?.model)||tidy(d.model_id);
     rows.set(key,{key,source,registry:true,name,model,
+      ...(modelId&&modelId!==model&&{modelId}),
       area:tidy(roomMap.get(d.area_id))||tidy(details?.room),home:tidy(details?.home),
       image:roborock?.kind==='dock'?'vacuum':roborock?.kind||petkit?.kind||
         (neakasa?'litter':xiaomi?xiaomiImage(xiaomi.kind):photo(source,model,entries)),

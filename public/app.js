@@ -1,6 +1,6 @@
 'use strict';
 const app=document.querySelector('#app'),nav=document.querySelector('nav'),native=window.NestAndroid;
-const appVersion='0.1.30';
+const appVersion='0.1.31';
 const nativeVoice=['voiceInfo','voicePress','voiceRelease','voiceCancel','voiceSpeak'].every(name=>typeof native?.[name]==='function');
 let session=native?native.account():sessionStorage.getItem('nest.name'),data=null,tab='总览',detail=0,filter='',timer,seq=0,working=false;
 let controlPending=false, autoRefreshing=false, refreshFailed=false, lastRefresh=0;
@@ -12,9 +12,9 @@ let deviceNameDialog=null;
 const pending=new Map(), tabs=['总览','设备','记录','设置'];
 const sourceInfo=[
  {id:'xiaomi_home',name:'米家',integration:'Xiaomi Home',icon:'xiaomi.svg'},
- {id:'petkit',name:'小佩 PETKIT',integration:'Petkit',icon:'feeder.jpg'},
- {id:'neakasa',name:'Neakasa',integration:'Neakasa',icon:'litter.jpg'},
- {id:'roborock',name:'石头',integration:'Roborock',icon:'vacuum.jpg'}
+ {id:'petkit',name:'小佩 PETKIT',integration:'Petkit',icon:'products/petkit-d4sh.jpg'},
+ {id:'neakasa',name:'Neakasa',integration:'Neakasa',icon:'products/neakasa-m1-plus.jpg'},
+ {id:'roborock',name:'石头',integration:'Roborock',icon:'products/roborock-p20-pro.jpg'}
 ];
 const deviceCategories=[
  {id:'xiaomi_home',name:'米家',sources:['xiaomi_home']},
@@ -131,7 +131,7 @@ function historyRows(rows){
    badge(labels[e.kind]||'记录',['alarm','offline','reminder'].includes(e.kind)?'bad':'')+
    '<h3>'+esc(e.title)+'</h3><div>'+esc(e.message)+'</div><small>'+when(e.time)+'</small></article>').join(''):'<div class="card">暂无记录</div>';
 }
-function picture(d){return '<img src="assets/'+(d.image==='generic'?'mark.svg':esc(d.image)+'.jpg')+'" alt="">';}
+function picture(d){return '<img src="assets/'+deviceThumbnail(d)+'" alt="">';}
 function brandAuthorization(){
  const status=new Map((data.sources||[]).map(s=>[s.id,s]));
  return '<section aria-labelledby="brand-authorization"><h2 id="brand-authorization" tabindex="-1">品牌授权</h2>'+

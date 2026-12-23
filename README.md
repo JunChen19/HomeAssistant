@@ -1,6 +1,6 @@
 # 栖家 NestHub
 
-栖家把 Home Assistant 已接入的家庭设备、状态和告警汇总到一个界面。网页和 Android 客户端共用同一套家庭账号、设备清单和历史。当前源码为项目 **0.1.30**，HAOS 和 Android 的安装版本均为 **1.4.29**。
+栖家把 Home Assistant 已接入的家庭设备、状态和告警汇总到一个界面。网页和 Android 客户端共用同一套家庭账号、设备清单和历史。当前源码为项目 **0.1.31**，HAOS 和 Android 的安装版本均为 **1.4.30**。
 
 ## 最新页面预览
 
@@ -8,13 +8,13 @@
 
 | 总览 | 设备清单 | 设置 |
 | --- | --- | --- |
-| <img src="docs/previews/overview.png" alt="总览显示需要关注的设备和最近作业动态" width="234"> | <img src="docs/previews/devices.png" alt="设备状态摘要与单行分类" width="234"> | <img src="docs/previews/settings.png" alt="设置中的品牌授权与项目版本" width="234"> |
+| <img src="docs/previews/overview.png" alt="总览显示需要关注的设备和最近作业动态" width="234"> | <img src="docs/previews/devices.png" alt="按型号展示的设备缩略图和状态摘要" width="234"> | <img src="docs/previews/settings.png" alt="设置中的品牌授权与项目版本" width="234"> |
 
 [查看最近动态中的洗护和清扫记录](docs/previews/recent-activity.png) · [查看从总览直达猫砂盆详情](docs/previews/attention-detail.png) · [查看电量告警记录预览](docs/previews/battery-alert-history.png)
 
 | 小佩双子星 | 小佩 MAX2 | 影像相册 |
 | --- | --- | --- |
-| <img src="docs/previews/petkit-feeder.png" alt="双粮仓与实时视频入口" width="234"> | <img src="docs/previews/petkit-fountain.png" alt="饮水与维护记录" width="234"> | <img src="docs/previews/petkit-album.png" alt="小佩每日精彩原版、自动获取状态及事件影像" width="234"> |
+| <img src="docs/previews/petkit-feeder.png" alt="双粮仓与实时视频入口" width="234"> | <img src="docs/previews/petkit-fountain.png" alt="小佩 MAX 2 无线饮水机、饮水趋势与维护记录" width="234"> | <img src="docs/previews/petkit-album.png" alt="小佩每日精彩原版、自动获取状态及事件影像" width="234"> |
 
 | 米家油汀 | 米家 13L 除湿机 | 米家智能插座 |
 | --- | --- | --- |
@@ -28,7 +28,7 @@
 | --- | --- | --- | --- |
 | <img src="docs/previews/xiaomi-plug-usage.png" alt="插座功率、各统计周期的用电量和开关次数" width="234"> | <img src="docs/previews/xiaomi-ir-tv.png" alt="电视的独立开关、音量和频道红外按键" width="234"> | <img src="docs/previews/neakasa.png" alt="猫砂盆状态和清洁操作" width="234"> | <img src="docs/previews/roborock-vacuum.png" alt="扫地机地图与控制" width="234"> |
 
-[查看石头 Z1 洗护记录预览](docs/previews/roborock-washer.png)
+[查看石头 Z1 洗护记录预览](docs/previews/roborock-washer.png) · [查看地图暂缺时的扫地机图片](docs/previews/roborock-map-unavailable.png)
 
 [查看小佩直播](docs/previews/petkit-live.png) · [查看事件照片](docs/previews/petkit-photo.png) · [查看事件视频播放页](docs/previews/petkit-player.png) · [查看小佩成片查询和同步](docs/previews/petkit-highlight-list.png) · [查看小佩原版播放页](docs/previews/petkit-highlights.png)
 
@@ -52,6 +52,8 @@
 | 米家 | 支持插座、音箱、空调、除湿机、取暖器、风扇、摄像机、门铃、电视红外等已接入设备。按实体显示电源、灯光、温度、湿度、风速、播放和其他支持的选项。摄像机和门铃显示集成提供的事件与参数，当前 Xiaomi Home 不提供实时画面。 | [小米官方 Xiaomi Home](https://github.com/XiaoMi/ha_xiaomi_home/blob/main/doc/README_zh.md)。 |
 | Neakasa | 每台猫砂盆独立显示状态、猫砂、集便仓和可用的使用数据。清洁和平整取决于设备空闲、集便仓状态及按钮实体，操作前会再次检查状态。可修改已接入的童锁、自动清洁、自动掩埋、自动平整及静音设置。 | [兼容的 Neakasa 集成](https://github.com/tabascoz/hass-neakasa)，实体可用性取决于型号和版本。 |
 | 石头 | P20 Pro 可查看地图、清扫状态、电量、耗材并使用集成支持的清扫指令。基座独立显示水箱、故障及集尘、洗拖布和烘干选项。Z1 显示洗护阶段、剩余时间、故障和逐次洗护记录，并按实机能力提供程序、温度、漂洗、脱水、烘干及启停操作。 | [Home Assistant Roborock](https://www.home-assistant.io/integrations/roborock/)，洗护控制需要集成实际注册对应实体。 |
+
+总览、设备清单和详情页使用随网页和 APK 打包的[产品缩略图](docs/device-thumbnails.md)。更新后在「设备」点击「立即同步」即可重新读取型号。改名、隐藏或离线不影响图片选择。型号缺失、无法区分代次或尚未收录时显示栖家图标。红外电视使用米家遥控条目的通用电视图标，无法由此判断电视型号。图片仅用于辨识设备，控制和语音权限仍由已授权的实体决定。
 
 在「设备 → 石头 → Z1 → 洗护记录」查看每次作业的开始、结束、结果及可读取的程序和参数，点击「更早记录」继续查看。栖家优先读取 Home Assistant Recorder 最近 10 天内仍可查询的实体历史，并持续用实体实时状态补记。数据保存在栖家服务端的 `nesthub.sqlite` 中。连接中断且 Recorder 没有保存对应状态时，可能漏记作业，或只显示首次观测时间及待确认的结束结果。
 
@@ -244,7 +246,8 @@ macOS 上使用 [`android/build-macos.sh`](android/build-macos.sh) 构建同签�
 
 | 版本 | 新增与变更 |
 | --- | --- |
-| **项目 0.1.30 / 安装 1.4.29** | 相册的「小佩每日精彩」只展示小佩原版，停止生成并隐藏本地回顾。已启用 HA 桥接的设备可在首次就绪和每天北京时间 08:00 自动检查并归档原版，相册和语音可查看检查结果。 |
+| **项目 0.1.31 / 安装 1.4.30** | 总览、设备列表和详情按品牌与型号显示产品图，区分小佩 MAX 和 MAX 2、石头主机和基座、米家空调和不同取暖器。无法确认型号时显示栖家图标。 |
+| 项目 0.1.30 / 安装 1.4.29 | 相册的「小佩每日精彩」只展示小佩原版，停止生成并隐藏本地回顾。已启用 HA 桥接的设备可在首次就绪和每天北京时间 08:00 自动检查并归档原版，相册和语音可查看检查结果。 |
 | 项目 0.1.29 / 安装 1.4.28 | 小佩「每日精彩」由小佩 App 制作。栖家可归档原版 MP4，或通过可选 HA 桥接查询和同步已生成的成片。同日原版与历史本地回顾可分别播放和下载。移除照片合成本地回顾入口。 |
 | 项目 0.1.28 / 安装 1.4.27 | 小佩双子星新增网页和 Android 直播、按事件浏览照片与录像、按日期制作本地回顾。语音确认后可进入直播、事件相册及回顾。 |
 | 项目 0.1.27 / 安装 1.4.26 | 移除上一版本新增的加湿器接入、设置入口和语音操作。 |
