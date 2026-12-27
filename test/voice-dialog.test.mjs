@@ -57,6 +57,11 @@ test('pet and whole-house queries read current authorized snapshots across integ
   const invoke=text=>planDialog({text,devices,targets,statuses:statusesFor(devices)});
   assert.match((await invoke('宠物设备状态')).reply,/饮水机.*缺水.*猫砂盆.*已满/);
   assert.match((await invoke('家里都还好吗')).reply,/风扇，在线.*扫地机，离线/);
+  for(const text of ['查看全屋设备状态','全屋设备现在的状态','查询全屋设备当前状态']){
+    const response=await invoke(text);
+    assert.match(response.reply,/风扇，在线.*饮水机，缺水.*猫砂盆，集便仓已满.*扫地机，离线/);
+    assert.equal(response.navigate,undefined);
+  }
   const fix=await invoke('饮水鸡还有水吗');
   assert.equal(fix.correctedText,'饮水机还有水吗');
   assert.equal(targets.find(t=>t.id===fix.decision.targetId).handle.read,'water');

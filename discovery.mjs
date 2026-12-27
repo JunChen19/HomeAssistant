@@ -179,6 +179,7 @@ function roborockProfile(device,entries,docks,states,configEntries,parentVacuum,
       kind:'vacuum',activity:roborockReading(current)?.value||'',status:sensor('status')?.value,
       battery:sensor('battery')||(isAvailable(current)&&Number.isFinite(level)?{value:String(level),unit:'%'}:null),
       area:sensor('cleaning_area'),duration:sensor('cleaning_time'),
+      currentRoom:sensor('current_room',entries.filter(e=>!e.hidden_by&&integrationLoaded(e,configEntries)))?.value,
       fault:sensor('vacuum_error')?.value,dockFault:sensor('dock_error',baseEntries)?.value,
       brush:sensor('main_brush_time_left',baseEntries),sideBrush:sensor('side_brush_time_left',baseEntries),
       filter:sensor('filter_time_left',baseEntries),progress:sensor('clean_percent')||sensor('cleaning_progress'),
@@ -298,6 +299,11 @@ export function discover(registry,states){
     const activity=activityEntry&&integrationLoaded(activityEntry,configEntries)?states.get(activityEntry.entity_id):null;
     const petkit=source==='petkit'?petkitProfile(d,activeEntries,states):null;
     const neakasa=source==='neakasa'?neakasaProfile(activeEntries,states):null;
+    // The Neakasa integration can register its cloud session as a separate
+    // device. Keep it in the inventory, but don't place it as a litter box.
+    const cloudSession=source==='neakasa'&&!neakasa&&
+      entries.some(e=>e.translation_key==='cloud_session_status')&&
+      entries.every(e=>['cloud_session_status','refresh_data'].includes(e.translation_key));
     const xiaomiModel=details?.model||d.model_id||model;
     const xiaomi=source==='xiaomi_home'?xiaomiProfile(name,xiaomiModel,activeEntries,states,registry.temperatureUnit):null;
     const controls=activeEntries.map(e=>{
@@ -322,6 +328,7 @@ export function discover(registry,states){
     // integrations put the specific product code in a separate field.
     const modelId=tidy(details?.model)||tidy(d.model_id);
     rows.set(key,{key,source,registry:true,name,model,
+      ...(cloudSession&&{service:'cloud_session'}),
       ...(modelId&&modelId!==model&&{modelId}),
       area:tidy(roomMap.get(d.area_id))||tidy(details?.room),home:tidy(details?.home),
       image:roborock?.kind==='dock'?'vacuum':roborock?.kind||petkit?.kind||

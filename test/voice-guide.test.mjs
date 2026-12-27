@@ -8,11 +8,40 @@ test('identity and guide work without devices or a cloud key',()=>{
     assert.match(guideVoice({text,devices:[]}).reply,/栖家语音助手.*选择设备/);
   }
   const guide=guideVoice({text:'操作手册',devices});
+  for(const sample of ['打开全屋布局','查看全屋设备','编辑布局'])assert.ok(guide.reply.includes(sample));
   assert.equal(guide.choices.length,1);
   const detail=guideVoice({text:guide.choices[0],devices,previous:guide.state});
   assert.match(detail.reply,/实时画面/);
   assert.equal(detail.navigate,undefined);
   assert.equal(guideVoice({text:'打开粮机实时画面',devices}),null);
+});
+test('whole-home views require confirmation and never replace the cleaning map or spoken status',()=>{
+  const vacuum={...feeder,roborock:{kind:'vacuum',map:{}}};
+  for(const [text,kind] of [
+    ['打开全屋布局','home_layout'],['查看全屋设备','home_layout'],['请帮我看看我家的户型图','home_layout'],
+    ['打开全屋地图','home_layout'],['编辑布局','home_layout_edit'],['调整设备摆放位置','home_layout_edit'],
+    ['修改全屋设备布局','home_layout_edit'],
+  ]){
+    const ask=pageVoice({text,devices:[vacuum]});
+    assert.equal(ask.navigate,undefined);
+    assert.deepEqual(ask.choices,['确认跳转','取消']);
+    if(kind==='home_layout_edit')assert.match(ask.reply,/页面.*保存/);
+    const confirm=(text,devices)=>pageVoice({text,devices,previous:ask.state});
+    assert.deepEqual(confirm('确认跳转',[vacuum]).navigate,{kind});
+    assert.equal(confirm('确认跳转',[]).navigate,undefined);
+    assert.equal(confirm('取消',[vacuum])?.navigate,undefined);
+    assert.equal(confirm('不打开',[vacuum])?.navigate,undefined);
+    assert.equal(pageVoice({text,devices:[]}).state,undefined);
+  }
+  for(const text of ['不要打开全屋布局','先不编辑布局','明天再打开全屋布局','编辑布局然后加餐']){
+    assert.equal(pageVoice({text,devices})?.state,undefined);
+  }
+  for(const text of ['查看全屋设备状态','全屋设备当前状态','打开全屋布局灯','关闭布局灯']){
+    assert.equal(pageVoice({text,devices}),null);
+  }
+  for(const text of ['地图','打开清扫地图']){
+    assert.equal(pageVoice({text,devices:[vacuum]}).state.view.kind,'map');
+  }
 });
 test('frame requires an affirmative next turn with the same authorized camera',()=>{
   const ask=pageVoice({text:'打开实时画面',devices});

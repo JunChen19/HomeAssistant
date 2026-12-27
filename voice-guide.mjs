@@ -14,6 +14,9 @@ const canceledPageRequest=/不要|不用|别|取消|不想|不看|不打开|不�
 const highlightCreation=/(?:制作|生成|合成)(?!好|完成)|做(?:一[个份段]|[个份]|一下)|做(?=(?:今天的?|昨天的?|小佩)?每日精彩)/;
 const highlightHelp='请在小佩 App 制作「每日精彩」。制作完成后可在小佩 App 播放和下载。';
 const confirmPageRequest=/^(?:确认跳转|跳转|打开|确认|确定|好的?|是的|可以|嗯)$/;
+// Keep these intents distinct from both the vacuum's map and spoken status queries.
+const showLayout=/^(?:我想|我要)?(?:(?:打开|进入|跳转到|查看|看看|看一下|看)?(?:(?:全屋|全家|家庭|家里|我家)的?(?:设备)?(?:布局图?|户型图|地图|总览)|户型图)|(?:查看|看看|看一下)全屋的?设备)(?:页面)?$/;
+const editLayout=/^(?:我想|我要)?(?:打开|进入)?(?:编辑|调整|修改)(?:(?:全屋|家庭|家里)的?)?(?:设备)?(?:布局|摆放位置|摆放)(?:页面)?$/;
 const highlightClock=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 const pages=[
   ['pet_live','实时视频',/实时视频|实时影像|直播|^看看猫咪$/,hasCamera],
@@ -101,7 +104,7 @@ export function guideVoice({text,devices,previous}){
     if(found.length===1)return deviceGuide(found[0]);
     if(found.length>1)return pick(found,'guidePick');
   }
-  const reply=(general?intro:'没有匹配到已授权设备。')+'\n\n问状态，可以说“家里哪些设备正在工作”“哪些设备需要处理”“家里有哪些离线设备”或“低电量告警”。\n查作业记录，可以问“最近有哪些设备完成了工作？”\n查用法，可以问“我可以如何操作'+devices[0].name+'？”\n需要看画面、地图或记录时，我会先问你是否跳转。\n\n选择设备或说出序号查看用法。查看手册不会执行操作。';
+  const reply=(general?intro:'没有匹配到已授权设备。')+'\n\n问状态，可以说“查看全屋设备状态”“家里哪些设备正在工作”“哪些设备需要处理”“家里有哪些离线设备”或“低电量告警”。\n看户型，可以说“打开全屋布局”“查看全屋设备”或“编辑布局”。请在页面拖动设备并保存。\n查作业记录，可以问“最近有哪些设备完成了工作？”\n查用法，可以问“我可以如何操作'+devices[0].name+'？”\n需要看画面、地图或记录时，我会先问你是否跳转。\n\n选择设备或说出序号查看用法。查看手册不会执行操作。';
   return {...pick(devices,'guidePick'),reply,speech:reply};
 }
 
@@ -113,6 +116,18 @@ function kindOfSetting(s,kind){
 }
 export function pageVoice({text,devices,previous,canOpenPetkitApp=false,autoHighlightsFor}){
   const s=clean(text);
+  if(typeof previous?.layoutEdit==='boolean'&&confirmPageRequest.test(s)){
+    if(!devices.length)return {reply:'设备授权已变化，请重新说明。'};
+    return previous.layoutEdit?
+      {reply:'请在总览的「编辑布局」中调整设备位置并保存。',navigate:{kind:'home_layout_edit'}}:
+      {reply:'请在总览查看全屋布局。',navigate:{kind:'home_layout'}};
+  }
+  const layoutEdit=editLayout.test(s);
+  if(layoutEdit||showLayout.test(s)){
+    if(!devices.length)return {reply:'请先在栖家设置中选择语音设备。'};
+    const reply=layoutEdit?'是否进入「编辑布局」？位置需要在页面调整并保存。':'是否跳转到总览查看全屋布局？';
+    return {reply,choices:['确认跳转','取消'],followUp:true,state:{layoutEdit}};
+  }
   if(previous?.petkitApp&&confirmPageRequest.test(s)){
     return canOpenPetkitApp&&devices.some(feeder)?
       {reply:'请在小佩 App 中自行点击制作「每日精彩」。',navigate:{kind:'petkit_app'}}:{reply:highlightHelp};

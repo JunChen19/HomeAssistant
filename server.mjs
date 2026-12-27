@@ -8,6 +8,7 @@ import {access,lstat} from 'node:fs/promises';
 import {dirname,resolve,sep,extname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import './public/device-summary.js';
+import {createHomeLayout} from './home-layout.mjs';
 import {brandSources,discover,registrySnapshot} from './discovery.mjs';
 import {controlRequest,isAvailable} from './controls.mjs';
 import {listRoborockControls,roborockControlRequest} from './roborock.mjs';
@@ -88,6 +89,8 @@ if(!one('SELECT id FROM users WHERE name=?',username)){
   const salt=randomBytes(16).toString('hex'),hash=(await derive(pass,salt,64)).toString('hex');
   run('INSERT INTO users(name,salt,hash) VALUES(?,?,?)',username,salt,hash);
 }
+const layouts=createHomeLayout(db,process.env.NEST_HOME_PLAN_FILE||
+  (addon?'/local_apps/nesthub_monitor/home.json':null),one('SELECT id FROM users WHERE name=?',username).id);
 function encrypt(value){const iv=randomBytes(12),c=createCipheriv('aes-256-gcm',key,iv);const bytes=Buffer.concat([c.update(value,'utf8'),c.final()]);return Buffer.concat([iv,c.getAuthTag(),bytes]).toString('base64');}
 function decrypt(value){const b=Buffer.from(value,'base64'),c=createDecipheriv('aes-256-gcm',key,b.subarray(0,12));c.setAuthTag(b.subarray(12,28));return Buffer.concat([c.update(b.subarray(28)),c.final()]).toString();}
 if(addon){
@@ -696,7 +699,7 @@ function home(uid){
   const rules=query('SELECT id,device,label,entity,bad,good,state,active,available,seen FROM rules WHERE uid=?',uid)
     .filter(r=>listed.has(r.device));
   rules.push(...batteryAlerts.rules(uid,stale));
-  return {devices,rules,bridge,cursor:lastId(uid),
+  return {devices,rules,bridge,cursor:lastId(uid),layout:layouts.read(uid,devices),
     sources:state?JSON.parse(state.sources):[],sync:{at:state?.checked||0,error:state?.error||''},
     haUi:options.ha_ui_url||process.env.HA_UI_URL||((addon&&bridge?.url==='http://supervisor/core')?'':bridge?.url||''),
     events:query('SELECT id,kind,title,message,time FROM events WHERE uid=? ORDER BY time DESC,id DESC LIMIT 100',uid)};
@@ -1533,6 +1536,7 @@ const server=http.createServer(async(req,res)=>{
     apk.on('error',()=>res.destroy()).pipe(res);
     return;
   }
+  if(post&&path==='/api/home-layout')return send(200,layouts.save(uid,p,home(uid).devices,fail));
   if(post&&path==='/api/device-visibility')return send(200,setDeviceVisibility(uid,p));
   if(post&&path==='/api/device-name')return send(200,setDeviceName(uid,p));
   if(post&&path==='/api/control')return send(200,await controlDevice(uid,p));

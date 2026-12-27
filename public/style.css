@@ -180,3 +180,7 @@ html:has(.voice-settings[open]){overflow:hidden}
 .overview-alert span{display:block}
 .overview-empty{color:#536858}
 nav svg{display:none}
+
+/* The home scene provides both navigation and the voice entry in its own layout. */
+body.has-layout > header,body.has-layout #app + .app-dock{display:none}
+body.has-layout #app{max-width:none;margin:0;padding:0;container-type:normal}

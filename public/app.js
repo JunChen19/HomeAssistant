@@ -1,6 +1,7 @@
 'use strict';
 const app=document.querySelector('#app'),nav=document.querySelector('nav'),native=window.NestAndroid;
-const appVersion='0.1.32';
+const appVersion='0.1.33';
+let homeLayout=null;
 const nativeVoice=['voiceInfo','voicePress','voiceRelease','voiceCancel','voiceSpeak'].every(name=>typeof native?.[name]==='function');
 let session=native?native.account():sessionStorage.getItem('nest.name'),data=null,tab='总览',detail=0,filter='',timer,seq=0,working=false;
 let controlPending=false, autoRefreshing=false, refreshFailed=false, lastRefresh=0;
@@ -36,7 +37,7 @@ function finish(status,payload,ok,no){
  if(status===401&&session){clearLogin();loginPage();}
  no(Error(payload.error||'请求失败，请稍后再试。'));
 }
-function clearLogin(){resetVoice();if(typeof resetXiaomiDevice==='function')resetXiaomiDevice();voiceSettings=null;voiceSettingsPending=false;voiceSettingsError='';voiceSettingsRequest++;if(native)native.signOut();else{sessionStorage.removeItem('nest.token');sessionStorage.removeItem('nest.name');}session='';data=null;detail=0;overviewReturn=null;tab='总览';filter='';refreshFailed=false;lastRefresh=0;robotMapRequest=null;washerOlder=null;resetPetkitDetail();}
+function clearLogin(){resetHomeLayout();resetVoice();if(typeof resetXiaomiDevice==='function')resetXiaomiDevice();voiceSettings=null;voiceSettingsPending=false;voiceSettingsError='';voiceSettingsRequest++;if(native)native.signOut();else{sessionStorage.removeItem('nest.token');sessionStorage.removeItem('nest.name');}session='';data=null;detail=0;overviewReturn=null;tab='总览';filter='';refreshFailed=false;lastRefresh=0;robotMapRequest=null;washerOlder=null;resetPetkitDetail();}
 async function api(path,body){
  const method=body===undefined?'GET':'POST';
  if(native)return new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});native.request(id,path,method,JSON.stringify(body||{}));});
@@ -414,6 +415,51 @@ async function saveVoiceSettings(form, removeKey=false){
    if(current){current.querySelector('fieldset').disabled=false;voiceSettingsMessage(current,error.message);}
  }
 }
+function resetHomeLayout(){
+ homeLayout?.dispose();homeLayout=null;
+ document.body.classList?.remove('has-layout');
+}
+function openHomeLayout(editing){
+ if(!session||!data)return;
+ tab='总览';detail=0;overviewReturn=null;resetPetkitDetail();draw();
+ if(homeLayout)homeLayout.show(editing);
+ else toast('请先连接设备并同步家庭服务。');
+ window.scrollTo(0,0);
+}
+function openDeviceFromOverview(id){
+ if(!device(id))return;
+ overviewReturn={id,scroll:window.scrollY||0};detail=id;
+ tab='设备';resetPetkitDetail();draw();window.scrollTo(0,0);
+}
+function drawHomeLayout(){
+ if(tab!=='总览'){
+   document.body.classList?.remove('has-layout');
+   return false;
+ }
+ if(!data.layout||!data.devices.length||!app.attachShadow||!globalThis.NestScene){
+   resetHomeLayout();return false;
+ }
+ const stale=deviceDataStale();
+ try{
+   if(homeLayout&&!homeLayout.update(data,stale))resetHomeLayout();
+   document.body.classList.add('has-layout');
+   if(!homeLayout){
+     const host=document.createElement('section');
+     app.replaceChildren(host);
+     homeLayout=NestHome.mount(host,data,stale,{
+       open:openDeviceFromOverview,
+       tab:name=>nav.querySelector('[data-tab="'+name+'"]').click(),
+       voice:openVoiceConversation,refresh:refreshVisible,
+       save:changes=>api('home-layout',changes),
+     });
+   }else if(!homeLayout.host.isConnected)app.replaceChildren(homeLayout.host);
+   return true;
+ }catch(error){
+   resetHomeLayout();
+   console.warn('无法显示户型，保留设备状态。',error.name);
+   return false;
+ }
+}
 function draw(){if(!session)return loginPage();navBar();if(!data)return;
  const errors=[data.bridge?.error,data.sync?.error,refreshFailed?'家庭服务刷新失败，当前显示上次数据。':''];
  const current=tab==='设备'&&device(detail);
@@ -424,6 +470,11 @@ function draw(){if(!session)return loginPage();navBar();if(!data)return;
  const openPet=current?.petkit&&Number(previousPet?.dataset.forDevice)===current.id?
    new Set(Array.from(previousPet.querySelectorAll('[data-pet-panel][open]'),node=>node.dataset.petPanel)):null;
  if(typeof petkitLive!=='undefined')petkitLive.detach();
+ if(drawHomeLayout()){
+   showVoiceControls(true);
+   updateRoborockMap(null);
+   return;
+ }
  app.innerHTML=errors.filter(Boolean).map(e=>'<p class="error">'+esc(e)+'</p>').join('')+
   (tab==='总览'?overview():tab==='设备'?devicesView(open,openHome):tab==='记录'?'<h1>设备记录</h1><div class="history">'+historyRows(data.events)+'</div>':settings());
  showVoiceControls(tab==='总览');
@@ -458,11 +509,12 @@ function leaveDevice(){
  if(origin)tab='总览';
  draw();
  if(origin){
+   homeLayout?.focusDevice(origin.id);
    app.querySelector('[data-device="'+origin.id+'"]')?.focus({preventScroll:true});
    window.scrollTo(0,origin.scroll);
  }
 }
-const editingControl=()=>deviceNameDialog||editingPetkit()||
+const editingControl=()=>homeLayout?.editing||deviceNameDialog||editingPetkit()||
  (typeof xiaomiAdjustment!=='undefined'&&(xiaomiAdjustment||xiaomiPowerDialog))||
  document.activeElement?.matches('.control-editor input, .control-editor select');
 async function refresh(automatic=false){
@@ -653,6 +705,7 @@ window.nestBack=()=>{
    xiaomiUsageDevice=0;draw();
    app.querySelector('[data-xiaomi-usage="'+detail+'"]')?.focus({preventScroll:true});return true;
  }
+ if(tab==='总览'&&homeLayout?.back())return true;
  if(petPage==='player'){closePetPlayer();return true;}
  if(petPage==='album'){resetPetkitDetail();draw();return true;}
  if(detail){leaveDevice();return true;}
@@ -662,4 +715,4 @@ window.nestBack=()=>{
 async function loadHome(){try{await refresh();}catch(e){if(!session)return failure(e);resetVoice();showVoiceControls(false);app.innerHTML='<div class="card"><h2>家庭服务暂时不可达</h2><p>'+esc(e.message)+'</p><button data-retry>重试</button> <button data-localexit>退出本机并更换地址</button></div>';showNavigation(false);}}
 if(session)loadHome();else loginPage();
 document.addEventListener('visibilitychange',()=>{if(document.hidden)cancelVoiceCapture();else void refreshVisible();});
-setInterval(()=>{if(tab==='设备'||Date.now()-lastRefresh>=30000)void refreshVisible();},5000);
+setInterval(()=>{if(tab==='设备'||Date.now()-lastRefresh>=(tab==='总览'?10000:30000))void refreshVisible();},5000);

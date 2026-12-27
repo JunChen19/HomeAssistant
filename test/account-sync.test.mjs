@@ -1478,7 +1478,7 @@ test('the shared Android page groups devices, opens brand authorization in setti
    assert.deepEqual(selected,[name]);
  }
  let confirmAnswer=false;
- const context=createContext({window,URL,location:{protocol:'https:'},confirm:()=>confirmAnswer,document:{
+ const context=createContext({window,URL,AbortController,location:{protocol:'https:'},confirm:()=>confirmAnswer,document:{
    hidden:false,activeElement:null,querySelector:key=>elements.get(key),
    body:{append(){}},createElement:()=>({}),
    getElementById:id=> app.innerHTML.includes('id="'+id+'"')?{

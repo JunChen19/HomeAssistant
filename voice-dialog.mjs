@@ -29,7 +29,7 @@ const petQuestions = [
   [/^(?:猫(?:咪)?还有水喝吗|猫(?:咪)?的水还够吗|猫(?:咪)?喝的水够吗)$/, 'water'],
 ];
 const petFoodToday = /^(?:猫(?:咪)?|宠物)今天(?:到底)?吃了(?:多少|几次)(?:克|粮|饭)?$/;
-const homeOverview = /^(?:看看|查(?:看)?(?:一下)?)?(?:家里(?:的)?(?:设备)?(?:都还好吗|都怎么样|状态怎么样|设备状态|设备在线吗|有(?:哪些)?离线设备(?:吗)?)|全屋(?:设备状态|设备都在线吗)|哪些设备离线了|设备都在线吗)$/;
+const homeOverview = /^(?:看看|查[看询]?(?:一下)?)?(?:家里(?:的)?(?:设备)?(?:都还好吗|都怎么样|状态怎么样|设备状态|设备在线吗|有(?:哪些)?离线设备(?:吗)?)|全屋的?设备(?:(?:当前|现在)?的?状态(?:怎么样)?|都在线吗)|哪些设备离线了|设备都在线吗)$/;
 const airOverview = /^(?:看看|查(?:看)?(?:一下)?)?(?:家里|室内|屋里)?(?:温湿度|温度和湿度)(?:怎么样|是多少|情况)?$/;
 const petReads = ['dispensed','eats','drinks','food','next','water','filter','bin','litter','activity','remaining'];
 const displayName = device => device.area ? `${device.area}的${device.name}` : device.name;

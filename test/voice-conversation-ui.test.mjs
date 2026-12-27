@@ -85,3 +85,24 @@ test('the mobile voice destination opens Petkit only for the current foreground 
   await run("document.hidden=false;openVoiceDestination({kind:'petkit_app'},voiceConversation,voicePage)");
   assert.equal(opened,1);
 });
+
+test('layout navigation only opens a confirmed view for the active foreground conversation', async()=>{
+  const calls=[];
+  const context=createContext({
+    window:{},document:{hidden:false},
+    openHomeLayout(editing){calls.push(editing);},
+  });
+  const run=script=>runInContext(script,context);
+  run(source);
+  run('cancelVoiceCapture=()=>{};voicePage={close(){},remove(){}};voiceConversation={};');
+  await run("openVoiceDestination({kind:'home_layout'},voiceConversation,{})");
+  await run("openVoiceDestination({kind:'home_layout_edit'},{},voicePage)");
+  await run("openVoiceDestination({kind:'home_layout_save'},voiceConversation,voicePage)");
+  await run("document.hidden=true;openVoiceDestination({kind:'home_layout_edit'},voiceConversation,voicePage)");
+  assert.deepEqual(calls,[]);
+  await run("document.hidden=false;openVoiceDestination({kind:'home_layout'},voiceConversation,voicePage)");
+  assert.equal(run('voicePage'),undefined);
+  await run("voicePage={close(){},remove(){}};openVoiceDestination({kind:'home_layout_edit'},voiceConversation,voicePage)");
+  assert.equal(run('voicePage'),undefined);
+  assert.deepEqual(calls,[false,true]);
+});

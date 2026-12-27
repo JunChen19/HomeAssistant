@@ -146,6 +146,9 @@ export function createVoiceLearning(db) {
             /^[\p{L}\p{N} ·-]+$/u.test(cleaned)) words.add(cleaned);
       }
       for (const device of devices) if(device.customAliases?.length)add(device.name);
+      if(devices.length){
+        for(const word of ['打开全屋布局','查看全屋设备','编辑布局','全屋设备状态','确认跳转'])add(word);
+      }
       if(devices.some(d=>d.aliases?.includes('取暖器'))){
         for(const word of ['取暖器','取暖器调到','把取暖器调到','取暖器温度','打开取暖器','关闭取暖器'])add(word);
       }

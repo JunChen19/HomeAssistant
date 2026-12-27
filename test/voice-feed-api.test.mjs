@@ -94,8 +94,28 @@ test('voice API executes two observed hoppers serially, suppresses replays and r
   assert.equal(synced.devices.length,2);
   const turn=(text,conversationId='guide')=>api('voice/command',{text,conversationId,followUp:true});
   assert.match((await turn('你是谁')).reply,/选择设备/);
+  assert.match((await turn('查看全屋设备')).reply,/选择语音设备/);
   const only=synced.devices[0];
   await api('voice/settings',{devices:[only.id]});
+  for(const [text,kind] of [['打开全屋布局','home_layout'],['编辑布局','home_layout_edit']]){
+    const ask=await turn(text);
+    assert.equal(ask.navigate,undefined);
+    assert.deepEqual(ask.choices,['确认跳转','取消']);
+    assert.equal((await turn('确认跳转','other')).navigate,undefined);
+    assert.deepEqual((await turn('确认跳转')).navigate,{kind});
+    assert.equal((await turn('确认跳转')).navigate,undefined);
+    await turn(text);
+    await turn('取消');
+    assert.equal((await turn('确认跳转')).navigate,undefined);
+  }
+  await turn('编辑布局');
+  await api('voice/settings',{devices:[synced.devices[1].id]});
+  assert.equal((await turn('确认跳转')).navigate,undefined);
+  await api('voice/settings',{devices:[only.id]});
+  const current=await turn('查看全屋设备状态');
+  assert.equal(current.navigate,undefined);
+  assert.ok(current.reply.includes(only.name));
+  assert.ok(!current.reply.includes(synced.devices[1].name));
   const guide=await turn('能让你干什么？');
   assert.equal(guide.choices.length,1);
   const manual=await turn(guide.choices[0]);
@@ -117,6 +137,7 @@ test('voice API executes two observed hoppers serially, suppresses replays and r
   const say=(text,requestId)=>api('voice/command',{text,requestId});
   const vocab=await fetch(base+'voice/vocabulary',{headers:{Authorization:'Bearer '+token}}).then(r=>r.json());
   assert.ok(vocab.words.includes('给小猫加餐'));
+  for(const phrase of ['打开全屋布局','查看全屋设备','编辑布局','确认跳转'])assert.ok(vocab.words.includes(phrase));
   const first=await say('演示甲给小猫夹菜','one');
   assert.equal(first.correctedText,'演示甲给小猫加餐');
   assert.match(first.reply,/已记录1 号仓 1 份、2 号仓 1 份/u);

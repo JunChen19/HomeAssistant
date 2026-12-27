@@ -201,6 +201,11 @@ async function sendVoiceTurn(text, alternatives=[], fromCapture=false) {
 
 // Only navigate to local, known views. A late response must never reopen a dismissed conversation.
 async function openVoiceDestination({kind,device:id,day}, conversation, originPage) {
+  if(kind==='home_layout'||kind==='home_layout_edit'){
+    if(document.hidden||!voicePage||voicePage!==originPage||conversation!==voiceConversation)return;
+    closeVoiceConversation(false);
+    return openHomeLayout(kind==='home_layout_edit');
+  }
   if(kind==='petkit_app'){
     if(!document.hidden&&voicePage&&voicePage===originPage&&conversation===voiceConversation)native?.openPetkitApp?.();
     return;
