@@ -3,7 +3,7 @@ import {spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {once} from 'node:events';
 import {createServer} from 'node:http';
-import {mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createInterface} from 'node:readline';
@@ -11,7 +11,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
-import {checkAndroidUpdate} from '../scripts/check-android-update.mjs';
+import {checkAndroidUpdate, inspectMountedUpdate} from '../scripts/check-android-update.mjs';
 
 const previous = {version: '1.4.11', versionCode: 17};
 const target = {version: '1.4.12', versionCode: 18};
@@ -56,6 +56,36 @@ test('a local Android build passes the release gate only after the published man
   await assert.rejects(check(), /发布目录的安装包大小或 SHA-256/);
   writeFileSync(apk, apkBytes);
   assert.deepEqual(await check(), expected);
+});
+
+test('HAOS re-reads both the staged and active APK, rejecting changed data and unsafe filenames', async t => {
+  const {root, publishedDir, expected, buildDir} = fixture();
+  t.after(() => rmSync(root, {force: true, recursive: true}));
+  const check = () => inspectMountedUpdate(publishedDir);
+  const marker = join(publishedDir, 'android-staged.json');
+  const apk = `NestHub-${target.version}.apk`;
+  const temp = join(publishedDir, `.${apk}.${expected.sha256.slice(0, 24)}.part`);
+  const activate = data => writeFileSync(join(publishedDir, 'android-update.json'), JSON.stringify(data));
+  await assert.rejects(check(), {code:'ENOENT'});
+  writeFileSync(marker, JSON.stringify({...expected, version:'../other'}));
+  await assert.rejects(check(), /版本无效/);
+  writeFileSync(marker, JSON.stringify(expected));
+  if (process.platform !== 'win32') {
+    symlinkSync(join(buildDir, apk), temp);
+    await assert.rejects(check());
+    rmSync(temp);
+  }
+  writeFileSync(temp, Buffer.alloc(apkBytes.length));
+  await assert.rejects(check(), /SHA-256/);
+  writeFileSync(temp, apkBytes);
+  assert.deepEqual(await check(), {phase:'staged', ...expected});
+  renameSync(temp, join(publishedDir, apk));
+  activate({...expected, versionCode: previous.versionCode});
+  await assert.rejects(check(), /版本号/);
+  activate(expected);
+  assert.deepEqual(await check(), {phase:'active', ...expected});
+  writeFileSync(join(publishedDir, apk), Buffer.alloc(apkBytes.length));
+  await assert.rejects(check(), /SHA-256/);
 });
 
 test('a published Android release wakes the authenticated phone listener and becomes downloadable without a restart', {timeout: 15000}, async t => {

@@ -59,20 +59,29 @@ globalThis.homeStatus = (() => {
      count(p.stayTime) && '停留 '+p.stayTime+' 秒'];
  }
 
+ const decimal = new Intl.NumberFormat('zh-CN',{maximumFractionDigits:1,useGrouping:false});
+ function rockMeasure(name,reading,consumable=false) {
+   if (!numeric(reading?.value)) return '';
+   const value=Number(reading.value);
+   if (value<0) return consumable ? name+'已到期' : '';
+   const amount=value>0 && value<0.05 ? '不足 0.1' : ' '+decimal.format(value || 0);
+   return [name+(consumable?'剩余':'')+amount,reading.unit].filter(Boolean).join(' ');
+ }
+
  function rock(p) {
    if (p.kind === 'washer') {
      const program = label({mixing:'混合洗',standard:'标准',quick:'快洗',cotton_linen:'棉麻',wool:'羊毛',silk:'丝绸',
        bedding:'床品',rinse_and_spin:'漂洗＋脱水',down:'羽绒',baby_care:'婴童',gentle:'轻柔',deep_self_clean:'筒自洁'},p.program);
      const mode = label({drain:'排水',dry:'烘干',heavy:'强力洗',pre_wash:'预洗',rinse_spin:'漂洗＋脱水',
        spin:'脱水',treatment:'护理',wash:'洗涤',wash_and_dry:'洗涤＋烘干'},p.mode);
-     return [program, mode, numeric(p.temperature) && '水温 '+p.temperature+' °C'];
+     return [program, mode, numeric(p.temperature) && '水温 '+decimal.format(p.temperature)+' °C'];
    }
    if (p.kind === 'dock') return [p.activity === 'docked' && '扫地机在基座',
-     measure('基座滤网剩余',p.strainer),measure('清洁刷剩余',p.cleaningBrush)];
+     rockMeasure('基座滤网',p.strainer,true),rockMeasure('清洁刷',p.cleaningBrush,true)];
    const cleaning = ['cleaning','paused'].includes(p.activity);
-   return [cleaning && p.currentRoom && '所在房间 '+p.currentRoom,cleaning && measure('已清扫',p.area),
-     level(p.battery?.value) && '电量 '+p.battery.value+'%',
-     cleaning && measure('用时',p.duration),measure('主刷剩余',p.brush),measure('滤网剩余',p.filter)];
+   return [cleaning && p.currentRoom && '所在房间 '+p.currentRoom,cleaning && rockMeasure('已清扫',p.area),
+     level(p.battery?.value) && '电量 '+decimal.format(p.battery.value)+'%',
+     cleaning && rockMeasure('用时',p.duration),rockMeasure('主刷',p.brush,true),rockMeasure('滤网',p.filter,true)];
  }
 
  // In Xiaomi Home the first switch may be a light or a lock. Reuse the
@@ -118,7 +127,8 @@ globalThis.homeStatus = (() => {
    const online = device.status === 'online' && !remote && !device.petkit?.stale;
    const view = online && device.xiaomi?.plug ? plug(device) : device;
    const state = deviceSummary(view,rules,now);
-   const summary = remote && !offline ? '红外遥控 · 状态不回传' : compact(state.text);
+   let summary = remote && !offline ? '红外遥控 · 状态不回传' : compact(state.text);
+   if (view.roborock) summary=summary.replace(/(电量 |已完成 )(\d+\.\d+)%/g,(_,name,value)=>name+decimal.format(value)+'%');
    const extras = !online ? [] : view.petkit ? petkit(view.petkit) : view.neakasa ? litter(view.neakasa,now) :
      view.roborock ? rock(view.roborock) : view.xiaomi ? xiaomi(view.xiaomi,now) : [];
    const details = extras.filter(Boolean).map(compact).filter(part=>!summary.includes(part) &&

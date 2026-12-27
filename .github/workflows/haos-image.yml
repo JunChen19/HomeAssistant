@@ -95,6 +95,15 @@ jobs:
           test ! -e "$smoke_dir/homeassistant/custom_components/nesthub_voice"
           smoke_address=$(docker port "$smoke_container" 8787/tcp)
           node scripts/smoke-haos-android-update.mjs "http://$smoke_address" "$smoke_dir$release_dir"
+          for phase in staged active; do
+            for attempt in {1..12}; do
+              if docker logs "$smoke_container" 2>&1 | grep -Fq "NestHub APK {\"phase\":\"$phase\",\"version\":\"1.0.1\""; then
+                break
+              fi
+              sleep 1
+            done
+            docker logs "$smoke_container" 2>&1 | grep -F "NestHub APK {\"phase\":\"$phase\",\"version\":\"1.0.1\""
+          done
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
       - name: Publish versioned image to GHCR
         if: github.ref_type == 'tag'

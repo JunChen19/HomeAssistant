@@ -93,6 +93,34 @@ test('Roborock room and cleaned area apply only during a current job, with a cha
   assert.equal(washer.detail,'混合洗 · 水温 40 °C');
 });
 
+test('Roborock overview rounds readings without changing source values or repeating the battery',()=>{
+  const brush=Object.freeze({value:'137.83333333333334',unit:'h'});
+  const filter=Object.freeze({value:50.00000000001,unit:'h'});
+  const battery=Object.freeze({value:'81.0000',unit:'%'});
+  const vacuum=rock('vacuum',{activity:'docked',status:'charging',battery,brush,filter});
+  assert.equal(vacuum.summary,'充电中 · 电量 81%');
+  assert.equal(vacuum.detail,'主刷剩余 137.8 h · 滤网剩余 50 h');
+  const cleaning=rock('vacuum',{activity:'cleaning',area:{value:'13.5999999999',unit:'m²'},
+    progress:{value:'32.176'},duration:{value:8.16666666667,unit:'min'}});
+  assert.equal(cleaning.summary,'清理中 · 已完成 32.2%');
+  assert.equal(cleaning.detail,'已清扫 13.6 m² · 用时 8.2 min');
+  const dock=rock('dock',{strainer:filter,cleaningBrush:brush});
+  assert.equal(dock.detail,'基座滤网剩余 50 h · 清洁刷剩余 137.8 h');
+});
+
+test('Roborock remaining time distinguishes expired, tiny positive, zero and missing readings',()=>{
+  const time=value=>({value,unit:'h'});
+  assert.equal(rock('vacuum',{brush:time(-0.002),filter:time('0')}).detail,'主刷已到期 · 滤网剩余 0 h');
+  assert.equal(rock('dock',{strainer:time('0.00028'),cleaningBrush:time(-4)}).detail,
+    '基座滤网剩余不足 0.1 h · 清洁刷已到期');
+  assert.equal(rock('vacuum',{activity:'cleaning',area:{value:0,unit:'m²'},duration:time(.01)}).detail,
+    '已清扫 0 m² · 用时不足 0.1 h');
+  for (const absent of [null,undefined,'','unknown',false,NaN]) {
+    assert.equal(rock('dock',{strainer:time(absent),cleaningBrush:time(absent)}).detail,'');
+    assert.equal(rock('vacuum',{brush:time(absent),filter:time(absent)}).detail,'');
+  }
+});
+
 test('Petkit and Neakasa distinguish explicit normal, low, zero and unreported values',()=>{
   const feeder=pet('feeder',{timeline:{upcoming:[{at:now+60000,skip:'sent'},{at:now+120000}]},
     hoppers:[{low:false,total:0},{low:false,total:3}]});

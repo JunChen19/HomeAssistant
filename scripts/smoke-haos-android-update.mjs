@@ -45,14 +45,18 @@ try {
 
   assert.deepEqual(await request('android-update'), previous, 'HAOS must read the mounted release directory');
   const pendingName = '.android-update.pending';
-  await write(publishedDir, 'NestHub-1.0.1.apk', newApk);
+  const stagedName = `.NestHub-1.0.1.apk.${expected.sha256.slice(0, 24)}.part`;
+  await write(publishedDir, stagedName, newApk);
+  await write(publishedDir, 'android-staged.json', JSON.stringify(expected));
   await write(publishedDir, pendingName, JSON.stringify(expected));
   assert.deepEqual(await request('android-update'), previous, 'Staging must preserve the active release');
 
   // Ignore unrelated device events when testing the APK-specific long poll.
   const waiting = request(`updates?after=${Number.MAX_SAFE_INTEGER}&androidVersionCode=${previous.versionCode}`);
-  assert.equal(await Promise.race([waiting.then(() => false), delay(2200, true)]), true,
+  assert.equal(await Promise.race([waiting.then(() => false), delay(5900, true)]), true,
     'The old client should keep waiting while the APK is staged');
+  await rename(join(publishedDir, stagedName), join(publishedDir, 'NestHub-1.0.1.apk'));
+  assert.deepEqual(await request('android-update'), previous);
   await rename(join(publishedDir, pendingName), join(publishedDir, manifestName));
   assert.deepEqual((await waiting).androidUpdate, expected, 'The waiting client must receive the new release');
   assert.deepEqual(await checkAndroidUpdate({version: expected.version, server, token, buildDir}), expected);

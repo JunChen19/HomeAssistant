@@ -5,6 +5,7 @@ COPY server.mjs home-layout.mjs discovery.mjs controls.mjs petkit.mjs petkit-liv
 COPY haos-entrypoint.mjs voice-component-retire.mjs battery-alerts.mjs device-tasks.mjs ./
 COPY petkit-auto-highlights.mjs ./
 COPY scripts/home-scene/plan.mjs ./scripts/home-scene/
+COPY scripts/check-android-update.mjs ./scripts/
 COPY public/ ./public/
 COPY release/ ./release/
 ENV DATA_DIR=/data/nesthub HUB_HOST=0.0.0.0 NEST_HA_APP=1
