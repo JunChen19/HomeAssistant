@@ -1,6 +1,6 @@
 'use strict';
 const app=document.querySelector('#app'),nav=document.querySelector('nav'),native=window.NestAndroid;
-const appVersion='0.1.31';
+const appVersion='0.1.32';
 const nativeVoice=['voiceInfo','voicePress','voiceRelease','voiceCancel','voiceSpeak'].every(name=>typeof native?.[name]==='function');
 let session=native?native.account():sessionStorage.getItem('nest.name'),data=null,tab='总览',detail=0,filter='',timer,seq=0,working=false;
 let controlPending=false, autoRefreshing=false, refreshFailed=false, lastRefresh=0;
@@ -9,7 +9,13 @@ const voiceControls=document.querySelector('.voice-controls');
 let voiceSettings=null, voiceSettingsPending=false, voiceSettingsError='', voiceSettingsRequest=0;
 let voiceSettingsDialog=null;
 let deviceNameDialog=null;
-const pending=new Map(), tabs=['总览','设备','记录','设置'];
+const pending=new Map();
+const tabs=[
+ ['总览','M3 3h7v10H3z M14 3h7v6h-7z M3 17h7v4H3z M14 13h7v8h-7z'],
+ ['设备','M12 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h3 M14 9h5a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-5a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2Z M16 18h1 M7 14h1'],
+ ['记录','M3 11a9 9 0 1 1 2 7 M3 5v6h6 M12 7v5l3 2'],
+ ['设置','M3 7h3m5 0h10M3 17h10m5 0h3 M11 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0 M18 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0']
+];
 const sourceInfo=[
  {id:'xiaomi_home',name:'米家',integration:'Xiaomi Home',icon:'xiaomi.svg'},
  {id:'petkit',name:'小佩 PETKIT',integration:'Petkit',icon:'products/petkit-d4sh.jpg'},
@@ -37,11 +43,19 @@ async function api(path,body){
  const r=await fetch('api/'+path,{method,headers:{'Content-Type':'application/json',Authorization:'Bearer '+(sessionStorage.getItem('nest.token')||'')},body:body===undefined?undefined:JSON.stringify(body)});
  const result=await r.json();return new Promise((ok,no)=>finish(r.status,result,ok,no));
 }
-function navBar(){nav.hidden=!session;nav.innerHTML=tabs.map(t=>'<button data-tab="'+t+'" class="'+(t===tab?'selected':'')+'">'+t+'</button>').join('');}
+function showNavigation(show){
+ nav.hidden=!show;
+ app.classList.toggle('has-navigation',show);
+}
+function navBar(){
+ showNavigation(!!session);
+ nav.innerHTML=tabs.map(([name,path])=>'<button data-tab="'+name+'"'+(name===tab?' class="selected" aria-current="page"':'')+'>'+
+   '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="'+path+'"/></svg>'+name+'</button>').join('');
+}
 function loginPage(){
  closeVoiceSettings(false);
  closeDeviceName(false);
- nav.hidden=true;
+ showNavigation(false);
  showVoiceControls(false);
  app.innerHTML='<div class="login"><div class="hero"><strong>我的家庭</strong><h1>登录栖家</h1></div><form id="login" class="card">'+
  (native?'<label for="server">家庭服务器地址</label><input id="server" type="url" required placeholder="http://家庭服务器IP:8787" value="'+esc(native.address())+'">':'')+
@@ -118,12 +132,13 @@ function overview(){
  }
  const status=stale?'状态暂不可确认':!data.devices.length?'尚未连接设备':
    attention.length?attention.length+' 台待处理':running.length?running.length+' 台工作中':'暂无待处理';
- return '<section class="hero"><strong>家庭设备监控</strong><h1>'+status+'</h1><small>'+data.devices.length+' 台设备 · '+data.rules.length+' 项监控'+(attention.length?' · '+running.length+' 台工作中':'')+'</small></section>'+
+ return '<div class="dashboard"><section class="hero"><strong>家庭设备监控</strong><h1>'+status+'</h1><small>'+data.devices.length+' 台设备 · '+data.rules.length+' 项监控'+(attention.length?' · '+running.length+' 台工作中':'')+'</small></section>'+
+ '<section class="attention">'+
  (!data.devices.length?'<div class="card"><h3>连接你的品牌账号</h3><p class="info">在 Home Assistant 授权一次，设备和支持的告警会自动同步到这个家庭账号。</p><button data-tab="设置" data-brands>连接品牌</button></div>':'')+
  '<h2>需要关注</h2>'+overviewGroup(attention,'warn','需要处理')+overviewGroup(running,'run','正在工作')+
  (!attention.length&&!running.length?'<div class="card overview-empty">'+(stale?'暂时无法确认设备异常和运行状态。':
    data.devices.length?'暂无异常或需要关注的运行任务':'连接并同步设备后，异常和运行任务将在这里显示。')+'</div>':'')+
- '<div class="row between"><h2>最近动态</h2><button class="link" data-tab="记录">全部记录</button></div>'+historyRows(data.events.slice(0,3));
+ '</section><section class="recent"><div class="row between"><h2>最近动态</h2><button class="link" data-tab="记录">全部记录</button></div>'+historyRows(data.events.slice(0,3))+'</section></div>';
 }
 function historyRows(rows){
  const labels={alarm:'异常',offline:'连接中断',recovery:'恢复',reminder:'复提醒',task_end:'作业结束'};
@@ -229,9 +244,9 @@ function devicesView(open,openHome){
  const rows=data.devices.filter(d=>!d.hidden&&(!selected||selected.sources.includes(d.source)));
  const filters=[{id:'',name:'全部'},...categories].map(({id,name})=>
    '<button data-filter="'+id+'" aria-pressed="'+(filter===id)+'" class="'+(filter===id?'primary':'')+'">'+name+'</button>').join('');
- return '<div class="row between"><h1>家庭设备</h1><button data-sync>立即同步</button></div>'+
+ return '<div class="device-list-header"><div class="row between"><h1>家庭设备</h1><button data-sync>立即同步</button></div>'+
  (data.sync?.at?'<p class="sub">最近同步 '+when(data.sync.at)+'</p>':'')+
- '<h2>设备列表</h2><div class="filters" role="group" aria-label="设备分类">'+filters+'</div>'+
+ '<h2>设备列表</h2><div class="filters" role="group" aria-label="设备分类">'+filters+'</div></div>'+
  (rows.length?'<div class="grid">'+rows.map(deviceCard).join('')+'</div>':
    data.devices.length?'<div class="card">当前没有可显示的设备。</div>':
    '<div class="card"><p>完成品牌授权并同步后，设备将显示在这里。</p><button data-tab="设置" data-brands>前往品牌授权</button></div>')+
@@ -302,15 +317,15 @@ async function saveDeviceName(dialog,id,name){
 }
 function settings(){
  const b=data.bridge;
- return '<h1>家庭设置</h1><div class="card"><strong>当前账号 · '+esc(session)+'</strong><div class="sub">同一家庭账号的设备、授权和记录由家庭服务器统一管理。</div></div>'+
+ return '<div class="settings-layout"><div><h1>家庭设置</h1><div class="card"><strong>当前账号 · '+esc(session)+'</strong><div class="sub">同一家庭账号的设备、授权和记录由家庭服务器统一管理。</div></div>'+
  (native?.updateInfo?'<section class="card" id="app-update"><h3>应用更新</h3><div class="sub" data-update-version></div><p class="info" role="status"></p><button data-update>检查更新</button></section>':'')+
  '<section class="card row between"><h3>语音助手</h3><button type="button" data-open-voice-settings aria-haspopup="dialog" aria-label="语音助手设置">设置</button></section>'+
  (native?'<section class="card"><h3>手机通知</h3><p class="info">'+esc(native.pushStatus())+'</p><div class="pushrow"><button data-push>开启接收</button><button data-stop>暂停接收</button><button data-test>测试通知</button></div></section>':'')+
- brandAuthorization()+
+ '</div><div class="settings-sources">'+brandAuthorization()+
  (b?.url==='http://supervisor/core'?'<div class="card"><strong>Home Assistant</strong><div class="sub">使用 HAOS 内置连接 · 最近读取 '+when(b.last_ok)+'</div></div>':
  '<details '+(!b?'open':'')+'><summary>Home Assistant 数据源 · '+(b?(b.error?'连接异常':'已配置'):'待配置')+'</summary><form id="bridge"><label for="url">Home Assistant 地址</label><input id="url" type="url" required value="'+esc(b?.url||'')+'"><label for="hatoken">长期访问令牌</label><input id="hatoken" type="password" required autocomplete="off"><button class="primary">验证并保存</button></form></details>')+
- '<section class="card"><h3>关于栖家</h3><div class="sub">项目版本 '+appVersion+'</div></section>'+
- '<div class="actions"><button data-logout>退出登录</button></div>';
+ '</div><div class="settings-about"><section class="card"><h3>关于栖家</h3><div class="sub">项目版本 '+appVersion+'</div></section>'+
+ '<div class="actions"><button data-logout>退出登录</button></div></div></div>';
 }
 function openVoiceSettings(openReview=false){
  if(!app.querySelector('[data-open-voice-settings]')||voiceSettingsDialog)return;
@@ -410,7 +425,7 @@ function draw(){if(!session)return loginPage();navBar();if(!data)return;
    new Set(Array.from(previousPet.querySelectorAll('[data-pet-panel][open]'),node=>node.dataset.petPanel)):null;
  if(typeof petkitLive!=='undefined')petkitLive.detach();
  app.innerHTML=errors.filter(Boolean).map(e=>'<p class="error">'+esc(e)+'</p>').join('')+
-  (tab==='总览'?overview():tab==='设备'?devicesView(open,openHome):tab==='记录'?'<h1>设备记录</h1>'+historyRows(data.events):settings());
+  (tab==='总览'?overview():tab==='设备'?devicesView(open,openHome):tab==='记录'?'<h1>设备记录</h1><div class="history">'+historyRows(data.events)+'</div>':settings());
  showVoiceControls(tab==='总览');
  if(tab==='设置')window.nestUpdateChanged();
  updateRoborockMap(current);
@@ -644,7 +659,7 @@ window.nestBack=()=>{
  if(session&&tab!=='总览'){tab='总览';draw();return true;}
  return false;
 };
-async function loadHome(){try{await refresh();}catch(e){if(!session)return failure(e);resetVoice();showVoiceControls(false);app.innerHTML='<div class="card"><h2>家庭服务暂时不可达</h2><p>'+esc(e.message)+'</p><button data-retry>重试</button> <button data-localexit>退出本机并更换地址</button></div>';nav.hidden=true;}}
+async function loadHome(){try{await refresh();}catch(e){if(!session)return failure(e);resetVoice();showVoiceControls(false);app.innerHTML='<div class="card"><h2>家庭服务暂时不可达</h2><p>'+esc(e.message)+'</p><button data-retry>重试</button> <button data-localexit>退出本机并更换地址</button></div>';showNavigation(false);}}
 if(session)loadHome();else loginPage();
 document.addEventListener('visibilitychange',()=>{if(document.hidden)cancelVoiceCapture();else void refreshVisible();});
 setInterval(()=>{if(tab==='设备'||Date.now()-lastRefresh>=30000)void refreshVisible();},5000);

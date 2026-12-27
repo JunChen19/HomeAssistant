@@ -1465,7 +1465,18 @@ test('the shared Android page groups devices, opens brand authorization in setti
    },
  };
  elements.set('.voice-controls', {});
- app.classList = {toggle(){}};
+ const classes=new Set();
+ app.classList = {toggle(key,visible){if(visible)classes.add(key);else classes.delete(key);}};
+ function checkNavigation(name){
+   const menu=elements.get('nav');
+   assert.equal(menu.hidden,false);
+   assert.ok(classes.has('has-navigation'));
+   assert.equal(classes.has('has-voice-controls'),name==='总览');
+   assert.equal(elements.get('.voice-controls').hidden,name!=='总览');
+   assert.deepEqual(Array.from(menu.innerHTML.matchAll(/data-tab="([^"]+)"/g),row=>row[1]),['总览','设备','记录','设置']);
+   const selected=Array.from(menu.innerHTML.matchAll(/data-tab="([^"]+)"[^>]*aria-current="page"/g),row=>row[1]);
+   assert.deepEqual(selected,[name]);
+ }
  let confirmAnswer=false;
  const context=createContext({window,URL,location:{protocol:'https:'},confirm:()=>confirmAnswer,document:{
    hidden:false,activeElement:null,querySelector:key=>elements.get(key),
@@ -1482,8 +1493,10 @@ test('the shared Android page groups devices, opens brand authorization in setti
  for(const [,script] of page.matchAll(/<script src="([^"]+)"><\/script>/g))
    runInContext(readFileSync(new URL('../public/'+script,import.meta.url),'utf8'),context);
  await setImmediate();
+ checkNavigation('总览');
  assert.match(app.innerHTML,/data-tab="设置" data-brands>连接品牌/);
  await click({tab:'设置'},['data-brands']);
+ checkNavigation('设置');
  assert.ok(scrolledToAuthorization);
  assert.equal(Array.from(app.innerHTML.matchAll(/data-authorize=/g)).length,4);
  await click({authorize:'roborock'});
@@ -1514,10 +1527,12 @@ test('the shared Android page groups devices, opens brand authorization in setti
  runInContext('refreshFailed=false;draw()',context);
  window.scrollY=321;
  await click({device:'7'});
+ checkNavigation('设备');
  assert.match(app.innerHTML,/返回总览/);
  assert.match(app.innerHTML,/测试告警乙/);
  assert.equal(window.scrollY,0);
  await click({},['data-back']);
+ checkNavigation('总览');
  assert.match(app.innerHTML,/最近动态/);
  assert.equal(window.scrollY,321);
  await click({device:'7'});
@@ -1532,6 +1547,10 @@ test('the shared Android page groups devices, opens brand authorization in setti
  activeHome=home;
  await runInContext('refresh()',context);
  assert.doesNotMatch(app.innerHTML,/data-authorize=|石头 Roborock/);
+ await click({tab:'记录'});
+ checkNavigation('记录');
+ await click({tab:'设备'});
+ checkNavigation('设备');
  await click({filter:'pets'});
  assert.match(app.innerHTML,/data-filter="pets" aria-pressed="true"/);
  assert.deepEqual(Array.from(app.innerHTML.matchAll(/data-device="(\d+)"/g),match=>Number(match[1])),[11,12]);

@@ -1,10 +1,27 @@
 # 栖家 NestHub
 
-栖家把 Home Assistant 已接入的家庭设备、状态和告警汇总到一个界面。网页和 Android 客户端共用同一套家庭账号、设备清单和历史。当前源码为项目 **0.1.31**，HAOS 和 Android 的安装版本均为 **1.4.30**。
+栖家把 Home Assistant 已接入的家庭设备、状态和告警汇总到一个界面。网页和 Android 客户端共用同一套家庭账号、设备清单和历史。当前源码为项目 **0.1.32**，HAOS 和 Android 的安装版本均为 **1.4.31**。
 
 ## 最新页面预览
 
 截图来自栖家网页和 Android 界面，使用独立的演示数据。设备名、账号、房间、地图、告警和历史记录均为示例。
+
+### 手机横屏
+
+手机横过来后，左侧可以切换「总览」「设备」「记录」「设置」。总览左下角的话筒可打开语音助手。设备清单会随可用宽度调整列数，窄屏会把筛选按钮移到下一行。Android 旋转屏幕时保留当前页面、设备筛选和正在输入的内容。
+
+| 总览 | 设备清单 |
+| --- | --- |
+| <img src="docs/previews/landscape/overview.png" alt="横屏总览，最近动态和待处理、工作中的设备并排展示" width="424"> | <img src="docs/previews/landscape/devices.png" alt="横屏设备列表，按分类筛选并查看设备状态" width="424"> |
+
+网页和 Android 内嵌页面在横向视口宽 520–1100、高不超过 500 CSS 像素时使用这套布局。刘海和系统栏会占用部分空间。设备详情有足够宽度时并排显示相关信息，空间不足时上下排列。设备权限、状态含义和操作确认沿用竖屏规则。
+
+- [登录](docs/previews/landscape/login.png) · [小屏设备列表](docs/previews/landscape/devices-compact.png) · [重命名](docs/previews/landscape/device-name.png) · [记录](docs/previews/landscape/history.png) · [设置](docs/previews/landscape/settings.png)
+- [米家除湿机](docs/previews/landscape/dehumidifier.png) · [插座](docs/previews/landscape/plug.png) · [离线设备](docs/previews/landscape/offline.png) · [Neakasa 猫砂盆](docs/previews/landscape/neakasa.png) · [石头清扫](docs/previews/landscape/vacuum.png) · [石头洗护](docs/previews/landscape/washer.png)
+- [小佩喂食器](docs/previews/landscape/petkit-feeder.png) · [饮水机](docs/previews/landscape/petkit-fountain.png) · [影像相册](docs/previews/landscape/petkit-album.png) · [事件照片示意](docs/previews/landscape/petkit-photo.png) · [Android 视频回放与保存到相册（测试图）](docs/previews/landscape/android-player.png)
+- [语音查询](docs/previews/landscape/voice.png) · [语音设置](docs/previews/landscape/voice-settings.png) · [Android 上划取消](docs/previews/landscape/voice-cancel.png) · [Android 设置](docs/previews/landscape/android-settings.png) · [Android 横屏更新页（模拟 1.4.32）](docs/previews/landscape/android-update.png)
+
+### 手机竖屏
 
 | 总览 | 设备清单 | 设置 |
 | --- | --- | --- |
@@ -246,7 +263,8 @@ macOS 上使用 [`android/build-macos.sh`](android/build-macos.sh) 构建同签�
 
 | 版本 | 新增与变更 |
 | --- | --- |
-| **项目 0.1.31 / 安装 1.4.30** | 总览、设备列表和详情按品牌与型号显示产品图，区分小佩 MAX 和 MAX 2、石头主机和基座、米家空调和不同取暖器。无法确认型号时显示栖家图标。 |
+| **项目 0.1.32 / 安装 1.4.31** | 手机横屏改用左侧导航，总览分栏展示动态和设备状态。适配设备详情、小佩影像、记录、设置和语音输入。Android 转屏保留当前页面，横屏回放将操作放在画面右侧，更新页缩紧间距。 |
+| 项目 0.1.31 / 安装 1.4.30 | 总览、设备列表和详情按品牌与型号显示产品图，区分小佩 MAX 和 MAX 2、石头主机和基座、米家空调和不同取暖器。无法确认型号时显示栖家图标。 |
 | 项目 0.1.30 / 安装 1.4.29 | 相册的「小佩每日精彩」只展示小佩原版，停止生成并隐藏本地回顾。已启用 HA 桥接的设备可在首次就绪和每天北京时间 08:00 自动检查并归档原版，相册和语音可查看检查结果。 |
 | 项目 0.1.29 / 安装 1.4.28 | 小佩「每日精彩」由小佩 App 制作。栖家可归档原版 MP4，或通过可选 HA 桥接查询和同步已生成的成片。同日原版与历史本地回顾可分别播放和下载。移除照片合成本地回顾入口。 |
 | 项目 0.1.28 / 安装 1.4.27 | 小佩双子星新增网页和 Android 直播、按事件浏览照片与录像、按日期制作本地回顾。语音确认后可进入直播、事件相册及回顾。 |

@@ -2,6 +2,7 @@ package cn.nesthub.home;
 
 import android.content.Context;
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -19,6 +20,9 @@ import android.widget.TextView;
 
 final class UpdateGate extends ScrollView {
     private static final int GREEN = 0xff226b52;
+    private final FrameLayout center;
+    private final LinearLayout card;
+    private final LinearLayout heading;
     private final TextView title;
     private final TextView version;
     private final TextView status;
@@ -30,29 +34,30 @@ final class UpdateGate extends ScrollView {
         super(context);
         setFillViewport(true);
         setBackgroundColor(0xfff4f7f4);
-        FrameLayout center = new FrameLayout(context);
-        center.setPadding(dp(20), dp(28), dp(20), dp(28));
+        center = new FrameLayout(context);
         addView(center, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
-        LinearLayout card = new LinearLayout(context) {
+        card = new LinearLayout(context) {
             @Override protected void onMeasure(int width, int height) {
                 super.onMeasure(MeasureSpec.makeMeasureSpec(Math.min(dp(440), MeasureSpec.getSize(width)),
                         MeasureSpec.EXACTLY), height);
             }
         };
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(24), dp(24), dp(24), dp(24));
         GradientDrawable surface = rounded(Color.WHITE, 20);
         surface.setStroke(dp(1), 0xffdae4dd);
         card.setBackground(surface);
         center.addView(card, new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER));
 
+        heading = new LinearLayout(context);
+        heading.setGravity(Gravity.CENTER_VERTICAL);
+        add(card, heading, 0);
         ImageView icon = new ImageView(context);
         icon.setImageResource(R.drawable.mark);
-        card.addView(icon, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        heading.addView(icon, new LinearLayout.LayoutParams(dp(48), dp(48)));
         title = text(context, 25, 0xff17372c);
         title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
-        add(card, title, 18);
+        add(heading, title, 0);
         version = text(context, 14, 0xff50685a);
         add(card, version, 10);
         status = text(context, 15, 0xff50685a);
@@ -71,7 +76,7 @@ final class UpdateGate extends ScrollView {
         action.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33ffffff),
                 rounded(GREEN, 10), null));
         action.setOnClickListener(view -> onAction.run());
-        add(card, action, 18);
+        add(card, action, 0);
 
         changeServer = new Button(context, null, android.R.attr.borderlessButtonStyle);
         changeServer.setText("退出本机并更换地址");
@@ -79,7 +84,28 @@ final class UpdateGate extends ScrollView {
         changeServer.setTextColor(GREEN);
         changeServer.setOnClickListener(view -> onChangeServer.run());
         add(card, changeServer, 4);
+        arrange(getResources().getConfiguration());
         setVisibility(GONE);
+    }
+
+    @Override protected void onConfigurationChanged(Configuration config) {
+        super.onConfigurationChanged(config);
+        arrange(config);
+    }
+
+    private void arrange(Configuration config) {
+        boolean compact = config.orientation == Configuration.ORIENTATION_LANDSCAPE && config.screenHeightDp <= 500;
+        int outer = dp(compact ? 8 : 28), inner = dp(compact ? 12 : 24);
+        center.setPadding(dp(20), outer, dp(20), outer);
+        card.setPadding(dp(24), inner, dp(24), inner);
+        heading.setOrientation(compact ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams label = (LinearLayout.LayoutParams) title.getLayoutParams();
+        label.setMarginStart(dp(compact ? 12 : 0));
+        label.topMargin = dp(compact ? 0 : 18);
+        title.setLayoutParams(label);
+        LinearLayout.LayoutParams button = (LinearLayout.LayoutParams) action.getLayoutParams();
+        button.topMargin = dp(compact ? 8 : 18);
+        action.setLayoutParams(button);
     }
 
     void show(AppUpdate update) {

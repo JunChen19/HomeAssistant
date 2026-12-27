@@ -179,3 +179,4 @@ html:has(.voice-settings[open]){overflow:hidden}
 .overview-alert{display:block;margin-top:6px;color:#87491f;font-size:12px}
 .overview-alert span{display:block}
 .overview-empty{color:#536858}
+nav svg{display:none}

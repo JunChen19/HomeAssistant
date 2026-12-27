@@ -2,6 +2,7 @@ package cn.nesthub.home;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.net.Uri;
 import android.view.Gravity;
@@ -12,6 +13,7 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.MediaController;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.VideoView;
 import java.util.ArrayList;
@@ -31,6 +33,56 @@ final class PetPlayback {
     private final Executor worker;
     private final PetMedia gallery;
     private AlertDialog player;
+
+    // Keep the video surface attached while the same dialog rotates.
+    private static final class PlaybackLayout extends LinearLayout {
+        final FrameLayout frame;
+        private final ScrollView panel;
+        private final LinearLayout actions;
+
+        PlaybackLayout(Activity activity,TextView status,LinearLayout actions){
+            super(activity);
+            this.actions=actions;
+            frame=new FrameLayout(activity);
+            frame.setBackgroundColor(Color.BLACK);
+            addView(frame);
+            LinearLayout buttons=new LinearLayout(activity);
+            buttons.setOrientation(VERTICAL);
+            buttons.addView(status,new LayoutParams(-1,-2));
+            buttons.addView(actions,new LayoutParams(-1,-2));
+            panel=new ScrollView(activity);
+            panel.addView(buttons);
+            addView(panel);
+            arrange(getResources().getConfiguration());
+        }
+
+        @Override protected void onConfigurationChanged(Configuration config){
+            super.onConfigurationChanged(config);
+            arrange(config);
+        }
+
+        private void arrange(Configuration config){
+            boolean wide=config.orientation==Configuration.ORIENTATION_LANDSCAPE&&config.screenHeightDp<=500;
+            setOrientation(wide?HORIZONTAL:VERTICAL);
+            setGravity(Gravity.CENTER_VERTICAL);
+            int panelWidth=Math.round(124*getResources().getDisplayMetrics().density);
+            panel.setLayoutParams(new LayoutParams(wide?panelWidth:-1,-2));
+            actions.setOrientation(wide?VERTICAL:HORIZONTAL);
+            for(int i=0;i<actions.getChildCount();i++){
+                actions.getChildAt(i).setLayoutParams(wide?new LayoutParams(-1,-2):new LayoutParams(0,-2,1));
+            }
+            int videoHeight=getResources().getDisplayMetrics().heightPixels/2;
+            frame.setLayoutParams(wide?new LayoutParams(0,-1,1):new LayoutParams(-1,videoHeight));
+        }
+
+        @Override protected void onMeasure(int width,int height){
+            // Fill the space the dialog leaves between its title and Close button.
+            if(getOrientation()==HORIZONTAL&&MeasureSpec.getMode(height)==MeasureSpec.AT_MOST){
+                height=MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(height),MeasureSpec.EXACTLY);
+            }
+            super.onMeasure(width,height);
+        }
+    }
 
     private static final class Clip {
         final String path,label,device,day,name,ticket;
@@ -74,24 +126,17 @@ final class PetPlayback {
     private void open(List<Clip> clips,int first){
         JSONObject auth=Local.auth(activity);
         close();
-        LinearLayout content=new LinearLayout(activity);
-        content.setOrientation(LinearLayout.VERTICAL);
-        FrameLayout frame=new FrameLayout(activity);
-        frame.setBackgroundColor(Color.BLACK);
-        int height=activity.getResources().getDisplayMetrics().heightPixels/2;
-        content.addView(frame,new LinearLayout.LayoutParams(-1,height));
-        VideoView video=new VideoView(activity);
-        frame.addView(video,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
-        ProgressBar loading=new ProgressBar(activity);
-        frame.addView(loading,new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER));
-        MediaController controls=new MediaController(activity);
-        video.setMediaController(controls);
         TextView status=new TextView(activity);
         status.setGravity(Gravity.CENTER);
-        content.addView(status,new LinearLayout.LayoutParams(-1,-2));
         LinearLayout actions=new LinearLayout(activity);
-        content.addView(actions,new LinearLayout.LayoutParams(-1,-2));
         Button newer=action(actions,"较新片段"),older=action(actions,"较旧片段"),save=action(actions,"保存到相册");
+        PlaybackLayout content=new PlaybackLayout(activity,status,actions);
+        VideoView video=new VideoView(activity);
+        content.frame.addView(video,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
+        ProgressBar loading=new ProgressBar(activity);
+        content.frame.addView(loading,new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER));
+        MediaController controls=new MediaController(activity);
+        video.setMediaController(controls);
         boolean multiple=clips.size()>1;
         newer.setVisibility(multiple?View.VISIBLE:View.GONE);
         older.setVisibility(multiple?View.VISIBLE:View.GONE);
@@ -139,7 +184,7 @@ final class PetPlayback {
     private Button action(LinearLayout parent,String label){
         Button button=new Button(activity);
         button.setText(label);button.setAllCaps(false);
-        parent.addView(button,new LinearLayout.LayoutParams(0,-2,1));
+        parent.addView(button);
         return button;
     }
 

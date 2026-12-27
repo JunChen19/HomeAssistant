@@ -1,0 +1,333 @@
+/* Phone landscape only (see index.html). Keep the document as the scroll
+   container so device returns, voice navigation and media keep their anchors. */
+:root {
+  --rail: 80px;
+  --left: env(safe-area-inset-left, 0px);
+  --right: env(safe-area-inset-right, 0px);
+  --bottom: env(safe-area-inset-bottom, 0px);
+  --top: env(safe-area-inset-top, 0px);
+  -webkit-text-size-adjust: 100%;
+}
+body > header { display: none }
+main, main.has-voice-controls {
+  container-type: inline-size;
+  max-width: none;
+  padding: calc(12px + var(--top)) calc(16px + var(--right)) calc(16px + var(--bottom)) calc(16px + var(--left));
+  overflow-wrap: anywhere;
+}
+main.has-navigation { margin-left: var(--rail) }
+h1 { font-size: 23px }
+h2 { font-size: 17px; margin: 10px 0 8px }
+button { min-height: 44px; padding: 7px 12px; font-size: 15px }
+.card, details { padding: 12px; border-radius: 14px }
+.toast { bottom: calc(10px + var(--bottom)); max-height: 45dvh; overflow: auto; overflow-wrap: anywhere }
+
+/* The microphone occupies its own slot, outside the scrolling content. */
+main.has-navigation + .app-dock {
+  position: fixed;
+  inset: 0 auto 0 0;
+  width: calc(var(--rail) + var(--left));
+  padding: calc(10px + var(--top)) 9px calc(10px + var(--bottom)) calc(9px + var(--left));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: #fcfefc;
+  border-right: 1px solid #dce7df;
+}
+nav {
+  position: static;
+  flex-direction: column;
+  gap: clamp(4px, 1.8dvh, 10px);
+  width: 100%;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  padding: 0;
+}
+nav::before {
+  content: "栖家";
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: 36px;
+  background: url(assets/mark.svg) left center / 26px no-repeat;
+  font-weight: 700;
+  letter-spacing: 1px;
+  font-size: 15px;
+  margin-bottom: 4px;
+}
+nav button {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 3px;
+  padding: 4px;
+  min-height: clamp(46px, 14dvh, 62px);
+  border-radius: 14px;
+  color: #536b5f;
+  font-size: 13px;
+  line-height: 1.3;
+}
+nav svg { display: block; width: 21px; height: 21px; pointer-events: none }
+nav .selected { color: #15583d; background: #dcefe4 }
+.voice-controls {
+  position: static;
+  margin-top: auto;
+  max-width: none;
+  padding-block: 2px;
+}
+.voice-controls .voice-mic { width: 50px; height: 50px; box-shadow: 0 3px 9px #194a3b33 }
+@media (max-height: 362px) {
+  nav::before { display: none }
+  nav { gap: 4px }
+  nav button { min-height: 46px; gap: 1px; padding-block: 3px }
+  .voice-controls .voice-mic { width: 44px; height: 44px }
+}
+
+@media (max-height: 278px) {
+  nav button { flex-direction: row; gap: 5px }
+  nav svg { width: 18px; height: 18px }
+  main.has-navigation + .app-dock { gap: 4px; padding-block: 4px calc(4px + var(--bottom)) }
+}
+
+/* Login and overview */
+.login {
+  display: grid;
+  grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr);
+  align-content: center;
+  gap: 8px 14px;
+  max-width: 760px;
+  min-height: calc(100dvh - var(--top) - var(--bottom) - 28px);
+  margin: auto;
+}
+.login .hero, .login .card { margin: 0 }
+.login .hero { justify-content: start; padding: 18px; background-position: right bottom; background-size: auto 65% }
+.login .hero h1 { font-size: 27px }
+.login label { margin: 5px 0 2px }
+.login input { padding: 8px 10px }
+.login .primary { margin-top: 10px }
+.login [data-test] { grid-column: 2 }
+.dashboard, .settings-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 42fr) minmax(0, 58fr);
+  gap: 0 16px;
+  align-items: start;
+}
+.dashboard { grid-template-rows: auto 1fr }
+.dashboard .hero {
+  margin: 0;
+  padding: 14px;
+  min-height: clamp(112px, 36dvh, 166px);
+  border-radius: 18px;
+  background-image: linear-gradient(90deg, #dcebe1 6%, #dcebe1e6 42%, transparent 77%), url(assets/home.jpg);
+  background-size: 100% 100%, auto 100%;
+}
+.dashboard .hero > * { padding: 0; background: none }
+.dashboard .hero h1 { margin: 3px 0 10px; font-size: clamp(22px, 3.2vw, 29px) }
+.dashboard .hero small { padding: 2px 6px; margin-left: -5px; background: #e7f2e9ed; font-size: 12px }
+.attention { grid-column: 2; grid-row: 1 / 3 }
+.attention > h2 { margin-top: 0 }
+.attention:has(.overview-group) > h2 { display: none }
+.overview-group { margin: 0 0 10px }
+.overview-group-header { padding-block: 6px; margin-bottom: 6px }
+.overview-device-grid { display: flex; flex-wrap: wrap; gap: 6px }
+.overview-device.card {
+  flex: 1 1 174px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
+  align-content: center;
+  column-gap: 7px;
+  padding: 10px;
+}
+.overview-device img { width: 40px; height: 40px; grid-row: 1 / span 2; align-self: center; margin: 0 }
+.overview-device > :not(img) { grid-column: 2 }
+.overview-device .device-summary { margin-top: 2px; text-wrap: balance }
+.recent .link { background: transparent; font-size: 14px }
+.recent .card, .history .card { margin-top: 0; font-size: 14px }
+.recent .badge, .history .badge { float: right; margin-left: 6px }
+.recent h3, .history h3 { margin-bottom: 4px; font-size: 15px }
+.recent small, .history small { display: block; margin-top: 5px; font-size: 12px }
+.history { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px }
+.history .card { margin: 0 }
+.settings-layout { grid-template-rows: auto 1fr }
+.settings-sources { grid-column: 2; grid-row: 1 / 3 }
+.settings-about .card { margin-top: 0 }
+.settings-layout #brand-authorization { margin-top: 0; line-height: 31px; font-size: 19px }
+.settings-layout .brands { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+.settings-layout .brand-card { padding: 10px; gap: 8px }
+.brand-card .row { gap: 7px }
+.brand-card img { width: 32px; height: 32px }
+.brand-card button { width: 100% }
+.brand-card h3 { font-size: 15px }
+
+/* Keep filters, last sync and refresh on one line when space permits. */
+.device-list-header {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
+  gap: 0 12px;
+  margin-bottom: 12px;
+}
+.device-list-header .row { display: contents }
+.device-list-header h1 { margin: 0; grid-column: 1; grid-row: 1 }
+.device-list-header .sub { margin: 0; font-size: 12px; grid-column: 1; grid-row: 2 }
+.device-list-header h2 { display: none }
+.device-list-header [data-sync] { grid-column: 3; grid-row: 1 / 3 }
+.filters {
+  grid-column: 2;
+  grid-row: 1 / 3;
+  gap: 2px;
+  border-radius: 14px;
+  background: #e6ede8;
+  padding: 3px;
+  margin: 0;
+}
+.filters button { border: 0; flex: none; width: clamp(52px, 7vw, 76px); font-size: 14px; border-radius: 11px }
+.filters button:not(.primary) { background: transparent }
+.grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 218px), 1fr)); gap: 9px }
+.device-list-card { gap: 10px; padding: 12px 10px; color: #17372c }
+.device-list-card .brand, .device-list-card .sub { font-size: 12px }
+.device-list-card .sub { line-height: 1.35 }
+.device-list-card .device-summary { margin-top: 5px }
+.device-list-card strong { font-size: 16px }
+@container (max-width: 525px) {
+  .recent .badge, .history .badge { float: none; margin: 0 0 4px }
+  .dashboard .hero { padding: 12px; background-size: 100% 100%, auto 75%; background-position: right top }
+  .dashboard .hero small { text-wrap: balance }
+  .dashboard .hero h1 { font-size: 20px; margin-bottom: 14px }
+  .dashboard, .settings-layout { column-gap: 10px }
+  .device-list-card { gap: 7px }
+  .device-list-card img { width: 43px; height: 43px }
+  .device-list-header { grid-template-columns: 1fr auto; gap: 8px }
+  .device-list-header [data-sync] { grid-column: 2; grid-row: 1; justify-self: end }
+  .device-list-header .sub { align-self: center }
+  .filters { grid-row: 2; grid-column: 2 }
+}
+@container (max-width: 578px) {
+  .settings-layout { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .settings-layout .brands { grid-template-columns: 1fr }
+  .brand-card { flex-direction: row; align-items: center; flex-wrap: wrap }
+  .brand-card button { width: auto }
+}
+@container (max-width: 440px) {
+  .device-list-header { grid-template-columns: minmax(0, 1fr) auto }
+  .device-list-header .sub { grid-row: 2; grid-column: 1 / -1 }
+  .filters { grid-row: 3; grid-column: 1 / -1 }
+  .filters button { flex: 1 }
+  .grid { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .settings-layout, .dashboard { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto }
+  .settings-sources, .attention { grid-column: 1; grid-row: auto }
+  .dashboard .hero { margin-bottom: 10px; min-height: 96px; background-size: 100% 100%, auto 100% }
+  .settings-about { margin-top: 10px }
+}
+
+/* Let the available width after the rail and display cutouts decide
+   whether there is room for paired cards. Keep unpaired content full width. */
+.home-device-toolbar, .roborock-toolbar, main :is(.roborock-detail, .pet-detail, .home-device-detail) + .device-visibility,
+.home-device-detail, .pet-detail, .roborock-detail { max-width: none }
+.home-device-detail, .pet-detail, .roborock-detail, .xiaomi-climate {
+  grid-template-columns: minmax(0, 1fr);
+  margin-top: 9px;
+  gap: 9px;
+}
+.home-device-heading, .roborock-heading { padding-inline: 3px }
+.home-device-heading h1, .roborock-heading h1, .pet-hero h1, .pet-box h1 { font-size: 21px }
+.home-device-heading .badge { flex: none }
+.home-device-summary, .pet-hero { padding: 10px 12px; min-height: 96px }
+.home-device-summary strong { font-size: 22px }
+.home-device-summary img, .pet-hero img { width: 68px; height: 68px }
+.home-device-metrics { gap: 8px; padding: 10px 12px; align-content: center }
+.home-device-metrics dd { font-size: 15px }
+.xiaomi-plug-overview > div { padding: 10px 6px }
+.xiaomi-plug-overview dd { font-size: 18px }
+.xiaomi-climate { margin: 0 }
+.xiaomi-climate-hero, .xiaomi-climate-mode { padding: 12px }
+.xiaomi-climate-value strong { font-size: 42px }
+.roborock-quick { align-content: center }
+.roborock-actions { align-items: center }
+.roborock-actions button { padding-inline: 8px }
+.roborock-map-image { height: clamp(130px, 49dvh, 255px) }
+.roborock-cycle-value { font-size: 32px }
+.pet-box { padding: 10px 12px }
+.pet-metrics { align-items: center }
+.pet-metrics strong { font-size: 21px }
+@container (min-width: 550px) {
+  .home-device-detail, .pet-detail, .roborock-detail, .xiaomi-climate {
+    grid-template-columns: minmax(0, 45fr) minmax(0, 55fr);
+    column-gap: 12px;
+  }
+  :is(.home-device-detail, .pet-detail, .roborock-detail, .xiaomi-climate) > * { grid-column: 1 / -1; min-width: 0 }
+  .home-device-summary:has(+ .home-device-metrics), .xiaomi-plug-hero, .xiaomi-plug-current,
+  .xiaomi-climate-hero:has(+ .xiaomi-climate-mode), .pet-hero, .roborock-map,
+  .roborock-cycle:has(+ .roborock-actions) { grid-column: 1 }
+  .home-device-summary + .home-device-metrics, .xiaomi-plug-meters, .xiaomi-plug-usage-list,
+  .xiaomi-climate-hero + .xiaomi-climate-mode, .pet-hero + .pet-metrics, .roborock-quick,
+  .roborock-cycle + .roborock-actions { grid-column: 2 }
+  .xiaomi-climate-mode { align-content: center }
+  .xiaomi-media-hero:has(+ .xiaomi-media-section) { grid-column: 1; align-content: center }
+  .xiaomi-media-hero + .xiaomi-media-section { grid-column: 2; margin: 0 }
+}
+
+/* Do not constrain the fullscreen live stream. */
+.pet-camera-card { scroll-margin-top: 8px }
+.petkit-live:not(:fullscreen) video, .pet-camera img, .pet-review img:not([hidden]) { max-height: 60dvh }
+.pet-player:not(.pet-review) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(170px, 27vw, 260px);
+  gap: 6px 12px;
+  align-content: center;
+  align-items: center;
+}
+.pet-player:not(.pet-review) > :not(.pet-video-stage) { grid-column: 2; margin: 0 }
+.pet-player .pet-video-stage { grid-column: 1; grid-row: 1 / span 4 }
+.pet-video-stage :is(video:not(:fullscreen), img:not([hidden])) {
+  max-height: max(130px, calc(100dvh - var(--top) - var(--bottom) - 108px));
+  margin-bottom: 0;
+}
+.pet-player button { padding-inline: 6px; font-size: 14px }
+.pet-player .actions button { flex: 1 }
+
+/* Leave room for the conversation and the upward cancel gesture. */
+.voice-conversation {
+  width: 100%;
+  padding: var(--top) var(--right) var(--bottom) var(--left);
+}
+.conversation-heading { padding: 5px 16px }
+.conversation-log { padding: 12px 16px }
+.conversation-empty { margin: 8px auto }
+.conversation-turn { margin-bottom: 12px }
+.conversation-composer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 14px;
+  padding: 8px 16px;
+}
+.conversation-composer [role=status] { grid-column: 1 / -1; margin: 0 0 4px }
+.conversation-voice { display: flex; align-items: center; margin: 0; max-width: 35vw }
+.conversation-voice .voice-mic { width: 48px; height: 48px; flex: none }
+.conversation-form input { padding: 8px 10px }
+.voice-settings {
+  width: calc(100% - var(--left) - var(--right));
+  max-height: calc(100dvh - var(--top) - var(--bottom));
+  height: 100dvh;
+  inset: var(--top) var(--right) var(--bottom) var(--left);
+  margin: auto;
+  border: 0;
+  border-radius: 0;
+}
+.voice-settings-header { padding: 6px 16px }
+.device-name-dialog { padding: 12px 16px }
+.device-name-dialog h2 { margin: 0 }
+@media (max-height: 230px) {
+  .conversation-heading { padding-block: 0 }
+  .conversation-composer { padding-block: 4px }
+  .voice-conversation { overflow: auto }
+  .conversation-log { min-height: 44px }
+}
