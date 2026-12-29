@@ -213,6 +213,7 @@ html:has(.voice-settings[open]){overflow:hidden}
 [data-alert-email] .email-address{margin-top:10px}
 [data-alert-email] .email-address strong{font-size:15px;overflow-wrap:anywhere}
 [data-alert-email] .email-address button{flex:none}
+[data-alert-email] [data-email-test]{min-height:44px;padding-inline:0;text-decoration:underline;text-underline-offset:3px}
 [data-alert-email] .email-warning{margin-top:6px;color:var(--warn,#87491f)}
 [data-alert-email] fieldset{margin:0;padding:0;border:0;min-width:0}
 [data-alert-email] .actions button{margin:0;min-height:44px}

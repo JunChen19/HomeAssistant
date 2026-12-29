@@ -245,7 +245,7 @@ async function sendVoiceTurn(text, alternatives=[], fromCapture=false) {
 }
 
 // Only navigate to local, known views. A late response must never reopen a dismissed conversation.
-async function openVoiceDestination({kind,device:id,day}, conversation, originPage) {
+async function openVoiceDestination({kind,device:id,day,test}, conversation, originPage) {
   if(kind==='home_layout'||kind==='home_layout_edit'||kind==='alert_email'){
     if(document.hidden||!voicePage||voicePage!==originPage||conversation!==voiceConversation)return;
     closeVoiceConversation(false);
@@ -253,7 +253,7 @@ async function openVoiceDestination({kind,device:id,day}, conversation, originPa
       tab='设置';
       detail=0;
       draw();
-      return focusAlertEmail();
+      return focusAlertEmail(test===true);
     }
     return openHomeLayout(kind==='home_layout_edit');
   }

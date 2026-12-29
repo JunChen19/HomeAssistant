@@ -1,6 +1,6 @@
 name: 栖家设备监控
 description: 家庭设备状态与控制、小佩影像归档、安卓告警和 DeepSeek 语音
-version: "1.4.36"
+version: "1.4.37"
 slug: nesthub_monitor
 image: ghcr.io/junchen19/homeassistant-haos
 arch:
@@ -8,6 +8,7 @@ arch:
 startup: application
 boot: auto
 init: false
+stdin: true
 homeassistant_api: true
 map:
   - type: homeassistant_config
@@ -31,6 +32,7 @@ options:
   smtp_user: ""
   smtp_password: ""
   smtp_from: ""
+  ntfy_token: ""
 schema:
   username: str
   initial_password: password?
@@ -40,3 +42,4 @@ schema:
   smtp_user: str?
   smtp_password: password?
   smtp_from: str?
+  ntfy_token: password?

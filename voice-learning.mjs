@@ -147,7 +147,7 @@ export function createVoiceLearning(db) {
       }
       for (const device of devices) if(device.customAliases?.length)add(device.name);
       if(devices.length){
-        for(const word of ['打开全屋布局','查看全屋设备','编辑布局','全屋设备状态','设置告警邮箱','修改收件邮箱','关闭邮件提醒','确认跳转'])add(word);
+        for(const word of ['打开全屋布局','查看全屋设备','编辑布局','全屋设备状态','设置告警邮箱','修改收件邮箱','试发一封告警邮件','测试告警邮件','关闭邮件提醒','确认跳转'])add(word);
       }
       if(devices.some(d=>d.aliases?.includes('取暖器'))){
         for(const word of ['取暖器','取暖器调到','把取暖器调到','取暖器温度','打开取暖器','关闭取暖器'])add(word);

@@ -15,7 +15,8 @@ const canceledPageRequest=/不要|不用|别|取消|不想|不看|不打开|不�
 const highlightCreation=/(?:制作|生成|合成)(?!好|完成)|做(?:一[个份段]|[个份]|一下)|做(?=(?:今天的?|昨天的?|小佩)?每日精彩)/;
 const highlightHelp='请在小佩 App 制作「每日精彩」。制作完成后可在小佩 App 播放和下载。';
 const confirmPageRequest=/^(?:确认跳转|跳转|打开|确认|确定|好的?|是的|可以|嗯)$/;
-const emailHelp='说“设置告警邮箱”“修改收件邮箱”或“关闭邮件提醒”，确认跳转后在页面操作。请勿说出邮箱地址。';
+const emailHelp='说“设置告警邮箱”“修改收件邮箱”“试发一封告警邮件”或“关闭邮件提醒”，确认跳转后在页面操作。请勿说出邮箱地址。';
+const testEmail=/^(?:我想|我要)?(?:试发(?:送)?(?:一?封)?|测试(?:一下)?(?:发送)?(?:一?封)?|发(?:送)?(?:一?封)?测试)(?:设备)?(?:告警|报警|异常)?(?:邮件|邮箱)(?:提醒|通知)?$/;
 const emailSetting=/^(?:我想|我要|如何|怎么)?(?:打开|进入|跳转到|查看|查询|看看|设置|修改|更改|更换|绑定|添加|删除|移除|清空|关闭|关掉|停用|开启|启用)?(?:一下)?(?:我的|当前|家庭|账号|用户)?(?:设备)?(?:异常|故障)?(?:告警|报警|通知|提醒)?的?(?:收件|电子)?(?:邮箱|邮件)(?:地址|通知|提醒|告警)?(?:设置|是什么|是多少|页面|吗)?$/;
 // Keep these intents distinct from both the vacuum's map and spoken status queries.
 const showLayout=/^(?:我想|我要)?(?:(?:打开|进入|跳转到|查看|看看|看一下|看)?(?:(?:全屋|全家|家庭|家里|我家)的?(?:设备)?(?:布局图?|户型图|地图|总览)|户型图)|(?:查看|看看|看一下)全屋的?设备)(?:页面)?$/;
@@ -119,11 +120,16 @@ function kindOfSetting(s,kind){
 export function pageVoice({text,devices,previous,canOpenPetkitApp=false,autoHighlightsFor}){
   const s=clean(text);
   if(previous?.alertEmail&&confirmPageRequest.test(s))
-    return {reply:'请在「设置 → 设备告警邮件」核对收件邮箱。',navigate:{kind:'alert_email'}};
+    return previous.alertEmail==='test'?
+      {reply:'请核对收件邮箱，再点「发送测试邮件」并确认。',navigate:{kind:'alert_email',test:true}}:
+      {reply:'请在「设置 → 设备告警邮件」核对收件邮箱。',navigate:{kind:'alert_email'}};
   if(previous?.alertEmail&&/^(?:别|不|不要|不用|取消)(?:跳转|打开|进入)?$/.test(s))return {reply:'已取消页面请求。'};
+  if(testEmail.test(s))
+    return {reply:'是否跳转到「设备告警邮件」？请在页面点「发送测试邮件」并确认后试发。',
+      choices:['确认跳转','取消'],followUp:true,state:{alertEmail:'test'}};
   if(emailSetting.test(s))
     return {reply:'是否跳转到「设备告警邮件」？请在页面保存收件邮箱。要关闭提醒，请点「移除邮箱」并确认。',
-      choices:['确认跳转','取消'],followUp:true,state:{alertEmail:true}};
+      choices:['确认跳转','取消'],followUp:true,state:{alertEmail:'edit'}};
   // Keep addresses and unsupported mail requests out of device control and cloud fallback.
   if(/@|艾特|邮箱地址已隐藏/.test(s)||/邮箱|邮件/.test(s)&&!voiceAliasMatches(s,devices).some(({alias})=>/邮箱|邮件/.test(alias)))
     return {reply:canceledPageRequest.test(s)?'已取消页面请求。':'语音助手无法代填或播报邮箱。'+emailHelp};

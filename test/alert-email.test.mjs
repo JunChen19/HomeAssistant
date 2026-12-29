@@ -1,7 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {createAlertEmail,smtpSender} from '../alert-email.mjs';
+import {PassThrough} from 'node:stream';
+import {createAlertEmail,listenForMailTest,smtpSender} from '../alert-email.mjs';
 
 function fixture(t,send){
   const db=new DatabaseSync(':memory:');
@@ -109,4 +110,53 @@ test('edits and removal cancel queued mail even during a send and suppress stale
   tick(60000);await mail.flush();
   assert.deepEqual(attempts,['old@example.test','new@example.test']);
   assert.equal(mail.settings(1).lastStatus,'');
+});
+
+test('HAOS app_stdin only accepts the fixed mail test command for the configured household',async t=>{
+  const sent=[],logs=[],input=new PassThrough();
+  const {mail}=fixture(t,async message=>sent.push(message));
+  mail.save(1,'owner@example.test');
+  mail.save(2,'other@example.test');
+  listenForMailTest(input,()=>mail.sendTest(1),line=>logs.push(line));
+  input.write('{"command":"test_alert_email","uid":2}\n"test_alert_email other@example.test"\n');
+  input.write('"test_alert_');
+  input.end('email"\n"test_alert_email"\n');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(sent.map(row=>row.to),['owner@example.test']);
+  assert.equal(logs.length,2);
+  assert.match(logs.join(' '),/已受理/);
+  assert.match(logs.join(' '),/每分钟/);
+  assert.doesNotMatch(logs.join(' '),/@/);
+});
+
+test('ntfy tests use the saved address once, never disclose device data and preserve the real alarm status',async t=>{
+  const deliveries=[];
+  let reason;
+  const {mail,start,post,tick}=fixture(t,Object.assign(async payload=>{
+    deliveries.push(payload);
+    if(reason)throw Object.assign(Error('upstream detail'),{code:reason});
+  },{provider:'ntfy'}));
+  const to='saved@example.test';
+  assert.equal(mail.save(1,to).provider,'ntfy');
+  post();await mail.flush();
+  assert.deepEqual(deliveries[0],{to,time:Date.parse('2026-01-02T03:04:05+08:00'),subject:'【栖家告警】'});
+  const before=mail.settings(1);
+  assert.match((await mail.sendTest(1)).message,/ntfy.*已受理/);
+  assert.match(deliveries[1].subject,/测试/);
+  mail.save(1,'changed@example.test');
+  await assert.rejects(start().sendTest(1),{status:429});
+  assert.equal(deliveries.length,2);
+  assert.equal(before.lastStatus,'sent');
+  for(const [code,pattern] of [['UNVERIFIED',/验证/],['QUOTA',/额度/],['AUTH',/令牌/],['TEMPORARY',/未能确认/]]){
+    tick(60000);
+    reason=code;
+    await assert.rejects(mail.sendTest(1),{status:502,message:pattern});
+    assert.equal(deliveries.at(-1).to,'changed@example.test');
+  }
+  assert.equal(mail.settings(1).lastStatus,'');
+  reason='UNVERIFIED';
+  post();await mail.flush();
+  assert.equal(mail.settings(1).lastStatus,'failed');
+  tick(60000);await mail.flush();
+  assert.equal(deliveries.length,7);
 });

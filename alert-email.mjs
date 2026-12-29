@@ -1,3 +1,14 @@
+import {createInterface} from 'node:readline';
+
+// Home Assistant JSON-encodes the string input and appends a newline.
+// The action has no recipient, message or user parameters.
+export function listenForMailTest(input,sendTest,report){
+  return createInterface({input}).on('line',line=>{
+    if(line.trim()!=='"test_alert_email"')return;
+    sendTest().then(result=>report(result.message),err=>report(err.status?err.message:'无法完成试发。'));
+  });
+}
+
 // A single bare mailbox. Never pass a display name, address list or control
 // characters to the SMTP envelope parser.
 function mailbox(value){
@@ -44,7 +55,14 @@ export function createAlertEmail(db,{encrypt,decrypt,send,isActive=()=>true,now=
     event INTEGER PRIMARY KEY REFERENCES events ON DELETE CASCADE,
     uid INTEGER NOT NULL REFERENCES alert_email ON DELETE CASCADE,
     attempts INTEGER NOT NULL DEFAULT 0, due INTEGER, status TEXT NOT NULL, updated INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS alert_email_tests(
+    uid INTEGER PRIMARY KEY REFERENCES users ON DELETE CASCADE, requested INTEGER NOT NULL
   );`);
+  const ntfy=send?.provider==='ntfy';
+  const claimTest=db.prepare(`INSERT INTO alert_email_tests(uid,requested) VALUES(?,?)
+    ON CONFLICT(uid) DO UPDATE SET requested=excluded.requested
+    WHERE requested<=excluded.requested-60000`);
   const read=db.prepare(`SELECT address,status,updated FROM alert_email a LEFT JOIN alert_email_jobs j ON j.uid=a.uid
     WHERE a.uid=? ORDER BY j.event DESC LIMIT 1`);
   const remove=db.prepare('DELETE FROM alert_email WHERE uid=?');
@@ -63,7 +81,8 @@ export function createAlertEmail(db,{encrypt,decrypt,send,isActive=()=>true,now=
 
   function settings(uid){
     const row=read.get(uid);
-    return {email:row?decrypt(row.address):'',configured:Boolean(send),lastStatus:row?.status||'',lastAt:row?.updated??null};
+    return {email:row?decrypt(row.address):'',configured:Boolean(send),lastStatus:row?.status||'',lastAt:row?.updated??null,
+      ...(send&&{canTest:true}),...(ntfy&&{provider:'ntfy'})};
   }
   function save(uid,value){
     const email=typeof value==='string'?value.trim():'';
@@ -80,6 +99,30 @@ export function createAlertEmail(db,{encrypt,decrypt,send,isActive=()=>true,now=
       db.exec('COMMIT');
     }catch(error){db.exec('ROLLBACK');throw error;}
     return settings(uid);
+  }
+
+  // Both entry points use the saved address. Tests never create events,
+  // consume the real alarm's retry budget or change its delivery status.
+  async function sendTest(uid){
+    const to=settings(uid).email;
+    if(!to)throw Object.assign(Error('请先保存收件邮箱。'),{status:409});
+    if(!send)throw Object.assign(Error('家庭服务器尚未配置发件服务。'),{status:409});
+    const time=now();
+    if(!claimTest.run(uid,time).changes)
+      throw Object.assign(Error('同一账号每分钟只能试发一次，请稍后再试。'),{status:429});
+    const subject='【栖家告警测试】邮件通道验证';
+    try{
+      await send(ntfy?{to,subject,time}:{to,subject,
+        text:'这是一封栖家测试邮件，不代表设备异常，无需处理。\n测试时间（北京时间） '+clock.format(time)});
+    }catch(error){
+      const message=ntfy&&({
+        AUTH:'ntfy 授权无效，请检查家庭服务器上的访问令牌。',
+        UNVERIFIED:'请先在 ntfy 账号中验证这个收件邮箱。',
+        QUOTA:'ntfy 发送额度已用完，请稍后再试。'
+      })[error?.code];
+      throw Object.assign(Error(message||'未能确认邮件服务受理，请检查收件箱和发件配置。'),{status:502});
+    }
+    return {message:(ntfy?'ntfy':'邮件服务')+' 已受理，请检查收件箱和垃圾邮件。'};
   }
 
   // Called in the same transaction as the event and the rule state change.
@@ -103,9 +146,11 @@ export function createAlertEmail(db,{encrypt,decrypt,send,isActive=()=>true,now=
         let status='sent',due=null;
         if(now()-row.time>86400000)status='failed';
         else try{
-          await send(notification(row,decrypt(row.address)));
-        }catch{
-          const delay=retryDelays[row.attempts];
+          const to=decrypt(row.address);
+          await send(ntfy?{to,subject:'【栖家告警】',time:row.time}:notification(row,to));
+        }catch(error){
+          const permanent=ntfy&&['UNVERIFIED','AUTH','QUOTA'].includes(error?.code);
+          const delay=!permanent&&retryDelays[row.attempts];
           if(delay){status='pending';due=now()+delay;}
           else status='failed';
         }
@@ -114,5 +159,5 @@ export function createAlertEmail(db,{encrypt,decrypt,send,isActive=()=>true,now=
       }
     }finally{busy=false;}
   }
-  return {settings,save,observe,flush};
+  return {settings,save,observe,flush,sendTest};
 }

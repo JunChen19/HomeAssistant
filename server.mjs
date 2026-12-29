@@ -15,7 +15,8 @@ import {listRoborockControls,roborockControlRequest} from './roborock.mjs';
 import {createWasherHistory} from './washer-history.mjs';
 import {createDeviceTasks} from './device-tasks.mjs';
 import {batteryDayStart,createBatteryAlerts} from './battery-alerts.mjs';
-import {createAlertEmail,smtpSender} from './alert-email.mjs';
+import {createAlertEmail,listenForMailTest,smtpSender} from './alert-email.mjs';
+import {ntfySender} from './ntfy-email.mjs';
 import {neakasaControlRequest,neakasaMotionEntries,neakasaProfile} from './neakasa.mjs';
 import {xiaomiIsInfraredTv,xiaomiRemoteRequest} from './xiaomi.mjs';
 import {getXiaomiPlugUsage,getXiaomiPlugRecorderStatistics} from './xiaomi-plug-usage.mjs';
@@ -84,7 +85,7 @@ function fail(status,message){throw Object.assign(new Error(message),{status});}
 function str(v,max=120){return typeof v==='string'&&v.trim().length>0&&v.length<=max;}
 const addon=process.env.NEST_HA_APP==='1';
 const options=addon?JSON.parse(readFileSync('/data/options.json','utf8')):{};
-const alertEmail=createAlertEmail(db,{encrypt,decrypt,send:await smtpSender(options),
+const alertEmail=createAlertEmail(db,{encrypt,decrypt,send:ntfySender(options)??await smtpSender(options),
   isActive:(uid,rule)=>rule<0?
     one('SELECT 1 FROM battery_alerts WHERE device=? AND opened IS NOT NULL',-rule):
     one(`SELECT 1 FROM rules r LEFT JOIN discovered d ON d.device=r.device
@@ -107,6 +108,7 @@ if(addon){
   if(!process.env.SUPERVISOR_TOKEN)throw Error('缺少 Home Assistant 服务授权。');
   const uid=one('SELECT id FROM users WHERE name=?',username).id;
   run('INSERT OR IGNORE INTO bridge(uid,url,secret) VALUES(?,?,?)',uid,'http://supervisor/core','supervisor');
+  listenForMailTest(process.stdin,()=>alertEmail.sendTest(uid),message=>console.log('NestHub mail test:',message));
 }
 function bridgeToken(row){return row.secret==='supervisor'&&addon?process.env.SUPERVISOR_TOKEN:decrypt(row.secret);}
 function haFetch(url,token,path,payload,timeout=8000){
@@ -1488,6 +1490,11 @@ const server=http.createServer(async(req,res)=>{
   if(!session)fail(401,'请重新登录家庭账号。');const uid=session.uid;
   if(voiceRequest&&post)p=await body(req);
   if(path==='/api/alert-email')return send(200,post?alertEmail.save(uid,p.email):alertEmail.settings(uid));
+  if(path==='/api/alert-email/test'){
+    if(!post)fail(405,'试发需要 POST 请求。');
+    if(!p||Array.isArray(p)||typeof p!=='object'||Object.keys(p).length)fail(400,'只能向已保存的邮箱试发。');
+    return send(200,await alertEmail.sendTest(uid));
+  }
   if(!post&&path==='/api/voice/vocabulary')return send(200,voiceVocabulary(uid));
   if(!post&&path==='/api/voice/learning')return send(200,voiceLearning.list(uid));
   if(post&&(path==='/api/voice/learning/remove'||path==='/api/voice/unsupported/status')){

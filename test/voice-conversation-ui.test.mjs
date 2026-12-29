@@ -192,7 +192,7 @@ test('email page navigation only focuses the form for the active foreground conv
   const calls=[];
   const context=createContext({
     window:{},document:{hidden:false},tab:'总览',detail:4,
-    draw(){calls.push('draw');},focusAlertEmail(){calls.push('focus');},
+    draw(){calls.push('draw');},focusAlertEmail(test){calls.push(test?'focusTest':'focus');},
   });
   const run=script=>runInContext(script,context);
   run(source);
@@ -200,10 +200,13 @@ test('email page navigation only focuses the form for the active foreground conv
   await run("openVoiceDestination({kind:'alert_email'},voiceConversation,{})");
   await run("openVoiceDestination({kind:'alert_email'},{},voicePage)");
   await run("document.hidden=true;openVoiceDestination({kind:'alert_email'},voiceConversation,voicePage)");
+  await run("openVoiceDestination({kind:'alert_email',test:true},voiceConversation,voicePage)");
   assert.deepEqual(calls,[]);
   await run("document.hidden=false;openVoiceDestination({kind:'alert_email'},voiceConversation,voicePage)");
   assert.equal(run('voicePage'),undefined);
   assert.equal(context.tab,'设置');
   assert.equal(context.detail,0);
   assert.deepEqual(calls,['draw','focus']);
+  await run("voicePage={close(){},remove(){}};openVoiceDestination({kind:'alert_email',test:true},voiceConversation,voicePage)");
+  assert.deepEqual(calls,['draw','focus','draw','focusTest']);
 });

@@ -121,17 +121,21 @@ test('device alarm emails follow the signed-in account and leave Android events 
  const settings=(body,status)=>api('alert-email',owner,body,status);
  await api('alert-email','',undefined,401);
  await api('alert-email','',{email:address},401);
+ await api('alert-email/test','',{},401);
+ await api('alert-email/test',owner,undefined,405);
  assert.deepEqual(await settings(),{email:'',configured:false,lastStatus:'',lastAt:null});
  assert.equal((await settings({email:address})).configured,false);
+ await api('alert-email/test',owner,{},409);
  for(const email of [null,'no-address','a@example.test,b@example.test','a@example.test\r\nBcc: b@example.test']){
    await settings({email},400);
  }
  assert.equal((await settings()).email,address);
  await stop();
  const other=await start('other',{NEST_SMTP_HOST:'smtp.example.test',NEST_SMTP_USER:'sender@example.test',NEST_SMTP_PASSWORD:password});
- assert.deepEqual(await api('alert-email',other),{email:'',configured:true,lastStatus:'',lastAt:null});
+ await api('alert-email/test',other,{},409);
+ assert.deepEqual(await api('alert-email',other),{email:'',configured:true,canTest:true,lastStatus:'',lastAt:null});
  await api('alert-email',other,{email:'other@example.test'});
- assert.deepEqual(await settings(),{email:address,configured:true,lastStatus:'',lastAt:null});
+ assert.deepEqual(await settings(),{email:address,configured:true,canTest:true,lastStatus:'',lastAt:null});
  const sync=async()=>{await delay(2);return api('sync',owner,{});};
  async function checkMail(count,to,pattern){
    for(let i=0;i<120;i++){
@@ -178,6 +182,13 @@ test('device alarm emails follow the signed-in account and leave Android events 
  assert.equal((await settings()).email,'');
  assert.equal((await api('alert-email',other)).email,'other@example.test');
  assert.deepEqual(messages().map(mail=>mail.to),[address,address,changed]);
+ await api('alert-email/test',other,{to:address},400);
+ assert.match((await api('alert-email/test',other,{})).message,/已受理/);
+ await api('alert-email/test',other,{},429);
+ assert.equal(messages().length,4);
+ assert.equal(messages().at(-1).to,'other@example.test');
+ assert.match(messages().at(-1).subject,/告警测试/);
+ assert.equal((await api('alert-email',other)).lastStatus,'');
 });
 
 test('battery alerts confirm sustained readings and deliver one Beijing-time reminder through the phone API',async t=>{
