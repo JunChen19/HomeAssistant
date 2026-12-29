@@ -1,7 +1,8 @@
 'use strict';
 const app=document.querySelector('#app'),nav=document.querySelector('nav'),native=window.NestAndroid;
-const appVersion='0.1.39';
-let homeLayout=null;
+const appVersion='0.1.40';
+document.documentElement.dataset.client=native?'android':'web';
+let homeLayout=null,layoutStyleFailed=false;
 const nativeVoice=['voiceInfo','voicePress','voiceRelease','voiceCancel','voiceSpeak'].every(name=>typeof native?.[name]==='function');
 let session=native?native.account():sessionStorage.getItem('nest.name'),data=null,tab='总览',detail=0,filter='',timer,seq=0,working=false;
 let controlPending=false, autoRefreshing=false, refreshFailed=false, lastRefresh=0;
@@ -11,12 +12,7 @@ let voiceSettings=null, voiceSettingsPending=false, voiceSettingsError='', voice
 let voiceSettingsDialog=null;
 let deviceNameDialog=null;
 const pending=new Map();
-const tabs=[
- ['总览','M3 3h7v10H3z M14 3h7v6h-7z M3 17h7v4H3z M14 13h7v8h-7z'],
- ['设备','M12 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h3 M14 9h5a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-5a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2Z M16 18h1 M7 14h1'],
- ['记录','M3 11a9 9 0 1 1 2 7 M3 5v6h6 M12 7v5l3 2'],
- ['设置','M3 7h3m5 0h10M3 17h10m5 0h3 M11 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0 M18 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0']
-];
+const tabs=[['总览','House'],['设备','LayoutGrid'],['记录','History'],['设置','Settings2']];
 const sourceInfo=[
  {id:'xiaomi_home',name:'米家',integration:'Xiaomi Home',icon:'xiaomi.svg'},
  {id:'petkit',name:'小佩 PETKIT',integration:'Petkit',icon:'products/petkit-d4sh.jpg'},
@@ -51,8 +47,8 @@ function showNavigation(show){
 }
 function navBar(){
  showNavigation(!!session);
- nav.innerHTML=tabs.map(([name,path])=>'<button data-tab="'+name+'"'+(name===tab?' class="selected" aria-current="page"':'')+'>'+
-   '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="'+path+'"/></svg>'+name+'</button>').join('');
+ nav.innerHTML=tabs.map(([name,icon])=>'<button data-tab="'+name+'"'+(name===tab?' class="selected" aria-current="page"':'')+'>'+
+   NestHome.icon(icon)+name+'</button>').join('');
 }
 function loginPage(){
  alertEmailWrite=null;
@@ -439,25 +435,36 @@ function drawHomeLayout(){
    document.body.classList?.remove('has-layout');
    return false;
  }
- if(!data.layout||!data.devices.length||!app.attachShadow||!globalThis.NestScene){
+ if(layoutStyleFailed||!data.layout||!data.devices.length||!app.attachShadow||!globalThis.NestScene){
    resetHomeLayout();return false;
  }
  const stale=deviceDataStale();
+ let host;
  try{
    if(homeLayout&&!homeLayout.update(data,stale))resetHomeLayout();
    document.body.classList.add('has-layout');
+   // Keep the shadow stylesheet and canvas connected across tab changes.
+   if(app.firstChild)app.replaceChildren();
    if(!homeLayout){
-     const host=document.createElement('section');
-     app.replaceChildren(host);
+     host=document.createElement('section');
+     host.className='home-layout';
+     host.hidden=true;
+     app.before(host);
      homeLayout=NestHome.mount(host,data,stale,{
+       styleError(){
+         if(homeLayout?.host!==host)return;
+         layoutStyleFailed=true;
+         resetHomeLayout();draw();
+       },
        open:openDeviceFromOverview,
        tab:name=>nav.querySelector('[data-tab="'+name+'"]').click(),
        voice:openVoiceConversation,refresh:refreshVisible,
        save:changes=>api('home-layout',changes),
      });
-   }else if(!homeLayout.host.isConnected)app.replaceChildren(homeLayout.host);
+   }
    return true;
  }catch(error){
+   host?.remove();
    resetHomeLayout();
    console.warn('无法显示户型，保留设备状态。',error.name);
    return false;
@@ -658,6 +665,9 @@ document.addEventListener('click',async e=>{
   if(b.hasAttribute('data-control'))return await sendControl(b,b.hasAttribute('data-xiaomi-value')?JSON.parse(b.dataset.xiaomiValue):
     b.hasAttribute('data-value')?b.dataset.value==='true':undefined);
   if(b.dataset.tab){
+    if(b.dataset.tab==='总览'&&tab==='总览'&&homeLayout){
+      homeLayout.show(false);window.scrollTo(0,0);return;
+    }
     if(typeof resetXiaomiDevice==='function')resetXiaomiDevice();
     tab=b.dataset.tab;detail=0;overviewReturn=null;resetPetkitDetail();draw();
     const heading=b.hasAttribute('data-brands')&&document.getElementById('brand-authorization');

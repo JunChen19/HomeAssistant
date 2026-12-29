@@ -245,6 +245,51 @@ html:has(.voice-settings[open]){overflow:hidden}
 .overview-empty{color:var(--muted,#536858)}
 nav svg{display:none}
 
-/* The home scene provides both navigation and the voice entry in its own layout. */
-body.has-layout > header,body.has-layout #app + .app-dock{display:none}
-body.has-layout #app{max-width:none;margin:0;padding:0;container-type:normal}
+/* Keep the scene mounted while the other views replace the contents of #app. */
+body:not(.has-layout) > .home-layout,
+body.has-layout > header,body.has-layout #app,body.has-layout main + .app-dock{display:none}
+
+/* Use one tab bar over both headers at the overview's desktop breakpoints. */
+@media (min-width:761px) and (min-height:501px), (min-width:1101px) {
+  :root[data-client="web"] {
+    --bar-height:78px;
+    --bar-gutter:clamp(24px,3vw,60px);
+    --bar-font:15px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+    scroll-padding-top:var(--bar-height);
+  }
+  [data-client="web"] body > header:has(~ main.has-navigation) {
+    position:sticky;top:0;z-index:6;max-width:none;height:var(--bar-height);
+    padding:0 var(--bar-gutter);gap:11px;font:var(--bar-font);color:var(--text,#18392e);
+    background:var(--bg,#fafcf9);border-color:var(--line,#224d3918);
+  }
+  [data-client="web"] header:has(~ main.has-navigation) > div:first-of-type {display:grid;gap:4px;line-height:1}
+  [data-client="web"] header:has(~ main.has-navigation) small {line-height:1;color:var(--accent,#256e56);letter-spacing:1.9px}
+  [data-client="web"] header:has(~ main.has-navigation) .theme-switch button {width:34px;height:32px}
+  [data-client="web"] main.has-navigation {padding-bottom:32px}
+  [data-client="web"] .home-layout::part(navigation),
+  [data-client="web"] body.has-layout .app-dock .voice-controls {display:none}
+  [data-client="web"] body.has-layout .home-layout:not(.editing) ~ .app-dock {display:block}
+  [data-client="web"] nav {
+    top:0;bottom:auto;width:max-content;height:var(--bar-height);align-items:center;gap:8px;
+    padding:0;border:0;background:transparent;z-index:7;font:var(--bar-font);
+  }
+  [data-client="web"] nav button {
+    display:inline-flex;align-items:center;justify-content:center;flex:none;gap:9px;
+    font-weight:550;color:var(--muted,#6d8279);height:42px;padding:0 clamp(12px,1.5vw,25px);
+    border-radius:14px;touch-action:manipulation;
+  }
+  [data-client="web"] nav svg {display:block;width:20px;height:20px;stroke-width:1.85}
+  [data-client="web"] nav button:is(.selected,:hover) {color:var(--accent,#256e56);background:var(--wash,#e1eee6)}
+  [data-client="web"] nav button.selected {font-weight:650}
+  @media (max-height:820px) {
+    :root[data-client="web"] {--bar-height:66px}
+  }
+  @media (max-width:1120px) {
+    :root[data-client="web"] {--bar-gutter:20px}
+    [data-client="web"] nav {gap:0;right:6%}
+    [data-client="web"] nav button {padding:0 13px}
+  }
+  @media (max-width:915px) {
+    :root[data-client="web"] {--bar-gutter:15px}
+  }
+}

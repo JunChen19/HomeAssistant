@@ -107,7 +107,7 @@ export function guideVoice({text,devices,previous}){
     if(found.length===1)return deviceGuide(found[0]);
     if(found.length>1)return pick(found,'guidePick');
   }
-  const reply=(general?intro:'没有匹配到已授权设备。')+'\n\n问状态，可以说“查看全屋设备状态”“家里哪些设备正在工作”“哪些设备需要处理”“家里有哪些离线设备”或“低电量告警”。\n看户型，可以说“打开全屋布局”“查看全屋设备”或“编辑布局”。请在页面拖动设备并保存。\n查作业记录，可以问“最近有哪些设备完成了工作？”\n'+emailHelp+'\n查用法，可以问“我可以如何操作'+devices[0].name+'？”\n需要看画面、地图或记录时，我会先问你是否跳转。\n\n选择设备或说出序号查看用法。查看手册不会执行操作。';
+  const reply=(general?intro:'没有匹配到已授权设备。')+'\n\n问状态，可以说“查看全屋设备状态”“家里哪些设备正在工作”“哪些设备需要处理”“家里有哪些离线设备”或“低电量告警”。\n看户型，可以说“打开全屋布局”“查看全屋设备”或“编辑布局”。单指左右拖动旋转房屋，双指捏合缩放、拖动平移。编辑时拖动设备并保存。\n查作业记录，可以问“最近有哪些设备完成了工作？”\n'+emailHelp+'\n查用法，可以问“我可以如何操作'+devices[0].name+'？”\n需要看画面、地图或记录时，我会先问你是否跳转。\n\n选择设备或说出序号查看用法。查看手册不会执行操作。';
   return {...pick(devices,'guidePick'),reply,speech:reply};
 }
 
@@ -137,7 +137,7 @@ export function pageVoice({text,devices,previous,canOpenPetkitApp=false,autoHigh
     if(!devices.length)return {reply:'设备授权已变化，请重新说明。'};
     return previous.layoutEdit?
       {reply:'请在总览的「编辑布局」中调整设备位置并保存。',navigate:{kind:'home_layout_edit'}}:
-      {reply:'请在总览查看全屋布局。',navigate:{kind:'home_layout'}};
+      {reply:'请在总览查看全屋布局。单指左右拖动旋转房屋，双指缩放或平移。',navigate:{kind:'home_layout'}};
   }
   const layoutEdit=editLayout.test(s);
   if(layoutEdit||showLayout.test(s)){

@@ -1772,4 +1772,40 @@ test('the shared Android page groups devices, opens brand authorization in setti
  confirmAnswer=true;
  await click(washerControl,['data-control']);
  assert.deepEqual(requests.at(-1).input,{device:10,entity:'button.start',control:'press'});
+
+ // Tab switches must not disconnect the shadow root and reload its stylesheet.
+ const attached=new Set(), bodyClasses=new Set();
+ context.document.body.classList=bodyClasses;
+ bodyClasses.remove=name=>bodyClasses.delete(name);
+ app.attachShadow=()=>{};
+ app.before=host=>attached.add(host);
+ app.replaceChildren=()=>{app.innerHTML='';};
+ let mounts=0,styleError;
+ context.NestHome.mount=(host,snapshot,stale,actions)=>{
+   mounts++;
+   assert.ok(host.hidden);
+   assert.ok(attached.has(host));
+   styleError=actions.styleError;
+   host.hidden=false;
+   return {host,update:()=>true,dispose:()=>attached.delete(host)};
+ };
+ activeHome={...home,layout:{positions:[]}};
+ await runInContext('refresh()',context);
+ await click({tab:'总览'});
+ const [scene]=attached;
+ for(const name of ['设备','记录','设置']){
+   await click({tab:name});
+   checkNavigation(name);
+   assert.equal(bodyClasses.has('has-layout'),false);
+   assert.ok(attached.has(scene));
+   await click({tab:'总览'});
+   checkNavigation('总览');
+   assert.ok(bodyClasses.has('has-layout'));
+   assert.ok(attached.has(scene));
+ }
+ assert.equal(mounts,1);
+ styleError();
+ assert.equal(attached.size,0);
+ assert.equal(bodyClasses.has('has-layout'),false);
+ assert.match(app.innerHTML,/需要关注/);
 });

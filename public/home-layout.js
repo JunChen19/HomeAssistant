@@ -99,8 +99,8 @@ globalThis.NestHome = (() => {
       $$ = (q) => [...shadow.querySelectorAll(q)];
     shadow.innerHTML = `<link rel="stylesheet" href="home-layout.css"><div class="home-root">
 <header>
- <div class="brand"><img src="assets/mark.svg" alt=""><div><b>栖家</b><small>NEST HUB</small></div></div>
- <nav id="nav" aria-label="主导航"></nav>
+ <div class="brand"><img src="assets/mark.svg" width="42" height="42" alt=""><div><b>栖家</b><small>NEST HUB</small></div></div>
+ <nav id="nav" part="navigation" aria-label="主导航"></nav>
  <div class="head-tools"><span class="sample"></span><div class="seg theme" role="group" aria-label="界面模式"></div><button class="mic" data-fn="voice" aria-label="语音助手"><i data-i="Mic"></i></button></div>
 </header>
 <main>
@@ -109,7 +109,7 @@ globalThis.NestHome = (() => {
    <div class="headline"><div><h1>我的家</h1><div id="stat"></div></div><div class="commands"></div></div>
    <div class="zones"></div>
   </div>
-  <div id="canvas" tabindex="0" role="application" aria-label="全屋模型。滚轮或双指缩放，拖动平移，双击放大。"><div id="points"></div></div>
+  <div id="canvas" tabindex="0" role="application" aria-label="全屋模型。单指左右拖动或按左右方向键旋转，双指拖动或按住 Shift 拖动平移，滚轮或双指缩放，双击放大。"><div id="points"></div></div>
   <div class="toolbar"></div>
  </section>
  <aside></aside>
@@ -117,6 +117,10 @@ globalThis.NestHome = (() => {
 <div class="toast" role="status" hidden></div>
 <dialog id="dialog"></dialog>
 </div>`;
+    // Shadow stylesheets do not block paint, even if the document preloads them.
+    const sheet = $('link');
+    sheet.addEventListener('load', () => { host.hidden = false; }, { once: true });
+    sheet.addEventListener('error', actions.styleError, { once: true });
     const root = $('.home-root');
     const { makeScene, restYaw, restTilt, demoPlan } = NestScene;
     const plan = snapshot.layout.plan || demoPlan(),
@@ -368,6 +372,7 @@ globalThis.NestHome = (() => {
     function renderChrome() {
       if (!editing) renderAside();
       root.classList.toggle('edit', editing);
+      host.classList.toggle('editing', editing);
       root.classList.toggle('full', full);
       $('#nav').innerHTML =
         btn('home', 'House', '总览', 'active', 1) +
@@ -403,7 +408,6 @@ globalThis.NestHome = (() => {
               mode === 'all' ? '隐藏全部标记' : mode === 'none' ? '显示动态标记' : '显示全部设备',
               'square ' + (mode === 'all' ? 'active' : ''),
             )) +
-        seg(btn('left', 'RotateCcw', '向左旋转') + btn('right', 'RotateCw', '向右旋转')) +
         '</div><div class="stripe">' +
         seg(btn('minus', 'Minus', '缩小') + '<span class="scale">100%</span>' + btn('plus', 'Plus', '放大')) +
         btn('reset', 'LocateFixed', '回到全屋', 'square') +
@@ -411,8 +415,7 @@ globalThis.NestHome = (() => {
         (editing ? editInfo() : '');
       zoomLabel = $('.scale');
       if (fallback) {
-        for (const button of $$('[data-fn=iso],[data-fn=left],[data-fn=right],[data-fn=marks]'))
-          button.disabled = true;
+        for (const button of $$('[data-fn=iso],[data-fn=marks]')) button.disabled = true;
       }
       if (editing) updateEditInfo();
       view?.redraw();
@@ -694,6 +697,29 @@ globalThis.NestHome = (() => {
       undo.push(positions());
       if (undo.length > 60) undo.shift();
     }
+    function turn(delta, instant = false) {
+      if (fallback || !delta) return;
+      const { p, goal } = view;
+      // Keep reset within half a turn, even after several full swipes.
+      const angle = goal.yaw + delta;
+      const turns = Math.round((angle - (top ? 0 : restYaw)) / (2 * Math.PI)) * 2 * Math.PI;
+      const yaw = angle - turns;
+      p.yaw -= turns;
+      if (zone) {
+        // A room moves in the projection as the house turns. Keep the user's
+        // offset from its centre and pinch scale across the two orientations.
+        const { dx, dy, zoom } = goal;
+        view.focus(zone);
+        const x = dx / zoom - goal.dx / goal.zoom;
+        const y = dy / zoom - goal.dy / goal.zoom;
+        view.setMode({ yaw });
+        goal.dx = (x + goal.dx / goal.zoom) * zoom;
+        goal.dy = (y + goal.dy / goal.zoom) * zoom;
+        goal.zoom = zoom;
+      } else goal.yaw = yaw;
+      if (instant) Object.assign(p, { yaw, dx: goal.dx, dy: goal.dy });
+      view.redraw();
+    }
     function go(fn) {
       if (saving || disposed) return;
       const [key, id] = fn.split(':');
@@ -786,8 +812,6 @@ globalThis.NestHome = (() => {
         top = key === 'plan';
         view.setMode({ yaw: top ? 0 : restYaw, tilt: top ? Math.PI / 2 - 0.0001 : restTilt });
       }
-      if (key === 'left' || key === 'right')
-        view.setMode({ yaw: view.goal.yaw + ((key === 'right' ? 1 : -1) * Math.PI) / 4 });
       if (key === 'full') {
         full = !full;
         root.classList.toggle('full', full);
@@ -799,13 +823,21 @@ globalThis.NestHome = (() => {
       const a = e.target.closest('[data-fn]');
       if (a) go(a.dataset.fn);
     });
+    let pressedInDialog = false;
+    dialog.addEventListener('pointerdown', () => {
+      pressedInDialog = true;
+    });
     dialog.addEventListener('click', (e) => {
+      // Touch browsers can send the pin's click to the newly opened dialog.
+      if (e.detail && !pressedInDialog) return e.stopPropagation();
+      pressedInDialog = false;
       if (e.target === dialog) {
         const b = dialog.getBoundingClientRect();
         if (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom) close();
       }
     });
     dialog.addEventListener('close', () => {
+      pressedInDialog = false;
       current = '';
       view.redraw();
     });
@@ -821,10 +853,13 @@ globalThis.NestHome = (() => {
         go('undo');
         return;
       }
-      const a = { '+': 'plus', '=': 'plus', '-': 'minus', 0: 'reset', ArrowRight: 'right', ArrowLeft: 'left' }[
-        e.key
-      ];
-      if (a && !e.ctrlKey && !e.metaKey) go(a);
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (!fallback && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
+        e.preventDefault();
+        return turn(e.key === 'ArrowRight' ? Math.PI / 4 : -Math.PI / 4);
+      }
+      const a = { '+': 'plus', '=': 'plus', '-': 'minus', 0: 'reset' }[e.key];
+      if (a) go(a);
     });
 
     marks();
@@ -834,6 +869,7 @@ globalThis.NestHome = (() => {
       fallback = true;
       top = true;
       root.classList.add('flat');
+      stage.setAttribute('aria-label', '平面户型。拖动平移，滚轮或双指缩放，双击放大。');
       view = flatView(stage, drawPins, plan, devices);
       toast('当前浏览器使用平面户型，仍可查看和摆放设备');
     }
@@ -883,6 +919,11 @@ globalThis.NestHome = (() => {
       if (id && zone && region(get(id).x, get(id).z) !== zone && selected !== id) id = null;
       pointers.set(e.pointerId, [x, y]);
       if (pointers.size >= 2) {
+        if (drag?.stored) {
+          restore(undo.pop());
+          updateEditInfo();
+        }
+        prevTap = null;
         pinch = pinchData();
         drag = null;
         view.setMode({ drag: false });
@@ -919,19 +960,29 @@ globalThis.NestHome = (() => {
       }
       if (!drag || (Math.hypot(x - drag.x, y - drag.y) < 4 && !drag.moved)) return;
       drag.moved = true;
+      prevTap = null;
       hovered = '';
       if (editing && drag.id) drag.valid = place(x, y, true);
-      else view.pan(x - drag.px, y - drag.py);
+      else if (fallback || (e.pointerType === 'mouse' && e.shiftKey)) view.pan(x - drag.px, y - drag.py);
+      else turn(((drag.px - x) * Math.PI) / Math.max(1, stage.clientWidth), true);
       drag.px = x;
       drag.py = y;
     });
     function endPointer(e) {
-      pointers.delete(e.pointerId);
-      pinch = null;
+      if (!pointers.delete(e.pointerId)) return;
+      if (pinch) {
+        pinch = pointers.size >= 2 ? pinchData() : null;
+        if (pointers.size === 1) {
+          // Rebase on the remaining finger. Lifting it cannot tap or place a device.
+          const [[x, y]] = pointers.values();
+          drag = { x, y, px: x, py: y, skipTap: true };
+        }
+        return;
+      }
       if (!drag) return;
       const { x, y, id, moved, stored, valid } = drag;
       if (e.type === 'pointerup') {
-        if (!moved) {
+        if (!moved && !drag.skipTap) {
           if (id && !editing) detail(get(id));
           else if (editing && selected && !id) {
             if (!place(x, y, false)) toast('请选择户型内的地面');
@@ -954,6 +1005,7 @@ globalThis.NestHome = (() => {
     }
     stage.addEventListener('pointerup', endPointer);
     stage.addEventListener('pointercancel', endPointer);
+    stage.addEventListener('lostpointercapture', endPointer);
     stage.addEventListener('pointerleave', () => {
       hovered = '';
       view.redraw();
@@ -1125,5 +1177,5 @@ globalThis.NestHome = (() => {
       },
     };
   }
-  return { mount, rows, themeSwitch };
+  return { mount, rows, themeSwitch, icon };
 })();

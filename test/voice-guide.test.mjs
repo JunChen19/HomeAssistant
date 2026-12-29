@@ -9,6 +9,7 @@ test('identity and guide work without devices or a cloud key',()=>{
   }
   const guide=guideVoice({text:'操作手册',devices});
   for(const sample of ['打开全屋布局','查看全屋设备','编辑布局'])assert.ok(guide.reply.includes(sample));
+  assert.match(guide.reply,/单指左右拖动旋转房屋.*双指.*缩放.*平移/);
   assert.equal(guide.choices.length,1);
   const detail=guideVoice({text:guide.choices[0],devices,previous:guide.state});
   assert.match(detail.reply,/实时画面/);
@@ -68,7 +69,9 @@ test('whole-home views require confirmation and never replace the cleaning map o
     assert.deepEqual(ask.choices,['确认跳转','取消']);
     if(kind==='home_layout_edit')assert.match(ask.reply,/页面.*保存/);
     const confirm=(text,devices)=>pageVoice({text,devices,previous:ask.state});
-    assert.deepEqual(confirm('确认跳转',[vacuum]).navigate,{kind});
+    const confirmed=confirm('确认跳转',[vacuum]);
+    assert.deepEqual(confirmed.navigate,{kind});
+    if(kind==='home_layout')assert.match(confirmed.reply,/单指.*旋转.*双指.*缩放.*平移/);
     assert.equal(confirm('确认跳转',[]).navigate,undefined);
     assert.equal(confirm('取消',[vacuum])?.navigate,undefined);
     assert.equal(confirm('不打开',[vacuum])?.navigate,undefined);
