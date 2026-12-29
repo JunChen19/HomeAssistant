@@ -245,7 +245,11 @@ async function openVoiceDestination({kind,device:id,day}, conversation, originPa
   }
   if(kind === 'pet_live'){
     const button = app.querySelector('[data-pet="start-live"]');
-    if (!button || button.disabled) return toast('直播暂不可用，请检查设备状态');
+    const issue=current.petkit?.kind==='feeder'?petCameraIssue(current,true):'此设备未提供喂食器直播。';
+    if (issue || !button || button.disabled) {
+      app.querySelector('.pet-camera-card')?.scrollIntoView({block:'start'});
+      return toast(issue||'暂时无法开始直播，请稍后重试。');
+    }
     return petHandleClick(button);
   }
   if (kind === 'camera') {

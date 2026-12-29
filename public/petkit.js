@@ -71,7 +71,7 @@ function petFeeder(d){
     return `<div class="pet-bin${low===true?' low':''}"><span class="sub">${i+1} 号仓</span><strong>${low==null?'余粮未知':low?'需要补粮':'粮量正常'}</strong>${row.planned!=null&&!p.stale?`<small>今日计划 ${row.planned} 份</small>`:''}</div>`;
   }).join('')}</div><div class="pet-pair pet-actions">${p.feeding===true&&p.cancelFeed?petButton('cancel-feed-command','停止手动出粮',{disabled:petControlDisabled(d,p.cancelFeed)}):petButton('feed','手动加餐',{primary:true,disabled:!canFeed})}</div>
   ${petFeed?`<form data-pet-form="feed" class="pet-form"><div class="pet-pair"><label>粮仓<select name="hopper" required>${h.map((row,i)=>row.feed?.available?`<option value="${i+1}">${i+1} 号仓</option>`:'').join('')}</select></label><label>份量<select name="amount" required><option value="">选择份量</option>${Array.from({length:10},(_,i)=>`<option value="${i+1}">${i+1} 份</option>`).join('')}</select></label></div><div class="pet-pair pet-actions">${petButton('cancel-feed','取消')}<button class="primary" type="submit">核对并加餐</button></div></form>`:''}</section>
-  ${p.camera?petCameraView(d):''}
+  ${petCameraView(d)}
   <section class="pet-box row between"><div><h2>影像相册</h2><span class="sub">按日期查看事件照片与视频</span></div>${petButton('album','打开相册',{attrs:`data-feeder="${d.id}"`})}</section>
   ${flags.length&&!p.stale?`<section class="pet-box"><h2>今日喂食活动</h2><p>${esc(flags.join(' · '))}</p>${p.bowl!=null?`<p class="sub">食盆余粮检测 ${p.bowl}%</p>`:''}</section>`:''}
   ${petPlanView(d)}
@@ -81,14 +81,28 @@ function petFeeder(d){
     ${p.foodReplenished?petButton('food-replenished','通知设备已补粮',{disabled:petControlDisabled(d,p.foodReplenished)}):''}
     ${p.playSound?petButton('play-sound','播放设备已选声音',{disabled:petControlDisabled(d,p.playSound)}):''}</div></details>`;
 }
+function petCameraIssue(d,live=false){
+ const p=d.petkit;
+ if(p.stale||deviceDataStale())return '无法获取最新设备状态，请检查家庭服务和 Home Assistant 的连接。';
+ if(d.status==='offline')return '喂食器已离线，请检查电源和网络。';
+ if(d.status!=='online')return '暂时无法确认喂食器是否在线。';
+ if(p.switches?.camera?.on===false)return '摄像头已关闭。请在下方「相机、耗材与设备设置」中开启。';
+ if(!p.camera)return 'Home Assistant 未提供喂食器相机，请检查小佩集成。';
+ if(!p.camera.available){
+  if(p.camera.retryable&&p.switches?.camera?.on===true)
+   return live?'':'摄像头已开，Home Assistant 报告相机暂不可用。';
+  return 'Home Assistant 报告相机暂不可用，请检查小佩集成。';
+ }
+ return '';
+}
 function petCameraView(d){
- const enabled=d.status==='online'&&d.petkit.camera.available&&d.petkit.switches.camera?.on!==false;
- const ready=enabled&&!working;
- const unavailable=d.status!=='online'?'喂食器离线或状态未知。':d.petkit.switches.camera?.on===false?'摄像头已关闭。':'相机暂不可用，请检查设备和 Home Assistant。';
+ const issue=petCameraIssue(d),enabled=!issue;
+ const canStream=!petCameraIssue(d,true);
  return `<section class="pet-box pet-camera-card"><h2>实时视频</h2>
-  ${enabled?'<div data-petkit-live-slot></div>':`<p class="sub" role="status">${esc(unavailable)}</p>`}
-  <div class="pet-pair pet-actions">${petButton('start-live','开始直播',{primary:true,disabled:!ready})}${petButton('camera',petCamera?'刷新画面':'查看单帧',{disabled:!ready||petCamera?.loading})}</div>
-  ${d.petkit.haDevice?`<div class="actions">${petButton('ha-live','在 Home Assistant 看直播',{disabled:!enabled})}</div>`:''}
+  ${issue?`<p class="pet-warning" data-pet-live-hint role="status">${esc(issue)}</p>`:''}
+  <div data-petkit-live-slot${canStream?'':' data-blocked'}></div>
+  <div class="pet-pair pet-actions">${petButton('start-live',issue?'重试':'开始直播',{primary:true,disabled:working,attrs:issue?'data-retry-live':''})}${petButton('camera',petCamera?'刷新画面':'查看单帧',{disabled:!enabled||working||petCamera?.loading})}</div>
+  ${d.petkit.haDevice?`<div class="actions">${petButton('ha-live','在 Home Assistant 看直播',{disabled:!canStream})}</div>`:''}
   ${petCamera?`<div class="pet-camera">${petCamera.src&&enabled?`<img src="${esc(petCamera.src)}" alt="喂食器相机画面">${Number.isFinite(petCamera.captured)?`<p class="sub">上次更新 ${petMediaClock.format(petCamera.captured)}</p>`:''}`:''}
    ${petCamera.error||petCamera.loading?`<p class="sub" role="status">${esc(petCamera.error||'正在从实时流获取画面…')}</p>`:''}${petButton('close-camera','关闭画面')}</div>`:''}
  </section>`;
@@ -495,7 +509,7 @@ async function petHandleClick(button){
  }
  if(action==='start-live'){
   if(button.disabled||typeof petkitLive==='undefined')return;
-  const starting=petkitLive.start(current.id);
+  const starting=petkitLive.start(current.id,{retry:button.hasAttribute('data-retry-live')});
   button.closest('.pet-camera-card')?.scrollIntoView({block:'start'});
   return starting;
  }

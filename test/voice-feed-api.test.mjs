@@ -16,6 +16,9 @@ const entities=devices.flatMap(({id})=>[1,2].flatMap(hopper=>[
   {device_id:id,translation_key:'manual_feed_dual_h'+hopper,entity_id:`text.${id}_${hopper}`},
   {device_id:id,translation_key:'manual_dispensed_hopper_'+hopper,entity_id:`sensor.${id}_${hopper}`},
 ])).map(row=>({...row,platform:'petkit',config_entry_id:'p'}));
+for(const {id} of devices)for(const domain of ['camera','switch']){
+  entities.push({device_id:id,translation_key:'camera',entity_id:domain+'.'+id,platform:'petkit',config_entry_id:'p'});
+}
 
 function installTestTransports(devices,entities) {
   const fetchRequest=globalThis.fetch;
@@ -45,7 +48,11 @@ test('voice API executes two observed hoppers serially, suppresses replays and r
   const folder=await mkdtemp(join(tmpdir(),'nesthub-voice-petkit-'));
   const password='voice-fixture-pass';
   const services=[];
-  const states=new Map(entities.map(({entity_id})=>[entity_id,{entity_id,state:'0',attributes:{}}]));
+  const states=new Map(entities.map(({entity_id})=>{
+    const camera=entity_id.startsWith('camera.');
+    const state=camera?'idle':entity_id.startsWith('switch.')?'on':'0';
+    return [entity_id,{entity_id,state,attributes:camera?{supported_features:2}:{}}];
+  }));
   const fixture=createServer(async(req,res)=>{
     const send=(data,status=200)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(data));};
     if(req.url==='/api/states')return send([...states.values()]);
@@ -120,6 +127,28 @@ test('voice API executes two observed hoppers serially, suppresses replays and r
   assert.equal(guide.choices.length,1);
   const manual=await turn(guide.choices[0]);
   assert.ok(manual.examples.includes('打开'+only.name+'影像相册'));
+  assert.ok(manual.examples.includes('重试'+only.name+'直播'));
+  const live=await turn('重试喂食机实时视频');
+  assert.deepEqual(live.choices,['确认跳转','取消']);
+  assert.equal(live.navigate,undefined);
+  assert.equal((await turn('确认跳转','another')).navigate,undefined);
+  assert.deepEqual((await turn('确认跳转')).navigate,{kind:'pet_live',device:only.id});
+  await turn('重试直播');
+  const camera=states.get(only.petkit.camera.entity);
+  camera.state='unavailable';
+  await api('sync',{});
+  assert.deepEqual((await turn('确认跳转')).navigate,{kind:'pet_live',device:only.id});
+  assert.equal((await turn('看实时画面')).followUp,false);
+  assert.match((await turn('重试直播')).reply,/相机暂不可用.*重试直播/);
+  const cameraSwitch=states.get(only.petkit.switches.camera.entity);
+  cameraSwitch.state='off';
+  await api('sync',{});
+  const unavailable=await turn('确认跳转');
+  assert.match(unavailable.reply,/相机已关闭/);
+  assert.equal(unavailable.navigate,undefined);
+  cameraSwitch.state='on';
+  camera.state='idle';
+  await api('sync',{});
   assert.equal((await turn('打开相册')).navigate,undefined);
   assert.equal((await turn('确认跳转','another')).navigate,undefined);
   assert.deepEqual((await turn('确认跳转')).navigate,{kind:'album',device:only.id});
@@ -137,6 +166,7 @@ test('voice API executes two observed hoppers serially, suppresses replays and r
   const say=(text,requestId)=>api('voice/command',{text,requestId});
   const vocab=await fetch(base+'voice/vocabulary',{headers:{Authorization:'Bearer '+token}}).then(r=>r.json());
   assert.ok(vocab.words.includes('给小猫加餐'));
+  assert.ok(vocab.words.includes('重试直播'));
   for(const phrase of ['打开全屋布局','查看全屋设备','编辑布局','确认跳转'])assert.ok(vocab.words.includes(phrase));
   const first=await say('演示甲给小猫夹菜','one');
   assert.equal(first.correctedText,'演示甲给小猫加餐');

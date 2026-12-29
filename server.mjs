@@ -18,7 +18,7 @@ import {batteryDayStart,createBatteryAlerts} from './battery-alerts.mjs';
 import {neakasaControlRequest,neakasaMotionEntries,neakasaProfile} from './neakasa.mjs';
 import {xiaomiIsInfraredTv,xiaomiRemoteRequest} from './xiaomi.mjs';
 import {getXiaomiPlugUsage,getXiaomiPlugRecorderStatistics} from './xiaomi-plug-usage.mjs';
-import {cameraLiveFrame,dayMs,dayOffset,feedingPlan,localDay,mealRequest,mealTimeline,petkitControlAvailable,validDay} from './petkit.mjs';
+import {cameraLiveFrame,dayMs,dayOffset,feedingPlan,localDay,mealRequest,mealTimeline,petkitCameraProblem,petkitControlAvailable,PetkitStreamError,validDay} from './petkit.mjs';
 import {createPetkitLive,petkitLiveCookie,petkitLivePath} from './petkit-live.mjs';
 import {createPetkitAlbum,petkitThumbnail,servePetkitAsset} from './petkit-album.mjs';
 import {createPetkitAutoHighlights} from './petkit-auto-highlights.mjs';
@@ -1374,8 +1374,8 @@ const pendingPetkitCamera=new Map();
 const petkitLive=createPetkitLive({authorize(uid,device){
   const {profile,status}=petkitDevice(uid,device,'feeder');
   const {b}=currentCatalog(uid);
-  if(status!=='online'||!profile.camera?.available||profile.switches.camera?.on===false)
-    fail(409,'相机已关闭或暂不可用。');
+  const reason=petkitCameraProblem(status,profile,true);
+  if(reason)fail(409,reason);
   return {url:b.url,secret:b.secret,token:bridgeToken(b),supervisor:b.secret==='supervisor'&&addon,entity:profile.camera.entity};
 }});
 
@@ -1383,12 +1383,16 @@ async function petkitCamera(uid,device){
   const {profile,status}=petkitDevice(uid,device,'feeder');
   const {b}=currentCatalog(uid);
   const camera=profile.camera;
-  if(status!=='online'||!camera?.available||profile.switches.camera?.on===false)fail(409,'相机已关闭或暂不可用。');
+  const reason=petkitCameraProblem(status,profile);
+  if(reason)fail(409,reason);
   const key=b.url+'|'+camera.entity;
   if(!pendingPetkitCamera.has(key))pendingPetkitCamera.set(key,
     cameraLiveFrame(b.url,bridgeToken(b),b.secret==='supervisor'&&addon,camera.entity)
       .finally(()=>pendingPetkitCamera.delete(key)));
-  const image=await pendingPetkitCamera.get(key).catch(()=>fail(502,'暂时无法从实时流获取画面。请重试，或在 Home Assistant 查看直播。'));
+  const image=await pendingPetkitCamera.get(key).catch(error=>{
+    if(error instanceof PetkitStreamError)throw error;
+    fail(502,'暂时无法从实时流获取画面。请重试，或在 Home Assistant 查看直播。');
+  });
   const latest=petkitDevice(uid,device,'feeder').profile;
   if(currentCatalog(uid).b.secret!==b.secret||latest.camera?.entity!==camera.entity||latest.switches.camera?.on===false)
     fail(409,'相机状态已更新，请重试。');
@@ -1504,9 +1508,9 @@ const server=http.createServer(async(req,res)=>{
     }finally{res.off('close',cancel);}
   }
   if(post&&path==='/api/petkit-live/stop'){
-    petkitLive.stop(sessionHash,p.id);
+    const reason=petkitLive.stop(sessionHash,p.id);
     res.setHeader('Set-Cookie',petkitLiveCookie(p.id,'',p.secure===true||req.socket.encrypted));
-    return send(200,{ok:true});
+    return send(200,{ok:true,...(reason&&{reason})});
   }
   if(media&&!post){
     const entry=petkitDevice(uid,Number(media[1]),'feeder');

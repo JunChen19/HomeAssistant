@@ -1,6 +1,7 @@
 import {amount,voiceAliasMatches} from './voice.mjs';
 import {miHelp} from './voice-mi.mjs';
 import {petHelp} from './voice-pets.mjs';
+import {petkitCameraProblem} from './petkit.mjs';
 import {rockHelp} from './voice-rock.mjs';
 
 const clean=s=>s.normalize('NFKC').replace(/[\s，,。！？!?、]/gu,'').replace(/^(?:请问|请|麻烦|帮我|请帮我)+/u,'');
@@ -36,8 +37,7 @@ const pages=[
   ['detail','设备详情',/设备详情|设备页面|详情页/,()=>true],
 ];
 function pageReady(kind,d){
-  if((kind==='camera'||kind==='pet_live')&&(d.status!=='online'||!d.petkit.camera.available||d.petkit.switches?.camera?.on===false))
-    return '相机已关闭、离线或暂不可用。请先检查设备。';
+  if(kind==='camera'||kind==='pet_live')return petkitCameraProblem(d.status,d.petkit,kind==='pet_live');
   if(kind==='map'&&d.status!=='online')return '扫地机离线或状态未知，暂时无法读取地图。';
 }
 function pick(devices,field,extra={}){
@@ -66,7 +66,7 @@ function deviceGuide(d){
   const examples=examplesFor(d);
   const views=pages.filter(([kind,,,supports])=>!['pet_highlight_sync','pet_highlight_status'].includes(kind)&&supports(d)).map(([,title])=>'打开'+d.name+title);
   const media=feeder(d)?[
-    ...(hasCamera(d)?['看'+d.name+'实时视频']:[]),
+    ...(hasCamera(d)?['看'+d.name+'实时视频','重试'+d.name+'直播']:[]),
     '看'+d.name+'进食视频','查看'+d.name+'的小佩每日精彩','查询'+d.name+'的每日精彩同步状态',
     '看'+d.name+'宠物视频','查询'+d.name+'的小佩成片',
   ]:[];
@@ -172,16 +172,20 @@ export function pageVoice({text,devices,previous,canOpenPetkitApp=false,autoHigh
   // Do not substitute the only authorized camera for a different named room/device.
   if(!found&&kind!=='plan'){
     const extra=intent.replace(page[2],'').replace(/(?:打开|跳转到|跳转|进入|带我去|给我|查询|查看|看看|看下|看一下|看|播放|(?:我|已)?(?:制作|生成)(?:好|完成)的?|一下|我想|我要|能不能|可以|请|帮我|的|页面|一张|今天|今日|昨天|昨日|最近|吧|吗|清扫|扫地|机器人|小佩|石头|喂食器|相机|摄像头|影像|设备|实时|视频|回放)/gu,'');
-    if(extra)return {reply:'请说出已授权的完整设备名和要查看的页面。'};
+    // Keep retry and this feeder synonym local to viewing live video.
+    const liveRequest=kind==='pet_live'&&/^(?:重试|重连|重新连接)?$/u.test(extra.replace('喂食机',''));
+    if(extra&&!liveRequest)return {reply:'请说出已授权的完整设备名和要查看的页面。'};
   }
   const named=unique(aliases);
-  found??=(named.length?named:devices).filter(supports);
+  found=(found??(named.length?named:devices)).filter(supports);
   if(!found.length)return {reply:'已授权的对应设备没有提供'+title+'。请检查设备页面和语音授权。'};
   if(found.length>1)return pick(found,'viewPick',{kind,...(day&&{day})});
   const d=found[0],error=pageReady(kind,d);
   if(error)return {reply:error};
   if(kind==='pet_highlight_status')return replyHighlightStatus(d,autoHighlightsFor?.(d.id));
-  const note={camera:'打开后获取一帧画面，可手动刷新。',pet_live:'跳转后尝试连接直播。',pet_highlights:'相册会显示已导入的小佩原版。',
+  const note={camera:'打开后获取一帧画面，可手动刷新。',
+    pet_live:d.petkit?.camera?.available?'跳转后尝试连接直播。':'Home Assistant 显示相机暂不可用，跳转后将重试直播。',
+    pet_highlights:'相册会显示已导入的小佩原版。',
     pet_highlight_list:'如 Home Assistant 提供查询入口，请在相册点击「查询小佩成片」。',
     pet_highlight_sync:'如果相册提供同步，请先点击「查询小佩成片」，再对可用记录点击「同步原版」。',
     plan:'请在页面核对并保存，当前没有修改计划。'}[kind]||'';

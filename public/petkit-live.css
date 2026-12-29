@@ -14,6 +14,17 @@
   margin: 0 0 8px;
   font-size: 13px;
 }
+.pet-camera-card .pet-warning {
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  font-size: 14px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+.petkit-live-status.pet-warning ~ .petkit-live-actions button {
+  flex: 1;
+}
 .petkit-live-actions {
   display: flex;
   flex-wrap: wrap;

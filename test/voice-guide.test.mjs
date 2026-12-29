@@ -118,16 +118,63 @@ test('Petkit media phrases confirm fixed destinations and require the right devi
     assert.equal(pageVoice({text:'确认',devices:[],previous:ask.state}).navigate,undefined);
     if(kind==='pet_highlights')assert.match(ask.reply,/已导入的小佩原版/);
   }
-  const offline={...feeder,status:'offline'};
-  const disabled={...feeder,petkit:{...feeder.petkit,switches:{camera:{on:false}}}};
-  const live=pageVoice({text:'看实时视频',devices});
-  for(const unavailable of [offline,disabled]){
-    assert.match(pageVoice({text:'确认',devices:[unavailable],previous:live.state}).reply,/相机已关闭、离线或暂不可用/);
-    assert.equal(pageVoice({text:'看实时视频',devices:[unavailable]}).state,undefined);
-    assert.ok(pageVoice({text:'看进食视频',devices:[unavailable]}).state);
-  }
   for(const text of ['不要看实时视频','别制作每日精彩','看书房粮机进食视频','关闭直播']){
     assert.equal(pageVoice({text,devices}).state,undefined);
+  }
+});
+test('retrying a feeder live view asks for confirmation and rechecks camera access',()=>{
+  const guide=guideVoice({text:'粮机操作手册',devices});
+  const retry='重试演示粮机直播';
+  assert.ok(guide.examples.includes(retry));
+  const missing={...feeder,petkit:{...feeder.petkit,camera:null}};
+  assert.ok(!guideVoice({text:'粮机操作手册',devices:[missing]}).examples.includes(retry));
+  for(const text of [retry,'重试直播','请重试喂食机实时视频','重新连接小佩喂食机的直播','喂食机直播重试一下']){
+    const ask=pageVoice({text,devices});
+    assert.deepEqual(ask.choices,['确认跳转','取消']);
+    assert.equal(ask.navigate,undefined);
+    const confirm=(devices,text='确认跳转')=>pageVoice({text,devices,previous:ask.state});
+    assert.deepEqual(confirm(devices).navigate,{kind:'pet_live',device:1});
+    assert.equal(confirm(devices,'取消')?.navigate,undefined);
+    assert.equal(confirm([{...feeder,sourceKey:'different'}]).navigate,undefined);
+    for(const changed of [[],[missing]]){
+      assert.equal(confirm(changed).navigate,undefined);
+      assert.equal(pageVoice({text,devices:changed}).state,undefined);
+    }
+  }
+  for(const text of ['不要重试直播','重试书房喂食机实时视频','重试进食视频','重试直播然后加餐']){
+    assert.equal(pageVoice({text,devices}).state,undefined);
+  }
+  const pick=pageVoice({text:'重试直播',devices:[feeder,{...feeder,id:2,name:'另一台'}]});
+  assert.equal(pageVoice({text:'第一台',devices:[missing],previous:pick.state}).state,undefined);
+});
+test('only live viewing can retry a camera marked unavailable, after confirmation and revalidation',()=>{
+  const retryable={...feeder,petkit:{...feeder.petkit,camera:{available:false,retryable:true},switches:{camera:{on:true}}}};
+  const live=pageVoice({text:'重试直播',devices:[retryable]});
+  assert.equal(live.navigate,undefined);
+  assert.deepEqual(live.choices,['确认跳转','取消']);
+  assert.match(live.reply,/相机暂不可用.*重试直播/);
+  const confirm=(devices,previous=live.state)=>pageVoice({text:'确认跳转',devices,previous});
+  assert.deepEqual(confirm([retryable]).navigate,{kind:'pet_live',device:1});
+  assert.equal(confirm([]).navigate,undefined);
+  assert.equal(confirm([{...retryable,sourceKey:'different'}]).navigate,undefined);
+  const frame=pageVoice({text:'打开实时画面',devices});
+  assert.equal(pageVoice({text:'打开实时画面',devices:[retryable]}).state,undefined);
+  assert.equal(confirm([retryable],frame.state).navigate,undefined);
+  for(const [device,reason] of [
+    [{...retryable,status:'offline'},/已离线/],
+    [{...retryable,status:'unknown'},/无法确认喂食器状态/],
+    [{...retryable,petkit:{...retryable.petkit,stale:true}},/无法确认喂食器状态/],
+    [{...retryable,petkit:{...retryable.petkit,switches:{camera:{on:false}}}},/相机已关闭/],
+    [{...retryable,petkit:{...retryable.petkit,switches:{camera:{on:null}}}},/相机暂不可用/],
+    [{...retryable,petkit:{...retryable.petkit,camera:{available:false,retryable:false}}},/Home Assistant.*相机暂不可用/],
+  ]){
+    const devices=[device];
+    for(const result of [pageVoice({text:'重试直播',devices}),confirm(devices)]){
+      assert.match(result.reply,reason);
+      assert.equal(result.state,undefined);
+      assert.equal(result.navigate,undefined);
+    }
+    assert.ok(pageVoice({text:'看进食视频',devices}).state);
   }
 });
 test('requests to make highlights point to the Petkit app without starting work or navigation',()=>{

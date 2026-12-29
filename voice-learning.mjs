@@ -155,6 +155,9 @@ export function createVoiceLearning(db) {
       if(devices.some(d=>d.petkit?.kind==='feeder')){
         for(const word of ['加餐','给小猫加餐','喂猫','猫粮','出粮','一号仓','二号仓','两仓各一份','下一顿','停止出粮'])add(word);
       }
+      if(devices.some(d=>d.petkit?.kind==='feeder'&&d.petkit.camera)){
+        for(const word of ['看实时视频','重试直播','重试喂食机实时视频'])add(word);
+      }
       for (const device of devices) {
         add(device.name);
         for (const alias of device.aliases) add(alias);

@@ -6,7 +6,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {tmpdir} from 'node:os';
 import {basename,dirname,join,resolve} from 'node:path';
 import {copyFile,mkdir,mkdtemp,readFile,rm,utimes} from 'node:fs/promises';
-import {feedingPlan,localDay,mealRequest,mealTimeline,nextMeal,petkitProfile} from '../petkit.mjs';
+import {feedingPlan,localDay,mealRequest,mealTimeline,nextMeal,petkitCameraProblem,petkitProfile,readCameraAsset} from '../petkit.mjs';
 import {createPetkitAlbum,servePetkitAsset} from '../petkit-album.mjs';
 
 test('Petkit profiles use registry keys and retain exact dual-hopper plan and capabilities',()=>{
@@ -60,6 +60,45 @@ test('Petkit profiles use registry keys and retain exact dual-hopper plan and ca
   assert.equal(fountain.resetFilter.available,true);
   assert.equal(fountain.running,true);
   assert.equal(petkitProfile({model:'Eversweet Max Cordless'},entities,states).kind,'fountain');
+});
+
+test('only an online feeder with an enabled, stream-capable camera can retry an unavailable stream',()=>{
+  const entries=['camera.preview','switch.camera'].map(entity_id=>({entity_id,translation_key:'camera'}));
+  const states=new Map(),profile=()=>petkitProfile({model_id:'D4SH'},entries,states);
+  const preview={state:'unavailable',attributes:{supported_features:2}};
+  states.set('camera.preview',preview);
+  states.set('switch.camera',{state:'on'});
+  const canRetry=profile();
+  assert.equal(canRetry.camera.retryable,true);
+  assert.equal(petkitCameraProblem('online',canRetry,true),undefined);
+  assert.match(petkitCameraProblem('online',canRetry),/相机暂不可用/);
+  assert.match(petkitCameraProblem('offline',canRetry,true),/离线/);
+  assert.match(petkitCameraProblem('unknown',canRetry,true),/同步设备/);
+  assert.match(petkitCameraProblem('online',{...canRetry,stale:true},true),/同步设备/);
+  for(const item of [{state:'unknown',attributes:preview.attributes},{state:'unavailable'},
+    {state:'unavailable',attributes:{supported_features:1}},
+    {state:'unavailable',attributes:{supported_features:2,restored:true}},undefined]){
+    states.set('camera.preview',item);
+    assert.equal(profile().camera.retryable,false);
+    assert.match(petkitCameraProblem('online',profile(),true),/相机暂不可用/);
+  }
+  states.set('camera.preview',preview);
+  for(const state of ['off','unknown','unavailable']){
+    states.set('switch.camera',{state});
+    assert.equal(profile().camera.retryable,false);
+    assert.ok(petkitCameraProblem('online',profile(),true));
+  }
+  states.delete('switch.camera');
+  assert.equal(profile().camera.retryable,false);
+  preview.state='idle';
+  assert.equal(petkitCameraProblem('online',profile(),true),undefined);
+});
+
+test('a stream that never sends its first segment reports a safe upstream timeout',async()=>{
+  const signal=AbortSignal.abort(new DOMException('private upstream details','TimeoutError'));
+  await assert.rejects(readCameraAsset('http://localhost/','test','master_playlist.m3u8',signal),{
+    status:504,message:'等待 Home Assistant 提供首段直播画面超时，请检查小佩集成和相机状态。',
+  });
 });
 
 const command=process.env.NEST_TEST_FFMPEG||'ffmpeg';

@@ -117,13 +117,21 @@ export function petkitProfile(device,entries,states){
   if(kind==='feeder'){
     const plan=feedingPlan(state('switch','feeding_schedule'));
     const haDevice=typeof device.id==='string'&&/^[a-f0-9]{32}$/.test(device.id)?device.id:null;
+    const camera=action('camera','camera');
+    if(camera){
+      // The integration may mark a stalled stream unavailable even though
+      // camera/stream still works. Require HA's CameraEntityFeature.STREAM.
+      const current=states.get(camera.entity),features=current?.attributes?.supported_features;
+      camera.retryable=current?.state==='unavailable'&&current.attributes?.restored!==true&&
+        Number.isSafeInteger(features)&&features>0&&Boolean(features&2)&&switches.camera?.on===true;
+    }
     const settings=Object.fromEntries(Object.entries(feederSettings).flatMap(([id,key])=>{
       const target=action('select',key),item=states.get(target?.entity);
       const option=item&&listControls(item).find(row=>row.key==='option');
       return option?[[id,{...target,value:option.value,choices:option.choices}]]:[];
     }));
     return {kind,...alarms,haDevice,plan,mediaId:plan?.mediaId||null,next:nextMeal(plan),
-      camera:action('camera','camera'),switches,feeding:on('binary_sensor','feeding'),eating:on('binary_sensor','eating'),
+      camera,switches,feeding:on('binary_sensor','feeding'),eating:on('binary_sensor','eating'),
       hoppers:[1,2].map(i=>({low:on('binary_sensor','food_level_'+i,'food_level_hopper_'+(i===1?'one':'two')),
         total:n('total_dispensed_hopper_'+i),planned:n('total_planned_hopper_'+i),manual:n('manual_dispensed_hopper_'+i),
         feed:action('text','manual_feed_dual_h'+i)})),
@@ -158,6 +166,33 @@ export function mealRequest(kind,payload,plan){
     data:{device_id,...(row&&{key}),hour,minute,values,weekdays:[...new Set(weekdays)],label}};
 }
 
+export function petkitCameraProblem(status,profile,live=false){
+  if(status==='offline')return '喂食器已离线，请检查电源和网络。';
+  if(status!=='online'||profile.stale)return '暂时无法确认喂食器状态，请同步设备。';
+  if(profile.switches?.camera?.on===false)return '相机已关闭，请先打开喂食器的相机开关。';
+  if(!profile.camera)return 'Home Assistant 未提供喂食器相机。';
+  if(!profile.camera.available&&!(live&&profile.camera.retryable&&profile.switches?.camera?.on===true))
+    return 'Home Assistant 中的喂食器相机暂不可用。';
+}
+
+// Only these local messages may be sent to a player. HA errors can include
+// entity names, stream URLs, credentials or other details of the household.
+export class PetkitStreamError extends Error{
+  constructor(message,status=502){super(message);this.status=status;}
+}
+
+function streamRefusal(error){
+  if(error?.code==='unauthorized')return 'Home Assistant 未授权访问喂食器相机。';
+  if(error?.code==='unknown_command')return 'Home Assistant 不支持相机直播请求。';
+  if(error?.message==='Timeout getting stream source')return 'Home Assistant 获取相机视频源超时。';
+  switch(error?.translation_key){
+    case 'camera_off':return 'Home Assistant 报告相机已关闭。';
+    case 'camera_not_found':return 'Home Assistant 未找到喂食器相机，请同步设备。';
+    case 'stream_not_supported':return 'Home Assistant 无法为这台相机提供 HLS 直播。';
+    default:return 'Home Assistant 未能启动直播，请检查小佩集成和相机状态。';
+  }
+}
+
 export function cameraStreamPath(base,token,supervisor,entity,signal){
   if(signal?.aborted)return Promise.reject(signal.reason);
   const endpoint=new URL(base+(supervisor?'/websocket':'/api/websocket'));
@@ -165,60 +200,92 @@ export function cameraStreamPath(base,token,supervisor,entity,signal){
   return new Promise((resolve,reject)=>{
     const socket=new WebSocket(endpoint);
     let done=false;
-    const close=(value)=>{
+    const close=(value,error)=>{
       if(done)return;
       done=true;
       clearTimeout(timer);
       signal?.removeEventListener('abort',cancel);
       socket.close();
-      if(value)resolve(value);
-      else reject(Error('HA camera stream unavailable'));
+      if(error)reject(error);
+      else resolve(value);
     };
-    const cancel=()=>close();
-    const timer=setTimeout(()=>close(),12000);
+    const fail=(message,status)=>close(null,new PetkitStreamError(message,status));
+    const cancel=()=>close(null,signal.reason);
+    const timer=setTimeout(()=>fail('等待 Home Assistant 返回相机直播地址超时。',504),12000);
     signal?.addEventListener('abort',cancel,{once:true});
-    socket.addEventListener('error',()=>close());
-    socket.addEventListener('close',()=>close());
+    socket.addEventListener('error',()=>fail('无法连接 Home Assistant 相机服务。'));
+    socket.addEventListener('close',()=>fail('Home Assistant 在启动直播时断开了连接。'));
     socket.addEventListener('message',event=>{
       try{
         const message=JSON.parse(event.data);
         if(message.type==='auth_required')socket.send(JSON.stringify({type:'auth',access_token:token}));
-        if(message.type==='auth_invalid')close();
+        if(message.type==='auth_invalid')fail('Home Assistant 身份验证失败，请检查连接授权。');
         if(message.type==='auth_ok')socket.send(JSON.stringify({id:1,type:'camera/stream',entity_id:entity,format:'hls'}));
-        if(message.type==='result'&&message.id===1)
-          close(message.success&&/^\/api\/hls\/[a-f0-9]{1,128}\/(?:master_)?playlist\.m3u8$/.test(message.result?.url)?message.result.url:null);
-      }catch{close();}
+        if(message.type==='result'&&message.id===1){
+          if(!message.success)return fail(streamRefusal(message.error));
+          const path=message.result?.url;
+          if(typeof path!=='string'||!/^\/api\/hls\/[a-f0-9]{1,128}\/(?:master_)?playlist\.m3u8$/.test(path))
+            return fail('Home Assistant 返回的直播地址格式不受支持。');
+          close(path);
+        }
+      }catch{fail('无法解析 Home Assistant 的相机响应。');}
     });
   });
 }
 
-export async function cameraLiveFrame(base,token,supervisor,entity,ffmpeg=process.env.NEST_TEST_FFMPEG||'ffmpeg'){
-  const endpoint=await cameraStreamPath(base,token,supervisor,entity);
-  const streamDir=endpoint.slice(0,endpoint.lastIndexOf('/')+1);
-  const signal=AbortSignal.timeout(18000);
-  async function read(file,max){
-    const response=await fetch(base+streamDir+file,{headers:{Authorization:'Bearer '+token},redirect:'error',signal});
-    if(!response.ok||!response.body){await response.body?.cancel();throw Error('HA HLS unavailable');}
+export async function readCameraAsset(directory,token,file,signal,query=''){
+  const playlist=file.endsWith('.m3u8'),init=file==='init.mp4';
+  const label=playlist?'直播清单':init?'视频初始化数据':'直播片段';
+  const max=playlist?128*1024:init?512*1024:12*1024*1024;
+  try{
+    const response=await fetch(directory+file+query,{headers:{Authorization:'Bearer '+token},redirect:'error',signal});
+    if(!response.ok){
+      await response.body?.cancel();
+      const {status}=response;
+      if(status===401||status===403)throw new PetkitStreamError('Home Assistant 拒绝访问相机直播，请检查授权。');
+      if(status===404&&file==='master_playlist.m3u8')
+        throw new PetkitStreamError('Home Assistant 未提供相机直播流（404），请检查小佩集成和相机状态。',404);
+      if(status===404)throw new PetkitStreamError('Home Assistant 未提供'+label+'（404）。',404);
+      if(status===400&&query)throw new PetkitStreamError('Home Assistant 暂不支持请求的直播片段。',400);
+      throw new PetkitStreamError('Home Assistant 读取'+label+'失败（'+status+'）。');
+    }
     const parts=[];
     let size=0;
-    for await(const part of response.body){
+    for await(const part of response.body||[]){
       size+=part.length;
-      if(size>max)throw Error('HA HLS asset too large');
+      if(size>max)throw new PetkitStreamError('Home Assistant 返回的'+label+'过大。');
       parts.push(part);
     }
+    if(!size)throw new PetkitStreamError('Home Assistant 返回的'+label+'为空。');
     return Buffer.concat(parts,size);
+  }catch(error){
+    if(error instanceof PetkitStreamError)throw error;
+    if(signal.reason?.name==='TimeoutError'){
+      if(file==='master_playlist.m3u8')
+        throw new PetkitStreamError('等待 Home Assistant 提供首段直播画面超时，请检查小佩集成和相机状态。',504);
+      throw new PetkitStreamError('等待 Home Assistant 返回'+label+'超时。',504);
+    }
+    if(signal.aborted)throw signal.reason;
+    throw new PetkitStreamError('读取'+label+'时与 Home Assistant 的连接中断。');
   }
+}
+
+export async function cameraLiveFrame(base,token,supervisor,entity,ffmpeg=process.env.NEST_TEST_FFMPEG||'ffmpeg'){
+  const endpoint=await cameraStreamPath(base,token,supervisor,entity);
+  const directory=base+endpoint.slice(0,endpoint.lastIndexOf('/')+1);
+  const signal=AbortSignal.timeout(18000);
+  const read=file=>readCameraAsset(directory,token,file,signal);
   // The master playlist waits for the stream to produce its first complete segment.
-  await read('master_playlist.m3u8',128*1024);
-  const playlist=(await read('playlist.m3u8',128*1024)).toString();
+  await read('master_playlist.m3u8');
+  const playlist=(await read('playlist.m3u8')).toString();
   let segment;
   for(const line of playlist.split(/\r?\n/)){
     const complete=/^(?:\.\/)?(segment\/\d+\.m4s)$/.exec(line);
     const independent=/^#EXT-X-PART:[^\r\n]*URI="(?:\.\/)?(segment\/\d+\.\d+\.m4s)",INDEPENDENT=YES$/.exec(line);
     if(complete||independent)segment=(complete||independent)[1];
   }
-  if(!segment)throw Error('HA current segment unavailable');
-  const parts=await Promise.all([read('init.mp4',512*1024),read(segment,12*1024*1024)]);
+  if(!segment)throw new PetkitStreamError('Home Assistant 的直播清单中还没有可用画面。');
+  const parts=await Promise.all([read('init.mp4'),read(segment)]);
   const job=runFile(ffmpeg,['-hide_banner','-loglevel','error','-f','mp4','-i','pipe:0','-map','0:v:0','-frames:v','1',
     '-vf',"scale='min(960,iw)':-2",'-c:v','mjpeg','-threads','1','-f','image2pipe','pipe:1'],
     {encoding:'buffer',maxBuffer:2*1024*1024,timeout:7000,windowsHide:true});

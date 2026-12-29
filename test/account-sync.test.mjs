@@ -497,7 +497,7 @@ test('PETKIT routes validate both hoppers, the feeding schedule, camera and foun
  };
  const plan=add('feeder','switch.plan','feeding_schedule','on',{device_id:123456,schedule:[],capabilities:{today_skip:true}});
  const camera=add('feeder','switch.camera','camera','on');
- add('feeder','camera.preview','camera','idle');
+ const cameraEntity=add('feeder','camera.preview','camera','idle',{supported_features:2});
  const sensitivity=add('feeder','select.eat_sensitivity','eat_detection_sensitivity','Low',{options:['Low','Mid','High']});
  add('feeder','button.replenished','food_replenished','unknown');
  add('feeder','button.sound','play_sound','unknown');
@@ -524,7 +524,7 @@ test('PETKIT routes validate both hoppers, the feeding schedule, camera and foun
      streams.set(id,[media.subarray(0,offset),media.subarray(offset)]);
    }catch(error){if(error.code!=='ENOENT')throw error;}
  }
- let activeStream='a',foreignPlaylist=false,assetRedirect=false;
+ let activeStream='a',foreignPlaylist=false,assetRedirect=false,missingStream=false;
  const liveRequests=[];
  let stalledAsset;
  const ha=createServer(async(req,res)=>{
@@ -539,6 +539,7 @@ test('PETKIT routes validate both hoppers, the feeding schedule, camera and foun
    if(live&&streams.has(live[1])){
      liveRequests.push(req.url);
      const [init,segment]=streams.get(live[1]);
+     if(missingStream)return send(404,{error:'private upstream details '+token});
      if(live[2]==='master_playlist.m3u8')return res.end('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=100000\nplaylist.m3u8\n');
      if(live[2]==='playlist.m3u8'&&foreignPlaylist)return res.end('#EXTM3U\n#EXT-X-MAP:URI="https://example.invalid/init.mp4"\n');
      if(live[2]==='playlist.m3u8')return res.end(live[1]==='a'?'#EXTM3U\n#EXTINF:0.5,\n./segment/4.m4s\n':
@@ -661,13 +662,39 @@ test('PETKIT routes validate both hoppers, the feeding schedule, camera and foun
 
    assert.equal((await call('petkit-live/start',{device:fountain.id})).status,404);
    assert.equal((await call('petkit-live/start',{device:feeder.id},'')).status,401);
+   const other=(await call('login',{name:'pet-test',password})).data.token;
+   const beforeRetry=commands.length;
+   cameraEntity.state='unavailable';
+   const synced=await call('sync',{});
+   const preview=synced.data.devices.find(d=>d.id===feeder.id).petkit.camera;
+   assert.equal(preview.available,false);
+   assert.equal(preview.retryable,true);
+   assert.equal((await call('petkit-camera',{device:feeder.id})).status,409);
+   activeStream='invalid';
+   const malformed=await call('petkit-live/start',{device:feeder.id});
+   assert.equal(malformed.status,502);
+   assert.deepEqual(malformed.data,{error:'Home Assistant 返回的直播地址格式不受支持。'});
+   activeStream='a';
+   missingStream=true;
+   const blocked=await call('petkit-live/start',{device:feeder.id});
+   assert.equal(blocked.status,200);
+   const blockedId=blocked.data.id;
+   const unavailable=await fetch(`${base}/api/petkit-live/${blockedId}/master_playlist.m3u8`,
+     {headers:{Cookie:blocked.cookie.split(';')[0]}});
+   assert.equal(unavailable.status,404);
+   const reason='Home Assistant 未提供相机直播流（404），请检查小佩集成和相机状态。';
+   assert.deepEqual(await unavailable.json(),{error:reason});
+   assert.deepEqual((await call('petkit-live/stop',{id:blockedId},other)).data,{ok:true});
+   assert.deepEqual((await call('petkit-live/stop',{id:blockedId})).data,{ok:true,reason});
+   assert.deepEqual((await call('petkit-live/stop',{id:blockedId})).data,{ok:true});
+   missingStream=false;
    const opened=await call('petkit-live/start',{device:feeder.id});
    assert.equal(opened.status,200);
    const {id}=opened.data;
+   assert.notEqual(id,blockedId);
    assert.deepEqual(Object.keys(opened.data),['id']);
    assert.match(opened.cookie,new RegExp('^nest_live_'+id+'=[a-f0-9]{32}; Max-Age=7200; HttpOnly; SameSite=Strict$'));
    const cookie=opened.cookie.split(';')[0];
-   const other=(await call('login',{name:'pet-test',password})).data.token;
    const path=`${base}/api/petkit-live/${id}/`;
    const play=(file,headers={Cookie:cookie})=>fetch(path+file,{headers});
    assert.equal((await play('master_playlist.m3u8',{})).status,401);
@@ -677,6 +704,9 @@ test('PETKIT routes validate both hoppers, the feeding schedule, camera and foun
    assert.equal(master.status,200);
    assert.equal(master.headers.get('cache-control'),'private, no-store');
    assert.match(await master.text(),/\nplaylist\.m3u8\n$/);
+   assert.equal(commands.length,beforeRetry);
+   cameraEntity.state='idle';
+   await call('sync',{});
    assert.equal((await play('playlist.m3u8?_HLS_msn=4&_HLS_part=0')).status,200);
    assert.equal(liveRequests.at(-1),'/api/hls/a/playlist.m3u8?_HLS_msn=4&_HLS_part=0');
    const beforeInvalid=liveRequests.length;
@@ -693,11 +723,12 @@ test('PETKIT routes validate both hoppers, the feeding schedule, camera and foun
    assetRedirect=true;
    assert.equal((await play('segment/5.m4s')).status,502);
    assetRedirect=false;
+   assert.equal((await play('segment/5.m4s')).status,200);
    const stalled=play('segment/6.m4s');
    for(let index=0;!stalledAsset&&index<25;index++)await delay(12);
    assert.ok(stalledAsset);
    const dropped=once(stalledAsset,'close');
-   assert.equal((await call('petkit-live/stop',{id})).status,200);
+   assert.deepEqual((await call('petkit-live/stop',{id})).data,{ok:true});
    await dropped;
    assert.equal((await stalled).status,404);
    assert.equal((await play('playlist.m3u8')).status,401);
@@ -720,7 +751,9 @@ test('PETKIT routes validate both hoppers, the feeding schedule, camera and foun
  }
  assert.equal((await action(feeder,{action:'switch',key:'camera',value:false})).data.confirmed,true);
  assert.equal(camera.state,'off');assert.equal((await call('petkit-camera',{device:feeder.id})).status,409);
- assert.equal((await call('petkit-live/start',{device:feeder.id})).status,409);
+ const disabled=await call('petkit-live/start',{device:feeder.id});
+ assert.equal(disabled.status,409);
+ assert.match(disabled.data.error,/相机已关闭/);
  assert.equal((await action(feeder,{action:'switch',key:'indicatorLight',value:false})).data.confirmed,true);
  assert.equal(feederLight.state,'off');
  const setting={action:'setting',key:'eatSensitivity',value:'High'};
