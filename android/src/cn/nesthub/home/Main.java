@@ -274,7 +274,7 @@ public class Main extends Activity {
                 }
                 int status=503;String body="{\"error\":\"无法连接家庭服务器，请检查地址、网络和证书。\"}";boolean start=false;
                 try{
-                    if(!(method.equals("GET")&&path.matches("home|voice/settings|voice/learning")||method.equals("POST")&&path.matches("login|logout|bridge|sync|control|home-layout|device-map|device-name|device-visibility|petkit-action|petkit-care|petkit-camera|petkit-live/(start|stop)|petkit-album|petkit-highlights(/sync)?|washer-history|voice/command|voice/habits/reset|voice/settings|voice/learning/remove|voice/unsupported/status")))throw new IOException();
+                    if(!(method.equals("GET")&&path.matches("home|alert-email|voice/settings|voice/learning")||method.equals("POST")&&path.matches("login|logout|alert-email|bridge|sync|control|home-layout|device-map|device-name|device-visibility|petkit-action|petkit-care|petkit-camera|petkit-live/(start|stop)|petkit-album|petkit-highlights(/sync)?|washer-history|voice/command|voice/habits/reset|voice/settings|voice/learning/remove|voice/unsupported/status")))throw new IOException();
                     JSONObject payload=new JSONObject(raw),auth=Local.auth(Main.this);
                     String server=path.equals("login")?Net.address(payload.getString("server")):auth.getString("server");
                     payload.remove("server");

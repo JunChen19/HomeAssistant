@@ -1,6 +1,6 @@
 # 栖家 NestHub
 
-栖家把 Home Assistant 已接入的家庭设备、状态和告警汇总到一个界面。网页和 Android 客户端共用同一套家庭账号、设备清单和历史。当前源码为项目 **0.1.35**，HAOS 和 Android 的安装版本均为 **1.4.34**。
+栖家把 Home Assistant 已接入的家庭设备、状态和告警汇总到一个界面。网页和 Android 客户端共用同一套家庭账号、设备清单和历史。当前源码为项目 **0.1.36**，HAOS 和 Android 的安装版本均为 **1.4.35**。
 
 ## 最新页面预览
 
@@ -29,13 +29,13 @@
 - [登录](docs/previews/landscape/login.png) · [小屏设备列表](docs/previews/landscape/devices-compact.png) · [重命名](docs/previews/landscape/device-name.png) · [记录](docs/previews/landscape/history.png) · [设置](docs/previews/landscape/settings.png)
 - [米家除湿机](docs/previews/landscape/dehumidifier.png) · [插座](docs/previews/landscape/plug.png) · [离线设备](docs/previews/landscape/offline.png) · [Neakasa 猫砂盆](docs/previews/landscape/neakasa.png) · [石头清扫](docs/previews/landscape/vacuum.png) · [石头洗护](docs/previews/landscape/washer.png)
 - [小佩喂食器](docs/previews/landscape/petkit-feeder.png) · [饮水机](docs/previews/landscape/petkit-fountain.png) · [影像相册](docs/previews/landscape/petkit-album.png) · [事件照片示意](docs/previews/landscape/petkit-photo.png) · [Android 视频回放与保存到相册（测试图）](docs/previews/landscape/android-player.png)
-- [语音查询](docs/previews/landscape/voice.png) · [语音设置](docs/previews/landscape/voice-settings.png) · [Android 上划取消](docs/previews/landscape/voice-cancel.png) · [Android 设置](docs/previews/landscape/android-settings.png) · [Android 横屏更新页（模拟 1.4.32）](docs/previews/landscape/android-update.png)
+- [语音查询](docs/previews/landscape/voice.png) · [语音设置](docs/previews/landscape/voice-settings.png) · [Android 上划取消](docs/previews/landscape/voice-cancel.png) · [Android 设置（模拟客户端）](docs/previews/landscape/android-settings.png) · [Android 横屏更新页（模拟 1.4.32）](docs/previews/landscape/android-update.png)
 
 ### 手机竖屏
 
 | 总览 | 设备清单 | 设置 |
 | --- | --- | --- |
-| <img src="docs/previews/overview.png" alt="全屋总览和设备状态" width="234"> | <img src="docs/previews/devices.png" alt="按型号展示的设备缩略图和状态摘要" width="234"> | <img src="docs/previews/settings.png" alt="设置中的演示账号和品牌授权" width="234"> |
+| <img src="docs/previews/overview.png" alt="全屋总览和设备状态" width="234"> | <img src="docs/previews/devices.png" alt="按型号展示的设备缩略图和状态摘要" width="234"> | <img src="docs/previews/settings.png" alt="设置中的设备告警邮件、演示账号和品牌授权" width="234"> |
 
 [查看最近动态中的洗护和清扫记录](docs/previews/recent-activity.png) · [查看从总览直达猫砂盆详情](docs/previews/attention-detail.png) · [查看电量告警记录预览](docs/previews/battery-alert-history.png)
 
@@ -120,6 +120,28 @@
 
 Neakasa 猫砂余量 **≤60%** 时显示「猫砂不足」，有效读数超过 60% 时解除百分比提醒。余量未知时不按零处理。设备单独上报的异常仍按对应信号显示。百分比提醒用于总览、设备摘要和语音查询，不新增手机推送，也不改变下方电池告警阈值。
 
+### 设备告警邮件
+
+在栖家 App 或网页的「设置 → 设备告警邮件」填写一个收件邮箱，点「保存邮箱」。同一家庭账号共用这个地址。点「修改邮箱」可换地址，也可点「移除邮箱」并确认停收。邮箱在家庭服务器上加密保存，设置页默认只显示部分地址。邮件和手机通知相互独立，关闭 App 后家庭服务器仍会监测。
+
+| 修改收件邮箱 | 语音确认跳转 |
+| --- | --- |
+| <img src="docs/previews/alert-email.png" alt="编辑收件邮箱、保存或移除" width="234"> | <img src="docs/previews/voice-email.png" alt="语音询问是否前往设备告警邮件设置" width="234"> |
+
+**首次启用需要配置发件服务。** 在 Home Assistant 的「设置 → 应用 → 栖家设备监控 → 配置」填写下表，保存后重启栖家应用。使用邮箱服务商提供的 SMTP 参数。页内显示「待配置」时可以先保存收件邮箱，配置完成前不会发送邮件。请勿把授权码写入仓库或发给语音助手。
+
+| HAOS 配置项 | 独立服务环境变量 | 填写内容 |
+| --- | --- | --- |
+| `smtp_host` | `NEST_SMTP_HOST` | 发件服务器主机名 |
+| `smtp_port` | `NEST_SMTP_PORT` | 默认 465，直接使用 TLS。其他端口如 587 必须支持 STARTTLS |
+| `smtp_user` | `NEST_SMTP_USER` | 发件账号，通常为完整邮箱地址 |
+| `smtp_password` | `NEST_SMTP_PASSWORD` | 发件账号的 SMTP 授权码或应用专用密码 |
+| `smtp_from` | `NEST_SMTP_FROM` | 可选的发件邮箱，默认使用发件账号。账号不是邮箱地址时须填写 |
+
+服务端在**新触发设备告警**时发送设备名称、异常类型和北京时间，包括小佩分仓缺粮、饮水机缺水、Neakasa 集便仓满、石头水箱异常、米家上报的故障和达到下方条件的低电量告警。具体项目取决于 Home Assistant 实际提供的监控信号。持续异常不会因重复轮询反复发信，明确恢复后再次异常会重新提醒。未知读数、数据源断开、恢复记录、作业结束、电池每日复提醒和仅在页面提示的状态不发邮件。启用时不补发历史记录。
+
+未成功提交的邮件依次间隔约 1、5、30 分钟重试。异常已解除、监控被移除、变更或移除收件邮箱时会取消对应待发邮件，已经交给邮件服务的邮件无法撤回。超过 24 小时的提醒不再发送。重新进入设置页可查看最近的提交结果，「邮件服务已接收」表示 SMTP 已受理，实际收件请检查邮箱和垃圾邮件夹。
+
 ### 电池电量告警
 
 栖家自动监控 Home Assistant 提供的有效电量百分比，例如小佩双子星的备用电池、MAX2 饮水机和石头扫地机电量。米家、Neakasa 和其他设备按已接入集成实际提供的电池数据识别。仅提供明确低电量信号的设备按该信号判断。小佩双子星插电时集成可能暂停上报备用电池电量，栖家会等到读到有效电量后再确认是否恢复。
@@ -184,6 +206,7 @@ Android 相册未导入当天原版时，可点「打开小佩 App」进入手�
 | 想做的事 | 可以这样说 |
 | --- | --- |
 | 运行与异常 | 哪些设备正在工作、哪些设备需要处理、洗衣机怎么样了。只查询已授权且未隐藏的设备。 |
+| 告警邮箱 | 设置告警邮箱、修改收件邮箱、关闭邮件提醒。确认后进入设置页，地址和停收都由你在页面确认，语音不会代填或播报邮箱。 |
 | 最近作业 | 最近有哪些设备完成了工作？播报过去 24 小时内已授权且未隐藏设备的最近三条作业记录。 |
 | 取暖和温控 | 打开取暖器、把取暖器调到24度、取暖器现在开着吗、关闭取暖器 |
 | 米家家电 | 查询电源和当前设定，按手册调整风向、模式、窗帘位置、音量或使用电视红外按键 |
@@ -255,7 +278,7 @@ node scripts/check-android-update.mjs --version '<目标版本>' --published-dir
 
 ### 本地开发
 
-需要 Node.js 24。以下是 PowerShell 中的本地启动示例，请按环境设置自己的测试密码。
+需要 Node.js 24。首次运行时用 `npm ci` 安装邮件依赖。以下是 PowerShell 中的本地启动示例，请按环境设置自己的测试密码。
 
 ```powershell
 $env:NEST_USER = 'demo'
@@ -291,7 +314,8 @@ macOS 上使用 [`android/build-macos.sh`](android/build-macos.sh) 构建同签�
 
 | 版本 | 新增与变更 |
 | --- | --- |
-| **项目 0.1.35 / 安装 1.4.34** | 小佩喂食器实时视频显示失败原因，相机暂不可用或播放失败时可在原处重试。支持语音确认后重连直播。 |
+| **项目 0.1.36 / 安装 1.4.35** | 新设备告警可通过邮件提醒。支持在设置中保存、修改或移除收件邮箱，语音确认后直达编辑页。 |
+| 项目 0.1.35 / 安装 1.4.34 | 小佩喂食器实时视频显示失败原因，相机暂不可用或播放失败时可在原处重试。支持语音确认后重连直播。 |
 | 项目 0.1.34 / 安装 1.4.33 | 全屋总览中石头耗材余时、已清扫面积等最多显示一位小数，区分耗材到期与缺少读数。支持在 HAOS 只读挂载中校验暂存和生效的 Android 安装包。 |
 | 项目 0.1.33 / 安装 1.4.32 | 总览新增 2.5D 全屋布局、工作动画、区域放大、俯视与夜景。点按查看设备读数，拖动摆放后同一账号同步位置。语音可查询全屋状态，确认后进入布局或编辑页。 |
 | 项目 0.1.32 / 安装 1.4.31 | 手机横屏改用左侧导航，总览分栏展示动态和设备状态。适配设备详情、小佩影像、记录、设置和语音输入。Android 转屏保留当前页面，横屏回放将操作放在画面右侧，更新页缩紧间距。 |

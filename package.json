@@ -1,0 +1,7 @@
+{
+  "name": "nesthub",
+  "private": true,
+  "dependencies": {
+    "nodemailer": "11.4.1"
+  }
+}

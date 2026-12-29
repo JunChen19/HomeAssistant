@@ -157,6 +157,10 @@ async function sendVoiceTurn(text, alternatives=[], fromCapture=false) {
   const conversation = voiceConversation;
   text = text?.trim();
   if (!conversation || conversation.pending || conversation.capture || !text) return;
+  if ([text, ...alternatives].some(value => /[@＠]|艾特/u.test(value))) {
+    text = '邮箱地址已隐藏';
+    alternatives = [];
+  }
   if (text.length > 240) return showVoiceCaptureStatus('指令过长，请分开说。');
   const originPage = voicePage;
   const turn = {text};
@@ -201,9 +205,15 @@ async function sendVoiceTurn(text, alternatives=[], fromCapture=false) {
 
 // Only navigate to local, known views. A late response must never reopen a dismissed conversation.
 async function openVoiceDestination({kind,device:id,day}, conversation, originPage) {
-  if(kind==='home_layout'||kind==='home_layout_edit'){
+  if(kind==='home_layout'||kind==='home_layout_edit'||kind==='alert_email'){
     if(document.hidden||!voicePage||voicePage!==originPage||conversation!==voiceConversation)return;
     closeVoiceConversation(false);
+    if(kind==='alert_email'){
+      tab='设置';
+      detail=0;
+      draw();
+      return focusAlertEmail();
+    }
     return openHomeLayout(kind==='home_layout_edit');
   }
   if(kind==='petkit_app'){

@@ -15,6 +15,8 @@ const canceledPageRequest=/不要|不用|别|取消|不想|不看|不打开|不�
 const highlightCreation=/(?:制作|生成|合成)(?!好|完成)|做(?:一[个份段]|[个份]|一下)|做(?=(?:今天的?|昨天的?|小佩)?每日精彩)/;
 const highlightHelp='请在小佩 App 制作「每日精彩」。制作完成后可在小佩 App 播放和下载。';
 const confirmPageRequest=/^(?:确认跳转|跳转|打开|确认|确定|好的?|是的|可以|嗯)$/;
+const emailHelp='说“设置告警邮箱”“修改收件邮箱”或“关闭邮件提醒”，确认跳转后在页面操作。请勿说出邮箱地址。';
+const emailSetting=/^(?:我想|我要|如何|怎么)?(?:打开|进入|跳转到|查看|查询|看看|设置|修改|更改|更换|绑定|添加|删除|移除|清空|关闭|关掉|停用|开启|启用)?(?:一下)?(?:我的|当前|家庭|账号|用户)?(?:设备)?(?:异常|故障)?(?:告警|报警|通知|提醒)?的?(?:收件|电子)?(?:邮箱|邮件)(?:地址|通知|提醒|告警)?(?:设置|是什么|是多少|页面|吗)?$/;
 // Keep these intents distinct from both the vacuum's map and spoken status queries.
 const showLayout=/^(?:我想|我要)?(?:(?:打开|进入|跳转到|查看|看看|看一下|看)?(?:(?:全屋|全家|家庭|家里|我家)的?(?:设备)?(?:布局图?|户型图|地图|总览)|户型图)|(?:查看|看看|看一下)全屋的?设备)(?:页面)?$/;
 const editLayout=/^(?:我想|我要)?(?:打开|进入)?(?:编辑|调整|修改)(?:(?:全屋|家庭|家里)的?)?(?:设备)?(?:布局|摆放位置|摆放)(?:页面)?$/;
@@ -98,13 +100,13 @@ export function guideVoice({text,devices,previous}){
   const general=/^(?:你是谁(?:啊|呀|呢)?|你叫什么(?:名字)?|介绍一下你自己|你是干什么的|你能做些什么|我能做什么|你可以做什么事|你(?:都)?(?:能|可以|会)(?:帮我)?(?:做|干|操作|控制)?(?:点|些)?(?:什么|啥|哪些设备)(?:呢|啊)?|(?:我)?(?:可以|能)让你(?:做|干)什么|我可以让你做什么|你有(?:哪些|什么)功能|(?:语音助手)?(?:操作手册|使用说明|使用帮助|帮助|怎么用)|有哪些指令|怎么使用你|你能帮我干嘛|你能做什么事情|你会什么|你能干嘛|你都有什么功能|你可以帮我什么)$/u.test(s);
   const specific=/(?:怎么|如何)(?:使用|操作|控制|用|调节|开关)|(?:能|可以|支持|有)(?:做|干|执行|用|进行)?(?:什么|哪些)(?:功能|操作|指令)|(?:可以|能)(?:做|干)什么(?:呢|啊)?$|(?:操作手册|使用说明|使用帮助|怎么用|有哪些指令)$/u.test(s);
   if(!general&&!specific)return null;
-  if(!devices.length)return {reply:intro+'请在“设置 → 语音助手 → 设置”选择设备并保存，再问“我可以如何操作取暖器”。'};
+  if(!devices.length)return {reply:intro+'请在“设置 → 语音助手 → 设置”选择设备并保存，再问“我可以如何操作取暖器”。\n'+emailHelp};
   if(!general){
     const found=unique(voiceAliasMatches(s,devices));
     if(found.length===1)return deviceGuide(found[0]);
     if(found.length>1)return pick(found,'guidePick');
   }
-  const reply=(general?intro:'没有匹配到已授权设备。')+'\n\n问状态，可以说“查看全屋设备状态”“家里哪些设备正在工作”“哪些设备需要处理”“家里有哪些离线设备”或“低电量告警”。\n看户型，可以说“打开全屋布局”“查看全屋设备”或“编辑布局”。请在页面拖动设备并保存。\n查作业记录，可以问“最近有哪些设备完成了工作？”\n查用法，可以问“我可以如何操作'+devices[0].name+'？”\n需要看画面、地图或记录时，我会先问你是否跳转。\n\n选择设备或说出序号查看用法。查看手册不会执行操作。';
+  const reply=(general?intro:'没有匹配到已授权设备。')+'\n\n问状态，可以说“查看全屋设备状态”“家里哪些设备正在工作”“哪些设备需要处理”“家里有哪些离线设备”或“低电量告警”。\n看户型，可以说“打开全屋布局”“查看全屋设备”或“编辑布局”。请在页面拖动设备并保存。\n查作业记录，可以问“最近有哪些设备完成了工作？”\n'+emailHelp+'\n查用法，可以问“我可以如何操作'+devices[0].name+'？”\n需要看画面、地图或记录时，我会先问你是否跳转。\n\n选择设备或说出序号查看用法。查看手册不会执行操作。';
   return {...pick(devices,'guidePick'),reply,speech:reply};
 }
 
@@ -116,6 +118,15 @@ function kindOfSetting(s,kind){
 }
 export function pageVoice({text,devices,previous,canOpenPetkitApp=false,autoHighlightsFor}){
   const s=clean(text);
+  if(previous?.alertEmail&&confirmPageRequest.test(s))
+    return {reply:'请在「设置 → 设备告警邮件」核对收件邮箱。',navigate:{kind:'alert_email'}};
+  if(previous?.alertEmail&&/^(?:别|不|不要|不用|取消)(?:跳转|打开|进入)?$/.test(s))return {reply:'已取消页面请求。'};
+  if(emailSetting.test(s))
+    return {reply:'是否跳转到「设备告警邮件」？请在页面保存收件邮箱。要关闭提醒，请点「移除邮箱」并确认。',
+      choices:['确认跳转','取消'],followUp:true,state:{alertEmail:true}};
+  // Keep addresses and unsupported mail requests out of device control and cloud fallback.
+  if(/@|艾特|邮箱地址已隐藏/.test(s)||/邮箱|邮件/.test(s)&&!voiceAliasMatches(s,devices).some(({alias})=>/邮箱|邮件/.test(alias)))
+    return {reply:canceledPageRequest.test(s)?'已取消页面请求。':'语音助手无法代填或播报邮箱。'+emailHelp};
   if(typeof previous?.layoutEdit==='boolean'&&confirmPageRequest.test(s)){
     if(!devices.length)return {reply:'设备授权已变化，请重新说明。'};
     return previous.layoutEdit?

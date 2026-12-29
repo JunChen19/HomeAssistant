@@ -154,6 +154,13 @@ html:has(.voice-settings[open]){overflow:hidden}
 .device-name-dialog .actions{justify-content:flex-end}
 .device-name-dialog .actions button{min-height:44px;margin:0}
 .device-name-dialog [role=status]:empty{margin:0}
+[data-alert-email] .email-address{margin-top:10px}
+[data-alert-email] .email-address strong{font-size:15px;overflow-wrap:anywhere}
+[data-alert-email] .email-address button{flex:none}
+[data-alert-email] .email-warning{margin-top:6px;color:#87491f}
+[data-alert-email] fieldset{margin:0;padding:0;border:0;min-width:0}
+[data-alert-email] .actions button{margin:0;min-height:44px}
+[data-alert-email] [role=status]:not(:empty){margin-top:8px}
 .filters{display:flex;gap:8px}
 .filters button{flex:0 1 80px;min-width:0;min-height:44px;padding-inline:4px;white-space:nowrap}
 

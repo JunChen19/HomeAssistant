@@ -322,6 +322,15 @@ export function discover(registry,states){
     const sourceConfigs=(d.config_entries||[]).map(id=>configEntries.get(id)).filter(config=>config?.domain===source);
     const enabled=!d.disabled_by&&(!sourceConfigs.length||sourceConfigs.some(config=>config.state==='loaded'&&!config.disabled_by));
     const monitoringEntries=activeEntries.filter(e=>!configEntries.get(e.config_entry_id)?.disabled_by);
+    // Keep an existing incident open while the integration is disabled or
+    // the device explicitly reports offline, even if a cached bit changes.
+    const paused=!enabled||offline||source==='petkit'&&monitoringEntries.some(e=>
+      e.translation_key==='device_status'&&states.get(e.entity_id)?.state==='offline');
+    const rules=entries.map(e=>{
+      const rule=alarmFor(source,e,states.get(e.entity_id));
+      if(rule&&(paused||!monitoringEntries.includes(e)))rule.paused=true;
+      return rule;
+    }).filter(Boolean);
     const tasks=enabled?taskSignals(source,monitoringEntries,states,roborock,washer):[];
     const batteryAlert=enabled&&batteryAlertFor(source,monitoringEntries,states,petkit?.kind,offline);
     // Keep the display model and legacy image key for older clients. Some
@@ -336,7 +345,7 @@ export function discover(registry,states){
       status:available?'online':offline?'offline':readings.length||controls.some(c=>c.remote)?'unknown':details?.online===true?'online':'inventory',
       readings,controls,...(roborock&&{roborock}),...(washer&&{washer}),...(petkit&&{petkit}),...(neakasa&&{neakasa}),...(xiaomi&&{xiaomi}),
       ...(batteryAlert&&{batteryAlert}),
-      tasks,rules:entries.map(e=>alarmFor(source,e,states.get(e.entity_id))).filter(Boolean)});
+      tasks,rules});
   }
   for(const d of cloud.values()){
     if(typeof d.id!=='string'||!d.id)continue;

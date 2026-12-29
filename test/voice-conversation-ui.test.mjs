@@ -106,3 +106,43 @@ test('layout navigation only opens a confirmed view for the active foreground co
   assert.equal(run('voicePage'),undefined);
   assert.deepEqual(calls,[false,true]);
 });
+
+test('email addresses in the command or recognition alternatives stay out of voice history and requests',async()=>{
+  const calls=[];
+  const context=createContext({
+    window:{},crypto:webcrypto,
+    api(path,payload){calls.push(payload);return {reply:'请在设置页填写。'};},
+    refreshVisible(){},
+  });
+  const run=script=>runInContext(script,context);
+  run(source);
+  run("voiceConversation={id:voiceId(),turns:[],draft:'',followUp:false}");
+  await run("sendVoiceTurn('邮箱改为 demo@example.org')");
+  await run("sendVoiceTurn('修改收件邮箱',['邮箱改为 demo＠example.org'])");
+  assert.equal(calls.length,2);
+  for(const payload of calls){
+    assert.equal(payload.text,'邮箱地址已隐藏');
+    assert.equal(payload.alternatives,undefined);
+  }
+  assert.doesNotMatch(run('JSON.stringify(voiceConversation.turns)'),/demo|example\.org/);
+});
+
+test('email page navigation only focuses the form for the active foreground conversation',async()=>{
+  const calls=[];
+  const context=createContext({
+    window:{},document:{hidden:false},tab:'总览',detail:4,
+    draw(){calls.push('draw');},focusAlertEmail(){calls.push('focus');},
+  });
+  const run=script=>runInContext(script,context);
+  run(source);
+  run('cancelVoiceCapture=()=>{};voicePage={close(){},remove(){}};voiceConversation={};');
+  await run("openVoiceDestination({kind:'alert_email'},voiceConversation,{})");
+  await run("openVoiceDestination({kind:'alert_email'},{},voicePage)");
+  await run("document.hidden=true;openVoiceDestination({kind:'alert_email'},voiceConversation,voicePage)");
+  assert.deepEqual(calls,[]);
+  await run("document.hidden=false;openVoiceDestination({kind:'alert_email'},voiceConversation,voicePage)");
+  assert.equal(run('voicePage'),undefined);
+  assert.equal(context.tab,'设置');
+  assert.equal(context.detail,0);
+  assert.deepEqual(calls,['draw','focus']);
+});

@@ -51,6 +51,135 @@ function websocket(server,token,getResponse){
   });
 }
 
+test('device alarm emails follow the signed-in account and leave Android events intact',async t=>{
+ const folder=mkdtempSync(join(tmpdir(),'nesthub-email-'));
+ const password=randomBytes(18).toString('hex'),secret=randomBytes(24).toString('hex');
+ const preload=join(folder,'mail.mjs'),sent=join(folder,'messages.jsonl');
+ writeFileSync(sent,'');
+ // Only replace the transport in the child. Discovery, polling, settings and delivery still use the server.
+ writeFileSync(preload,`import {registerHooks} from 'node:module';
+ import {appendFileSync} from 'node:fs';
+ registerHooks({resolve(name,context,next){
+   return name==='nodemailer'?{shortCircuit:true,url:import.meta.url}:next(name,context);
+ }});
+ export function createTransport(){
+   return {async sendMail({to,subject,text}){
+     appendFileSync(${JSON.stringify(sent)},JSON.stringify({to,subject,text})+'\\n');
+     return {accepted:[to],rejected:[]};
+   }};
+ }
+ export default {createTransport};`);
+ const messages=()=>readFileSync(sent,'utf8').split('\n').filter(Boolean).map(line=>JSON.parse(line));
+ const food={entity_id:'binary_sensor.food',state:'unavailable',attributes:{}};
+ const water={entity_id:'binary_sensor.water',state:'on',attributes:{restored:true}};
+ const feeder={entity_id:'sensor.feeder',state:'offline',attributes:{}};
+ let online=true,loaded=true;
+ const ha=createServer((req,res)=>{
+   const ok=online&&req.url==='/api/states'&&req.headers.authorization==='Bearer '+secret;
+   res.writeHead(ok?200:503,{'Content-Type':'application/json'});
+   res.end(JSON.stringify(ok?[food,water,feeder]:{}));
+ });
+ websocket(ha,secret,type=>({
+   'config_entries/get':[{entry_id:'pets',domain:'petkit',state:loaded?'loaded':'not_loaded'}],
+   'config/area_registry/list':[],
+   'config/device_registry/list':[
+     {id:'feeder',name:'演示喂食机',model:'D4SH',config_entries:['pets']},
+     {id:'fountain',name:'演示饮水机',model:'CTW3',config_entries:['pets']},
+   ],
+   'config/entity_registry/list':[
+     {device_id:'feeder',platform:'petkit',entity_id:food.entity_id,translation_key:'food_level_1'},
+     {device_id:'feeder',platform:'petkit',entity_id:feeder.entity_id,translation_key:'device_status'},
+     {device_id:'fountain',platform:'petkit',entity_id:water.entity_id,translation_key:'lack_warning'},
+   ],
+ })[type]);
+ ha.listen(0,'127.0.0.1');await once(ha,'listening');
+ let child,base;
+ async function stop(){
+   if(child&&child.exitCode===null&&!child.killed){const done=once(child,'exit');child.kill();await done;}
+ }
+ t.after(async()=>{
+   await stop();ha.closeAllConnections();ha.close();rmSync(folder,{recursive:true,force:true});
+ });
+ async function start(name,smtp={}){
+   child=spawn(process.execPath,['--import',pathToFileURL(preload).href,fileURLToPath(new URL('../server.mjs',import.meta.url))],{
+     env:{PORT:'0',HUB_HOST:'127.0.0.1',NEST_USER:name,NEST_PASSWORD:password,DATA_DIR:folder,POLL_MS:'300000',...smtp},
+     stdio:['ignore','pipe','inherit'],
+   });
+   const [line]=await once(child.stdout,'data');
+   base='http://127.0.0.1:'+line.toString().trim().split(' ').pop()+'/api/';
+   return (await api('login','',{name,password})).token;
+ }
+ async function api(route,token,body,status=200){
+   const res=await fetch(base+route,{method:body===undefined?'GET':'POST',signal:AbortSignal.timeout(6000),
+     headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)});
+   const data=await res.json();
+   assert.equal(res.status,status,JSON.stringify(data));
+   return data;
+ }
+ const address='pets+home@example.test',changed='new@example.test';
+ const owner=await start('owner');
+ const settings=(body,status)=>api('alert-email',owner,body,status);
+ await api('alert-email','',undefined,401);
+ await api('alert-email','',{email:address},401);
+ assert.deepEqual(await settings(),{email:'',configured:false,lastStatus:'',lastAt:null});
+ assert.equal((await settings({email:address})).configured,false);
+ for(const email of [null,'no-address','a@example.test,b@example.test','a@example.test\r\nBcc: b@example.test']){
+   await settings({email},400);
+ }
+ assert.equal((await settings()).email,address);
+ await stop();
+ const other=await start('other',{NEST_SMTP_HOST:'smtp.example.test',NEST_SMTP_USER:'sender@example.test',NEST_SMTP_PASSWORD:password});
+ assert.deepEqual(await api('alert-email',other),{email:'',configured:true,lastStatus:'',lastAt:null});
+ await api('alert-email',other,{email:'other@example.test'});
+ assert.deepEqual(await settings(),{email:address,configured:true,lastStatus:'',lastAt:null});
+ const sync=async()=>{await delay(2);return api('sync',owner,{});};
+ async function checkMail(count,to,pattern){
+   for(let i=0;i<120;i++){
+     const status=await settings();
+     if(status.lastStatus==='sent'&&messages().length>=count){
+       assert.ok(status.lastAt>0);
+       assert.equal(messages().length,count);
+       const mail=messages().at(-1);
+       assert.equal(mail.to,to);
+       assert.match(mail.subject+' '+mail.text,pattern);
+       return;
+     }
+     await delay(50);
+   }
+   assert.fail('Timed out waiting for alarm email '+count);
+ }
+ await api('bridge',owner,{url:'http://127.0.0.1:'+ha.address().port,token:secret});
+ const initial=await sync();
+ assert.equal(initial.rules.length,2);
+ assert.deepEqual(initial.events,[]);
+ assert.ok(!JSON.stringify(initial).includes(address));
+ food.state='on';water.attributes={};water.state='unknown';
+ assert.deepEqual((await sync()).events,[]);
+ feeder.state='online';
+ await sync();await checkMail(1,address,/1 号粮仓缺粮/);
+ loaded=false;food.state='off';
+ assert.equal((await sync()).rules.find(r=>r.entity===food.entity_id).active,1);
+ loaded=true;
+ food.state='unavailable';await sync();
+ food.state='on';await sync();
+ online=false;await sync();
+ online=true;await sync();
+ water.state='on';await sync();
+ await checkMail(2,address,/饮水机缺水/);
+ food.state='off';water.state='off';await sync();
+ assert.equal((await settings({email:changed})).email,changed);
+ food.state='on';await sync();
+ await checkMail(3,changed,/1 号粮仓缺粮/);
+ assert.equal((await settings({email:''})).email,'');
+ water.state='on';await sync();
+ const {events}=await api('updates?after=0',owner);
+ assert.deepEqual(events.map(event=>event.kind),['alarm','offline','recovery','alarm','recovery','recovery','alarm','alarm']);
+ assert.match(events.at(-1).title,/饮水机缺水/);
+ assert.equal((await settings()).email,'');
+ assert.equal((await api('alert-email',other)).email,'other@example.test');
+ assert.deepEqual(messages().map(mail=>mail.to),[address,address,changed]);
+});
+
 test('battery alerts confirm sustained readings and deliver one Beijing-time reminder through the phone API',async t=>{
  const folder=mkdtempSync(join(tmpdir(),'nesthub-battery-'));
  const password=randomBytes(18).toString('hex'), secret=randomBytes(24).toString('hex');
@@ -1456,6 +1585,8 @@ test('the shared Android page groups devices, opens brand authorization in setti
  const elements=new Map(['#app','nav','.toast'].map(id=>[id,{innerHTML:'',querySelector:()=>null,querySelectorAll:()=>[]}]));
  const listeners=new Map(), requests=[];
  const app=elements.get('#app');
+ const emailCard={dataset:{},isConnected:true,querySelector:()=>({}),replaceWith(){}};
+ app.querySelector=selector=>selector==='[data-alert-email]'&&app.innerHTML.includes('data-alert-email')?emailCard:null;
  const power={key:'power',label:'电源',kind:'power',value:false,canTurnOn:true,canTurnOff:true};
  const group={entity:'switch.test',name:'主开关',available:true,operations:[power]};
  const dock={id:9,key:'roborock:sample-dock',name:'测试基座',image:'vacuum',source:'roborock',status:'online',roborock:{kind:'dock'},
@@ -1487,7 +1618,9 @@ test('the shared Android page groups devices, opens brand authorization in setti
        const input=JSON.parse(raw);
        requests.push({path,method,input});
        queueMicrotask(()=>{
-         if(path==='control'){
+         if(path==='alert-email'){
+           window.nestReply(id,200,{email:'demo@example.test',configured:true,lastStatus:'',lastAt:null});
+         }else if(path==='control'){
            if(input.device===7)power.value=input.value;
            window.nestReply(id,200,{home:structuredClone(home),confirmed:true});
          }else if(path==='washer-history'){
@@ -1530,6 +1663,10 @@ test('the shared Android page groups devices, opens brand authorization in setti
  assert.match(app.innerHTML,/data-tab="设置" data-brands>连接品牌/);
  await click({tab:'设置'},['data-brands']);
  checkNavigation('设置');
+ await setImmediate();
+ assert.deepEqual(requests.at(-1),{path:'alert-email',method:'GET',input:{}});
+ assert.match(emailCard.innerHTML,/d\*\*\*@example\.test/);
+ assert.doesNotMatch(emailCard.innerHTML,/demo@example/);
  assert.ok(scrolledToAuthorization);
  assert.equal(Array.from(app.innerHTML.matchAll(/data-authorize=/g)).length,4);
  await click({authorize:'roborock'});

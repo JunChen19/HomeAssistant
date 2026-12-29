@@ -15,6 +15,29 @@ test('identity and guide work without devices or a cloud key',()=>{
   assert.equal(detail.navigate,undefined);
   assert.equal(guideVoice({text:'打开粮机实时画面',devices}),null);
 });
+test('alert email settings are an account page and never a spoken update',()=>{
+  for(const scope of [[],devices]){
+    const guide=guideVoice({text:'操作手册',devices:scope});
+    for(const text of ['设置告警邮箱','修改收件邮箱','关闭邮件提醒'])assert.ok(guide.reply.includes(text));
+    for(const text of ['设置告警邮箱','修改收件邮箱','关闭邮件提醒','移除邮箱','请帮我设置设备异常通知邮箱','我的邮箱是什么','打开设备告警邮件设置']){
+      const ask=pageVoice({text,devices:scope});
+      assert.equal(ask.navigate,undefined);
+      assert.deepEqual(ask.choices,['确认跳转','取消']);
+      assert.match(ask.reply,/页面.*保存/);
+      const confirm=text=>pageVoice({text,devices:scope,previous:ask.state});
+      assert.deepEqual(confirm('确认跳转').navigate,{kind:'alert_email'});
+      assert.equal(confirm('取消')?.navigate,undefined);
+      assert.equal(confirm('不跳转')?.navigate,undefined);
+    }
+    for(const text of ['不要打开告警邮箱','明天再设置邮箱','邮箱改为 demo@example.org','打开邮箱然后加餐','发一封邮件']){
+      const result=pageVoice({text,devices:scope});
+      assert.equal(result.state,undefined);
+      assert.equal(result.navigate,undefined);
+      assert.doesNotMatch(result.reply,/demo@example/);
+    }
+  }
+  assert.equal(pageVoice({text:'关闭邮箱灯',devices:[{id:2,name:'邮箱灯',aliases:['邮箱灯']}]}),null);
+});
 test('whole-home views require confirmation and never replace the cleaning map or spoken status',()=>{
   const vacuum={...feeder,roborock:{kind:'vacuum',map:{}}};
   for(const [text,kind] of [

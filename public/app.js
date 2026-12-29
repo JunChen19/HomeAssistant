@@ -1,6 +1,6 @@
 'use strict';
 const app=document.querySelector('#app'),nav=document.querySelector('nav'),native=window.NestAndroid;
-const appVersion='0.1.35';
+const appVersion='0.1.36';
 let homeLayout=null;
 const nativeVoice=['voiceInfo','voicePress','voiceRelease','voiceCancel','voiceSpeak'].every(name=>typeof native?.[name]==='function');
 let session=native?native.account():sessionStorage.getItem('nest.name'),data=null,tab='总览',detail=0,filter='',timer,seq=0,working=false;
@@ -54,6 +54,7 @@ function navBar(){
    '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="'+path+'"/></svg>'+name+'</button>').join('');
 }
 function loginPage(){
+ alertEmailWrite=null;
  closeVoiceSettings(false);
  closeDeviceName(false);
  showNavigation(false);
@@ -320,6 +321,7 @@ function settings(){
  const b=data.bridge;
  return '<div class="settings-layout"><div><h1>家庭设置</h1><div class="card"><strong>当前账号 · '+esc(session)+'</strong><div class="sub">同一家庭账号的设备、授权和记录由家庭服务器统一管理。</div></div>'+
  (native?.updateInfo?'<section class="card" id="app-update"><h3>应用更新</h3><div class="sub" data-update-version></div><p class="info" role="status"></p><button data-update>检查更新</button></section>':'')+
+ '<section class="card" data-alert-email aria-label="设备告警邮件"></section>'+
  '<section class="card row between"><h3>语音助手</h3><button type="button" data-open-voice-settings aria-haspopup="dialog" aria-label="语音助手设置">设置</button></section>'+
  (native?'<section class="card"><h3>手机通知</h3><p class="info">'+esc(native.pushStatus())+'</p><div class="pushrow"><button data-push>开启接收</button><button data-stop>暂停接收</button><button data-test>测试通知</button></div></section>':'')+
  '</div><div class="settings-sources">'+brandAuthorization()+
@@ -467,6 +469,7 @@ function draw(){if(!session)return loginPage();navBar();if(!data)return;
  const open=current?.roborock?new Set(Array.from(app.querySelectorAll('[data-roborock-panel][open]'),node=>node.dataset.roborockPanel)):null;
  const openHome=new Set(Array.from(app.querySelectorAll('[data-home-device-panel][open]'),node=>node.dataset.homeDevicePanel));
  const previousPet=app.querySelector('.pet-detail');
+ const previousEmail=tab==='设置'&&app.querySelector('[data-alert-email]');
  const openPet=current?.petkit&&Number(previousPet?.dataset.forDevice)===current.id?
    new Set(Array.from(previousPet.querySelectorAll('[data-pet-panel][open]'),node=>node.dataset.petPanel)):null;
  if(typeof petkitLive!=='undefined')petkitLive.detach();
@@ -478,7 +481,12 @@ function draw(){if(!session)return loginPage();navBar();if(!data)return;
  app.innerHTML=errors.filter(Boolean).map(e=>'<p class="error">'+esc(e)+'</p>').join('')+
   (tab==='总览'?overview():tab==='设备'?devicesView(open,openHome):tab==='记录'?'<h1>设备记录</h1><div class="history">'+historyRows(data.events)+'</div>':settings());
  showVoiceControls(tab==='总览');
- if(tab==='设置')window.nestUpdateChanged();
+ if(tab==='设置'){
+   window.nestUpdateChanged();
+   const card=app.querySelector('[data-alert-email]');
+   if(previousEmail)card.replaceWith(previousEmail);
+   else void loadAlertEmail(card);
+ }
  updateRoborockMap(current);
  if(typeof petkitLive!=='undefined')petkitLive.mount(app.querySelector('[data-petkit-live-slot]'),current?.id);
  if(current?.petkit){

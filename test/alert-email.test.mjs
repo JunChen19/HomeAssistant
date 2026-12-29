@@ -1,0 +1,112 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {createAlertEmail,smtpSender} from '../alert-email.mjs';
+
+function fixture(t,send){
+  const db=new DatabaseSync(':memory:');
+  t.after(()=>db.close());
+  db.exec(`PRAGMA foreign_keys=ON;
+    CREATE TABLE users(id INTEGER PRIMARY KEY);
+    INSERT INTO users VALUES (1),(2);
+    CREATE TABLE events(id INTEGER PRIMARY KEY AUTOINCREMENT,uid,rule,kind,title,message,time)`);
+  let at=Date.parse('2026-01-02T03:04:05+08:00');
+  const start=()=>createAlertEmail(db,{send,now:()=>at,encrypt:v=>Buffer.from(v).toString('base64'),
+    decrypt:v=>Buffer.from(v,'base64').toString()});
+  const mail=start();
+  const post=(kind='alarm',rule=1,uid=1)=>{
+    const {lastInsertRowid}=db.prepare('INSERT INTO events(uid,rule,kind,title,message,time) VALUES(?,?,?,?,?,?)')
+      .run(uid,rule,kind,'测试\r\n喂食器 · 缺粮','请检查设备。',at);
+    mail.observe(uid,rule,kind,lastInsertRowid);
+  };
+  return {mail,start,db,post,tick:ms=>at+=ms};
+}
+
+test('invalid mailboxes, missing SMTP credentials and partial configurations cannot enable sending',async t=>{
+  for(const options of [{},{smtp_host:'mail.example.test',smtp_user:'sender@example.test'},
+    {smtp_host:'mail.example.test',smtp_user:'sender@example.test',smtp_password:'demo',smtp_port:-1}]){
+    assert.equal(await smtpSender(options,{}),null);
+  }
+  const {mail,db,post}=fixture(t,null);
+  for(const value of [undefined,{},false,' ','a@b','a@-example.com','a@a..b','a..b@a.b',
+    '名@example.test','<a@example.test>','a@example.test\n','a@test.example;other@test.example',
+    'a'.repeat(65)+'@example.test','a@'+('abc.'.repeat(63))+'org']){
+    assert.throws(()=>mail.save(1,value),{status:400});
+  }
+  const email='demo+alerts@example.test';
+  assert.equal(mail.save(1,' '+email+' ').email,email);
+  assert.notEqual(db.prepare('SELECT address FROM alert_email').get().address,email);
+  post();
+  assert.equal(mail.settings(1).lastStatus,'');
+  assert.equal(db.prepare('SELECT count(*) n FROM alert_email_jobs').get().n,0);
+});
+
+test('queued events survive restart, roll back with monitoring, and stop retrying on recovery',async t=>{
+  const attempts=[];
+  const {mail,db,start,post,tick}=fixture(t,message=>{
+    attempts.push(message);
+    if(attempts.length<3)throw Error('SMTP error');
+  });
+  const a='first@example.test',b='other@example.test';
+  mail.save(1,a);
+  mail.save(2,b);
+  db.exec('BEGIN');post();db.exec('ROLLBACK');
+  for(const kind of ['recovery','reminder','offline','task_end'])post(kind);
+  await mail.flush();
+  assert.equal(attempts.length,0);
+  post('alarm',-1);
+  await mail.flush();
+  assert.equal(mail.settings(1).lastStatus,'pending');
+  assert.equal(mail.save(1,a).lastStatus,'pending');
+  const restarted=start();
+  tick(59999);await restarted.flush();
+  assert.equal(attempts.length,1);
+  tick(1);await restarted.flush();
+  assert.equal(attempts.length,2);
+  assert.ok(!/[\r\n]/.test(attempts[0].subject));
+  assert.match(attempts[0].text,/03:04:05/);
+  post('recovery',-1);
+  tick(300000);await restarted.flush();
+  assert.equal(attempts.length,2);
+  assert.equal(restarted.settings(1).lastStatus,'');
+  post('alarm',-1);post('alarm',1,2);
+  await restarted.flush();
+  assert.deepEqual(attempts.map(entry=>entry.to),[a,a,a,b]);
+  assert.equal(restarted.settings(1).lastStatus,'sent');
+  assert.equal(restarted.settings(2).lastStatus,'sent');
+});
+
+test('failed mail has bounded retries, no stale replay and no raw transport errors in settings',async t=>{
+  let count=0;
+  const {mail,post,tick}=fixture(t,async()=>{count++;throw Error('private response');});
+  mail.save(1,'demo@example.test');
+  post();
+  for(const delay of [0,60000,300000,1800000,3600000]){
+    tick(delay);await mail.flush();
+  }
+  assert.equal(count,4);
+  assert.equal(mail.settings(1).lastStatus,'failed');
+  assert.doesNotMatch(JSON.stringify(mail.settings(1)),/private/);
+  post();tick(86400001);await mail.flush();
+  assert.equal(count,4);
+});
+
+test('edits and removal cancel queued mail even during a send and suppress stale results',async t=>{
+  const attempts=[];
+  let release;
+  const sending=new Promise(resolve=>{release=resolve;});
+  const {mail,post,tick}=fixture(t,async message=>{attempts.push(message.to);await sending;throw Error();});
+  mail.save(1,'old@example.test');
+  post();post('alarm',2);
+  const first=mail.flush();
+  await mail.flush();
+  mail.save(1,'new@example.test');
+  release();
+  await first;
+  assert.equal(mail.settings(1).lastStatus,'');
+  post();await mail.flush();
+  mail.save(1,'');
+  tick(60000);await mail.flush();
+  assert.deepEqual(attempts,['old@example.test','new@example.test']);
+  assert.equal(mail.settings(1).lastStatus,'');
+});

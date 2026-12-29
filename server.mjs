@@ -15,6 +15,7 @@ import {listRoborockControls,roborockControlRequest} from './roborock.mjs';
 import {createWasherHistory} from './washer-history.mjs';
 import {createDeviceTasks} from './device-tasks.mjs';
 import {batteryDayStart,createBatteryAlerts} from './battery-alerts.mjs';
+import {createAlertEmail,smtpSender} from './alert-email.mjs';
 import {neakasaControlRequest,neakasaMotionEntries,neakasaProfile} from './neakasa.mjs';
 import {xiaomiIsInfraredTv,xiaomiRemoteRequest} from './xiaomi.mjs';
 import {getXiaomiPlugUsage,getXiaomiPlugRecorderStatistics} from './xiaomi-plug-usage.mjs';
@@ -83,6 +84,15 @@ function fail(status,message){throw Object.assign(new Error(message),{status});}
 function str(v,max=120){return typeof v==='string'&&v.trim().length>0&&v.length<=max;}
 const addon=process.env.NEST_HA_APP==='1';
 const options=addon?JSON.parse(readFileSync('/data/options.json','utf8')):{};
+const alertEmail=createAlertEmail(db,{encrypt,decrypt,send:await smtpSender(options),
+  isActive:(uid,rule)=>rule<0?
+    one('SELECT 1 FROM battery_alerts WHERE device=? AND opened IS NOT NULL',-rule):
+    one(`SELECT 1 FROM rules r LEFT JOIN discovered d ON d.device=r.device
+      WHERE r.uid=? AND r.id=? AND r.active=1 AND coalesce(d.listed,1)=1`,uid,rule)
+});
+function deliverAlerts(){
+  alertEmail.flush().catch(()=>console.error('Unable to process alert email queue.'));
+}
 const username=options.username||process.env.NEST_USER||'admin', pass=options.initial_password||process.env.NEST_PASSWORD;
 if(!one('SELECT id FROM users WHERE name=?',username)){
   if(!str(username,64)||!str(pass,200)||pass.length<10)throw Error('首次启动请设置 NEST_USER、NEST_PASSWORD（至少 10 位）。');
@@ -176,7 +186,8 @@ setTimeout(scanAlbum,10000).unref();
 const discoveryInterval=Math.max(1000,Number(process.env.DISCOVERY_MS)||60000);
 function wake(uid){for(const fn of waiters.get(uid)||[])fn();}
 function event(uid,rule,kind,title,message,time=now()){
-  run('INSERT INTO events(uid,rule,kind,title,message,time) VALUES(?,?,?,?,?,?)',uid,rule,kind,title,message,time);
+  const {lastInsertRowid}=run('INSERT INTO events(uid,rule,kind,title,message,time) VALUES(?,?,?,?,?,?)',uid,rule,kind,title,message,time);
+  alertEmail.observe(uid,rule,kind,lastInsertRowid);
 }
 function syncDevices(uid,result,states,checked){
   const washers=[];
@@ -258,6 +269,7 @@ async function poll(uid,force=false){
     const map=new Map(list.map(e=>[e.entity_id,e]));
     const checked=now();
     const previousSnapshot=snapshots.get(uid);
+    const paused=new Set();
     let snapshot=previousSnapshot, discoveryError='',washers=[];
     if(force||!snapshot||snapshot.checked<now()-discoveryInterval||snapshot.secret!==b.secret){
       try{
@@ -270,6 +282,7 @@ async function poll(uid,force=false){
     try{
       if(snapshot){
         const result=discover(snapshot.registry,map);
+        for(const device of result.devices)for(const rule of device.rules)if(rule.paused)paused.add(rule.entity);
         washers=syncDevices(uid,result,map,checked);
         const continuous=!b.error&&b.last_ok>0&&checked>=b.last_ok&&checked-b.last_ok<=interval+30000;
         batteryAlerts.observe(uid,checked,continuous);
@@ -288,7 +301,7 @@ async function poll(uid,force=false){
         LEFT JOIN discovered dd ON dd.device=r.device LEFT JOIN device_names n ON n.device=d.id WHERE r.uid=?`,uid)){
         if(r.listed===0){run('UPDATE rules SET available=0 WHERE id=?',r.id);continue;}
         const item=map.get(r.entity), state=item?.state??'unavailable';
-        const valid=!['unavailable','unknown',''].includes(state)&&(!r.bad||state===r.bad||state===r.good);
+        const valid=!paused.has(r.entity)&&isAvailable(item)&&item.attributes?.restored!==true&&(!r.bad||state===r.bad||state===r.good);
         let active=r.active;
         if(valid&&r.bad){
           active=Number(state===r.bad);
@@ -299,6 +312,7 @@ async function poll(uid,force=false){
       if(b.error)event(uid,null,'recovery','家庭数据源已恢复','设备监控已继续。');
       run("UPDATE bridge SET last_ok=?,error='' WHERE uid=?",now(),uid);db.exec('COMMIT');
     }catch(e){db.exec('ROLLBACK');throw e;}wake(uid);
+    deliverAlerts();
     if(snapshot)startPetkitAutoHighlights();
     if(washers.length||snapshot){
       const current=()=>one('SELECT secret FROM bridge WHERE uid=?',uid)?.secret===b.secret;
@@ -316,6 +330,7 @@ async function poll(uid,force=false){
 }
 function trigger(uid){poll(uid).catch(e=>console.error('Monitor failed',e.name));}
 const interval=Math.max(1000,Number(process.env.POLL_MS)||5000);
+setInterval(deliverAlerts,15000).unref();
 setInterval(()=>query('SELECT uid FROM bridge').forEach(b=>trigger(b.uid)),interval).unref();
 query('SELECT uid FROM bridge').forEach(b=>trigger(b.uid));
 const lastId=uid=>one('SELECT coalesce(max(id),0) id FROM events WHERE uid=?',uid).id;
@@ -430,7 +445,7 @@ async function voiceCommand(res,uid,sessionHash,{text,followUp,conversationId=''
   const turnKey=sessionHash+'/'+conversationId;
   requestId ||= randomBytes(16).toString('hex');
   if(!str(text,240)||followUp!==undefined&&typeof followUp!=='boolean')fail(400,'请输入一条简短的中文指令。');
-  text=text.trim();
+  text=[text,...alternatives].some(value=>/[@＠]|艾特/u.test(value))?'邮箱地址已隐藏':text.trim();
   if(activeVoice.has(uid))fail(409,'语音助手正在处理另一条指令，请稍后再试。');
   // Persist only a digest. A lost response must not replay a relative adjustment or batch.
   run('DELETE FROM voice_requests WHERE created<?',now()-86400000);
@@ -469,7 +484,6 @@ async function voiceCommand(res,uid,sessionHash,{text,followUp,conversationId=''
     };
     const guide=guideVoice({text,devices,previous:prior?.state});
     if(guide)return respond(guide);
-    if(!targets.length)return {text,reply:'请先在栖家设置中选择语音设备。',followUp:false};
     // Exempt only the literal washer option or readout, never a surrounding
     // negation, condition or scheduled command. Keep it out of model fallback.
     const washerLabel=/(?:定时烘干|预约启动倒计时)/u;
@@ -482,6 +496,7 @@ async function voiceCommand(res,uid,sessionHash,{text,followUp,conversationId=''
     const page=pageVoice({text,devices,previous:prior?.state,canOpenPetkitApp:canOpenPetkitApp===true,
       autoHighlightsFor:device=>voiceAutoHighlights(uid,device)});
     if(page)return respond(page);
+    if(!targets.length)return {text,reply:'请先在栖家设置中选择语音设备。',followUp:false};
     if(/^\d+ · /.test(text)&&!prior?.state?.pick&&!prior?.state?.petPick&&!prior?.state?.rockPick)return {text,reply:'请重新选择设备。',followUp:false};
     if((restricted(text)&&!/^别扫了[。！! ]*$/.test(text))||/别给|别喂|别出粮|不要|暂不|先不|稍后|晚点|分钟后|小时后|今晚再|等会|假设|要是/.test(text))
       return {text,reply:'没有执行操作。请直接说出现在要查询或控制的设备。',followUp:false};
@@ -1472,6 +1487,7 @@ const server=http.createServer(async(req,res)=>{
   const session=one('SELECT uid FROM sessions WHERE token=? AND until>?',sessionHash,now());
   if(!session)fail(401,'请重新登录家庭账号。');const uid=session.uid;
   if(voiceRequest&&post)p=await body(req);
+  if(path==='/api/alert-email')return send(200,post?alertEmail.save(uid,p.email):alertEmail.settings(uid));
   if(!post&&path==='/api/voice/vocabulary')return send(200,voiceVocabulary(uid));
   if(!post&&path==='/api/voice/learning')return send(200,voiceLearning.list(uid));
   if(post&&(path==='/api/voice/learning/remove'||path==='/api/voice/unsupported/status')){

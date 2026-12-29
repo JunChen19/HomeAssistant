@@ -110,6 +110,18 @@ test('voice learning reuses confirmed commands and keeps review and vocabulary s
   }
 
   const owner = await start('owner');
+  const mailTurn=(text,conversationId='mail',alternatives=[])=>api('voice/command',owner,{text,conversationId,alternatives});
+  const ask=await mailTurn('设置告警邮箱');
+  assert.deepEqual(ask.choices,['确认跳转','取消']);
+  assert.equal(ask.navigate,undefined);
+  assert.equal((await mailTurn('确认跳转','other')).navigate,undefined);
+  assert.deepEqual((await mailTurn('确认跳转')).navigate,{kind:'alert_email'});
+  assert.equal((await mailTurn('确认跳转')).navigate,undefined);
+  for(const [text,alternatives] of [['取消',[]],['确认跳转',['不要打开']]]){
+    await mailTurn('修改收件邮箱');
+    assert.equal((await mailTurn(text,'mail',alternatives)).navigate,undefined);
+    assert.equal((await mailTurn('确认跳转')).navigate,undefined);
+  }
   await api('bridge', owner, {url:origin, token:'fixture-ha'});
   const home = await api('sync', owner, {});
   const plug = home.devices.find(device => device.name === '测试插座');
@@ -118,6 +130,13 @@ test('voice learning reuses confirmed commands and keeps review and vocabulary s
   const say = (text, expected) => api('voice/command', owner, {text}, expected);
   const confirm = (expected) => api('voice/command', owner, {text:'确认执行',followUp:true}, expected);
   const memory = () => api('voice/learning', owner);
+  for(const text of ['邮箱改成 demo@example.org','我的邮箱是什么','关闭邮件提醒']){
+    const result=await say(text);
+    assert.equal(result.navigate,undefined);
+    assert.doesNotMatch(JSON.stringify(result),/demo@example/);
+  }
+  assert.deepEqual((await memory()).learned, []);
+  assert.ok((await api('voice/vocabulary',owner)).words.includes('设置告警邮箱'));
   for(const text of ['晚上八点打开测试插座','不打开测试插座','今天七点打开测试插座']){
     assert.match((await say(text)).reply,/没有执行/);
   }
