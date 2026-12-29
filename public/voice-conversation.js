@@ -153,6 +153,35 @@ function showVoiceCaptureStatus(message) {
   status.hidden = !message;
 }
 
+const themeVoiceHelp = '可以问“现在是什么界面模式”，也可以说“切换到白天模式”或“切换到夜间模式”。只影响本机的栖家界面。';
+
+function voiceThemeIntent(text) {
+  // Match a whole app command. A named device can have its own night mode.
+  const command = text.normalize('NFKC').toLowerCase().replace(/[\s，,。！？!?、]/gu, '').replace(/^(?:请问|请|帮我|麻烦)+/u, '');
+  const phrase = command.replace(/^(?:把|将)?(?:(?:栖家(?:app)?|app)的?(?:界面)?|界面)/u, '');
+  if (phrase !== command && /^(?:现在|当前)?是(?:什么|哪种)模式$/u.test(phrase)) return 'query';
+  if (/^(?:现在|当前)?是(?:什么|哪种)(?:界面模式|主题模式|主题)$/u.test(phrase)) return 'query';
+  const change = /^(不要|别|取消|稍后|明天再?)?(?:界面|主题)?(切换到?|切到|打开|开启|换成|改为|设为)?(白天|日间|浅色|夜间|深色)模式吧?(吗|然后.*|并且.*)?$/u.exec(phrase);
+  if (!change) return;
+  const [, blocked, verb, mode, extra] = change;
+  if (blocked || !verb || extra) return 'help';
+  return ['夜间','深色'].includes(mode) ? 'night' : 'day';
+}
+
+function voiceThemeReply(intent, alternatives) {
+  const theme = globalThis.NestTheme;
+  if (!theme) return '此版本暂不支持语音切换界面，请更新栖家。';
+  if (intent === 'help') return themeVoiceHelp;
+  if (intent !== 'query') {
+    if (alternatives.some(value => voiceThemeIntent(value) !== intent)) return '识别结果不一致，未切换界面。请重新说明。';
+    theme.set(intent);
+  }
+  const actual = theme.get();
+  if (actual !== 'day' && actual !== 'night') return '暂时无法读取本机界面模式。';
+  const failed = intent !== 'query' && actual !== intent;
+  return (failed ? '未能切换。' : '') + '本机栖家界面当前为' + (actual === 'night' ? '夜间' : '白天') + '模式。';
+}
+
 async function sendVoiceTurn(text, alternatives=[], fromCapture=false) {
   const conversation = voiceConversation;
   text = text?.trim();
@@ -178,8 +207,20 @@ async function sendVoiceTurn(text, alternatives=[], fromCapture=false) {
   showVoiceCaptureStatus('');
   renderVoiceConversation();
   try {
+    const themeIntent = voiceThemeIntent(text);
+    if (themeIntent) {
+      // The server keys pending confirmations by conversation ID even when followUp is false.
+      conversation.id = voiceId();
+      conversation.followUp = false;
+      turn.reply = voiceThemeReply(themeIntent, candidates);
+      if (voicePage) speakVoiceReply(turn.reply);
+      return;
+    }
     const result = await api('voice/command', payload);
     turn.reply = result.reply || '家庭服务器未返回回复。请先查看设备状态。';
+    if (globalThis.NestTheme && /^(?:语音助手)?(?:操作手册|使用说明|使用帮助|帮助)[。！？!?]?$/u.test(text)) {
+      turn.reply += '\n\n' + themeVoiceHelp;
+    }
     turn.correctedText = result.correctedText;
     turn.notes = Array.isArray(result.notes) ? result.notes.filter(s=>typeof s==='string') : [];
     turn.examples = Array.isArray(result.examples) ? result.examples.filter(s=>typeof s==='string' && s.length<=240) : [];

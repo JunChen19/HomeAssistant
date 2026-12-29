@@ -1,6 +1,5 @@
 .petkit-live {
   margin: 0 0 12px;
-  color: #17372c;
 }
 .petkit-live video {
   display: block;
@@ -44,6 +43,6 @@
   border-radius: 0;
   background: #101914;
 }
-.petkit-live:fullscreen .petkit-live-status {
+.petkit-live:fullscreen .petkit-live-status:not(.pet-warning) {
   color: #f5faf6;
 }

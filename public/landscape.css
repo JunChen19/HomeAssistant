@@ -9,6 +9,12 @@
   -webkit-text-size-adjust: 100%;
 }
 body > header { display: none }
+body > header:has(+ main .login) {
+  display: flex;
+  padding-block: calc(6px + var(--top)) 6px;
+  max-width: 792px;
+}
+header:has(+ main .login) img { width: 34px; height: 34px }
 main, main.has-voice-controls {
   container-type: inline-size;
   max-width: none;
@@ -34,8 +40,8 @@ main.has-navigation + .app-dock {
   gap: 8px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  background: #fcfefc;
-  border-right: 1px solid #dce7df;
+  background: var(--surface,#fcfefc);
+  border-right: 1px solid var(--line,#dce7df);
 }
 nav {
   position: static;
@@ -69,12 +75,12 @@ nav button {
   padding: 4px;
   min-height: clamp(46px, 14dvh, 62px);
   border-radius: 14px;
-  color: #536b5f;
+  color: var(--muted,#536b5f);
   font-size: 13px;
   line-height: 1.3;
 }
 nav svg { display: block; width: 21px; height: 21px; pointer-events: none }
-nav .selected { color: #15583d; background: #dcefe4 }
+nav .selected { color: var(--accent,#15583d); background: var(--wash,#dcefe4) }
 .voice-controls {
   position: static;
   margin-top: auto;
@@ -102,7 +108,7 @@ nav .selected { color: #15583d; background: #dcefe4 }
   align-content: center;
   gap: 8px 14px;
   max-width: 760px;
-  min-height: calc(100dvh - var(--top) - var(--bottom) - 28px);
+  min-height: calc(100dvh - var(--top) - var(--bottom) - 79px);
   margin: auto;
 }
 .login .hero, .login .card { margin: 0 }
@@ -124,12 +130,12 @@ nav .selected { color: #15583d; background: #dcefe4 }
   padding: 14px;
   min-height: clamp(112px, 36dvh, 166px);
   border-radius: 18px;
-  background-image: linear-gradient(90deg, #dcebe1 6%, #dcebe1e6 42%, transparent 77%), url(assets/home.jpg);
+  background-image: linear-gradient(90deg, var(--wash,#dcebe1) 6%, var(--wash,#dcebe1e6) 42%, transparent 77%), url(assets/home.jpg);
   background-size: 100% 100%, auto 100%;
 }
 .dashboard .hero > * { padding: 0; background: none }
 .dashboard .hero h1 { margin: 3px 0 10px; font-size: clamp(22px, 3.2vw, 29px) }
-.dashboard .hero small { padding: 2px 6px; margin-left: -5px; background: #e7f2e9ed; font-size: 12px }
+.dashboard .hero small { padding: 2px 6px; margin-left: -5px; background: var(--wash,#e7f2e9ed); font-size: 12px }
 .attention { grid-column: 2; grid-row: 1 / 3 }
 .attention > h2 { margin-top: 0 }
 .attention:has(.overview-group) > h2 { display: none }
@@ -184,14 +190,14 @@ nav .selected { color: #15583d; background: #dcefe4 }
   grid-row: 1 / 3;
   gap: 2px;
   border-radius: 14px;
-  background: #e6ede8;
+  background: var(--raised,#e6ede8);
   padding: 3px;
   margin: 0;
 }
 .filters button { border: 0; flex: none; width: clamp(52px, 7vw, 76px); font-size: 14px; border-radius: 11px }
 .filters button:not(.primary) { background: transparent }
 .grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 218px), 1fr)); gap: 9px }
-.device-list-card { gap: 10px; padding: 12px 10px; color: #17372c }
+.device-list-card { gap: 10px; padding: 12px 10px; color: var(--text,#17372c) }
 .device-list-card .brand, .device-list-card .sub { font-size: 12px }
 .device-list-card .sub { line-height: 1.35 }
 .device-list-card .device-summary { margin-top: 5px }
@@ -330,4 +336,13 @@ nav .selected { color: #15583d; background: #dcefe4 }
   .conversation-composer { padding-block: 4px }
   .voice-conversation { overflow: auto }
   .conversation-log { min-height: 44px }
+}
+
+/* Keep the same switch reachable when landscape hides the page header. */
+main.has-navigation + .app-dock .theme-switch { display: flex; padding: 2px; margin-top: auto }
+.theme-switch button { width: 29px; height: 32px; min-height: 0 }
+.theme-switch svg { width: 16px; height: 16px }
+@media (max-height: 415px) {
+  nav::before { display: none }
+  nav button { min-height: clamp(42px, 13dvh, 54px) }
 }

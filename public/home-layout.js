@@ -33,6 +33,28 @@ globalThis.NestHome = (() => {
     (sym ? icon(sym) : '') +
     (show ? '<span>' + esc(label) + '</span>' : '') +
     '</button>';
+  // Share the same icons, labels and pressed state inside and outside the shadow root.
+  function themeSwitch(container, update) {
+    container.innerHTML = btn('day', 'Sun', '日间') + btn('night', 'Moon', '夜间');
+    const buttons = [...container.querySelectorAll('button')];
+    for (const button of buttons) {
+      button.value = button.dataset.fn;
+      if (!update) button.removeAttribute('data-fn');
+      button.addEventListener('click', event => {
+        event.stopPropagation();
+        NestTheme.set(button.value);
+      });
+    }
+    return NestTheme.subscribe(mode => {
+      for (const button of buttons) {
+        const selected = mode === button.value;
+        button.classList.toggle('active', selected);
+        button.setAttribute('aria-pressed', String(selected));
+      }
+      update?.(mode);
+    });
+  }
+
   const seg = (html) => '<div class="seg">' + html + '</div>';
   const status = (d) => (d.flag === 'on' ? 'run' : d.flag === 'warn' ? 'warn' : '');
 
@@ -79,7 +101,7 @@ globalThis.NestHome = (() => {
 <header>
  <div class="brand"><img src="assets/mark.svg" alt=""><div><b>栖家</b><small>NEST HUB</small></div></div>
  <nav id="nav" aria-label="主导航"></nav>
- <div class="head-tools"><span class="sample"></span><div class="seg theme"></div><button class="mic" data-fn="voice" aria-label="语音助手"><i data-i="Mic"></i></button></div>
+ <div class="head-tools"><span class="sample"></span><div class="seg theme" role="group" aria-label="界面模式"></div><button class="mic" data-fn="voice" aria-label="语音助手"><i data-i="Mic"></i></button></div>
 </header>
 <main>
  <section class="view">
@@ -145,7 +167,6 @@ globalThis.NestHome = (() => {
       current = '',
       lastMode,
       initialView,
-      night = false,
       full = false,
       top = false,
       undo = [],
@@ -348,15 +369,12 @@ globalThis.NestHome = (() => {
       if (!editing) renderAside();
       root.classList.toggle('edit', editing);
       root.classList.toggle('full', full);
-      root.classList.toggle('night', night);
       $('#nav').innerHTML =
         btn('home', 'House', '总览', 'active', 1) +
         btn('list', 'LayoutGrid', '设备', '', 1) +
         btn('voice', 'Mic', '语音助手', 'mic') +
         btn('history', 'History', '记录', '', 1) +
         btn('settings', 'Settings2', '设置', '', 1);
-      $('.theme').innerHTML =
-        btn('day', 'Sun', '日间', night ? '' : 'active') + btn('night', 'Moon', '夜间', night ? 'active' : '');
       $('h1').textContent = editing ? '编辑布局' : '我的家';
       renderStats();
       $('.commands').innerHTML = editing
@@ -638,7 +656,7 @@ globalThis.NestHome = (() => {
       full = initialView.full;
       view.setMode({ edit: false, selected: '', active: zone });
       view.focus(zone);
-      Object.assign(view.goal, initialView.p, { night: Number(night) });
+      Object.assign(view.goal, initialView.p, { night: Number(NestTheme.get() === 'night') });
       renderChrome();
     }
     function same(a, b) {
@@ -764,10 +782,6 @@ globalThis.NestHome = (() => {
         hovered = '';
         mode = mode === 'status' ? 'all' : mode === 'all' ? 'none' : 'status';
       }
-      if (key === 'night' || key === 'day') {
-        night = key === 'night';
-        view.setMode({ night });
-      }
       if (key === 'plan' || key === 'iso') {
         top = key === 'plan';
         view.setMode({ yaw: top ? 0 : restYaw, tilt: top ? Math.PI / 2 - 0.0001 : restTilt });
@@ -823,6 +837,13 @@ globalThis.NestHome = (() => {
       view = flatView(stage, drawPins, plan, devices);
       toast('当前浏览器使用平面户型，仍可查看和摆放设备');
     }
+    // Start at the saved lighting level. Animate only subsequent changes.
+    view.p.night = Number(NestTheme.get() === 'night');
+    const unbindTheme = themeSwitch($('.theme'), mode => {
+      const night = mode === 'night';
+      root.classList.toggle('night', night);
+      view.setMode({ night });
+    });
     renderChrome();
     // Browse with one finger. Editing changes only our independent placement copy.
     const pointers = new globalThis.Map();
@@ -1008,6 +1029,7 @@ globalThis.NestHome = (() => {
       },
       dispose() {
         disposed = true;
+        unbindTheme();
         clearTimeout(toastTimer);
         view.dispose();
         host.remove();
@@ -1103,5 +1125,5 @@ globalThis.NestHome = (() => {
       },
     };
   }
-  return { mount, rows };
+  return { mount, rows, themeSwitch };
 })();

@@ -4,7 +4,7 @@ import android.app.*;
 import android.content.*;
 import android.content.pm.PackageManager;
 import android.os.*;
-import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.view.*;
 import android.view.inputmethod.InputMethodManager;
@@ -17,6 +17,7 @@ import java.util.concurrent.*;
 import org.json.*;
 
 public class Main extends Activity {
+    private FrameLayout container;
     private WebView web;
     private AppUpdate updates;
     private UpdateGate updateGate;
@@ -42,9 +43,8 @@ public class Main extends Activity {
     @Override public void onCreate(Bundle state){
         super.onCreate(state);Listener.channels(this);
         pendingVoiceCsv=(String)getLastNonConfigurationInstance();
-        web=new WebView(this);web.setBackgroundColor(Color.rgb(244,247,244));web.setVisibility(View.GONE);
-        FrameLayout container=new FrameLayout(this);
-        container.setBackgroundColor(Color.rgb(244,247,244));
+        web=new WebView(this);web.setVisibility(View.GONE);
+        container=new FrameLayout(this);
         container.addView(web,new FrameLayout.LayoutParams(-1,-1));
         if(Build.VERSION.SDK_INT>=35){
             getWindow().setDecorFitsSystemWindows(false);
@@ -53,8 +53,6 @@ public class Main extends Activity {
                 v.setPadding(bars.left,bars.top,bars.right,bars.bottom);return WindowInsets.CONSUMED;
             });
         }
-        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
-        getWindow().setStatusBarColor(Color.rgb(244,247,244));
         web.getSettings().setJavaScriptEnabled(true);web.getSettings().setDomStorageEnabled(false);
         web.getSettings().setAllowFileAccess(false);web.getSettings().setAllowContentAccess(false);
         web.getSettings().setSupportMultipleWindows(false);
@@ -73,7 +71,7 @@ public class Main extends Activity {
             @Override public void onHideCustomView(){hideLiveFullscreen();}
             @Override public boolean onJsConfirm(WebView view,String url,String text,JsResult result){
                 if(updates.blocksUse()){result.cancel();return true;}
-                AlertDialog dialog=new AlertDialog.Builder(Main.this).setTitle("栖家").setMessage(text)
+                AlertDialog dialog=AppTheme.dialog(Main.this).setTitle("栖家").setMessage(text)
                     .setPositiveButton(android.R.string.ok,(ignored,which)->result.confirm())
                     .setNegativeButton(android.R.string.cancel,(ignored,which)->result.cancel()).create();
                 dialog.setOnCancelListener(ignored->result.cancel());
@@ -113,9 +111,35 @@ public class Main extends Activity {
         container.addView(updateGate,new FrameLayout.LayoutParams(-1,-1));
         voice=new VoiceInput(this,()->web.evaluateJavascript("window.nestVoiceChanged && window.nestVoiceChanged()",null));
         AppUpdate.prefs(this).registerOnSharedPreferenceChangeListener(updateListener);
-        web.addJavascriptInterface(new Bridge(),"NestAndroid");setContentView(container);
+        web.addJavascriptInterface(new Bridge(),"NestAndroid");
+        setContentView(container);
+        applyAppearance();
         if(Local.prefs(this).getBoolean("enabled",false)&&Listener.canReceive(this))
             startForegroundService(new Intent(this,Listener.class));
+    }
+    private void applyAppearance(){
+        if(isDestroyed()||isFinishing())return;
+        AppTheme theme=AppTheme.current(this);
+        Window window=getWindow();
+        window.setBackgroundDrawable(new ColorDrawable(theme.background));
+        web.setBackgroundColor(theme.background);
+        container.setBackgroundColor(theme.background);
+        updateGate.applyAppearance(theme);
+        if(Build.VERSION.SDK_INT<35){
+            window.setStatusBarColor(theme.background);
+            window.setNavigationBarColor(theme.background);
+        }
+        // Keep any immersive flags and restore the right icon colors on leaving live video.
+        View decor=window.getDecorView();
+        int flags=View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        int icons=theme==AppTheme.DAY?flags:0;
+        if(liveFullscreen!=null)liveSystemUi=(liveSystemUi&~flags)|icons;
+        if(Build.VERSION.SDK_INT>=30){
+            int mask=WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+            window.getInsetsController().setSystemBarsAppearance(theme==AppTheme.DAY?mask:0,mask);
+        }else{
+            decor.setSystemUiVisibility((decor.getSystemUiVisibility()&~flags)|icons);
+        }
     }
     private void hideLiveFullscreen(){
         if(liveFullscreen==null)return;
@@ -190,6 +214,10 @@ public class Main extends Activity {
         web.evaluateJavascript("window.nestReply("+id+","+status+",JSON.parse("+JSONObject.quote(body)+"))",null);
     }
     final class Bridge {
+        @JavascriptInterface public String getTheme(){return AppTheme.current(Main.this).value;}
+        @JavascriptInterface public void setTheme(String mode){
+            if(AppTheme.save(Main.this,mode))runOnUiThread(Main.this::applyAppearance);
+        }
         @JavascriptInterface public String account(){return Local.auth(Main.this).optString("name");}
         @JavascriptInterface public String address(){return Local.prefs(Main.this).getString("address","");}
         @JavascriptInterface public String updateInfo(){return updates.info();}

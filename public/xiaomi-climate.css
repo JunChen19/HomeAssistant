@@ -2,17 +2,17 @@
   display: grid;
   gap: 12px;
   min-width: 0;
-  --climate-accent: light-dark(#87431f, #f8caaa);
-  --climate-dot: light-dark(#a1542c, #efa879);
-  --climate-tint: light-dark(#fff2e5, #37251e);
-  --climate-line: light-dark(#f2dcc8, #573c2e);
+  --climate-accent: var(--warn, #87431f);
+  --climate-dot: var(--warn, #a1542c);
+  --climate-tint: var(--warn-bg, #fff2e5);
+  --climate-line: var(--edge, #f2dcc8);
 }
 
 .xiaomi-climate-dehumidifier {
-  --climate-accent: light-dark(#245d68, #a5e0e9);
-  --climate-dot: light-dark(#357c88, #79cbd8);
-  --climate-tint: light-dark(#eaf6f8, #1d3136);
-  --climate-line: light-dark(#d5e9ec, #38555a);
+  --climate-accent: var(--blue, #245d68);
+  --climate-dot: var(--blue, #357c88);
+  --climate-tint: var(--blue-bg, #eaf6f8);
+  --climate-line: var(--edge, #d5e9ec);
 }
 
 .xiaomi-climate-hero {
@@ -61,7 +61,7 @@
 .xiaomi-climate .xiaomi-climate-step {
   border: 1px solid var(--climate-line);
   color: var(--climate-accent);
-  background: light-dark(#fff, #202823);
+  background: var(--surface, #fff);
 }
 
 .xiaomi-climate-room {
@@ -146,6 +146,11 @@
 
 .xiaomi-climate .xiaomi-climate-mode-button[aria-pressed="true"] {
   border-color: var(--climate-line);
-  background: light-dark(#fff, #202823);
+  background: #fff;
   font-weight: 700;
+}
+
+:root[data-theme="night"] .xiaomi-climate-mode-button[aria-pressed="true"] {
+  background: var(--climate-accent);
+  color: var(--climate-tint);
 }

@@ -2,6 +2,7 @@ package cn.nesthub.home;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.net.Uri;
@@ -40,17 +41,17 @@ final class PetPlayback {
         private final ScrollView panel;
         private final LinearLayout actions;
 
-        PlaybackLayout(Activity activity,TextView status,LinearLayout actions){
-            super(activity);
+        PlaybackLayout(Context context,TextView status,LinearLayout actions){
+            super(context);
             this.actions=actions;
-            frame=new FrameLayout(activity);
+            frame=new FrameLayout(context);
             frame.setBackgroundColor(Color.BLACK);
             addView(frame);
-            LinearLayout buttons=new LinearLayout(activity);
+            LinearLayout buttons=new LinearLayout(context);
             buttons.setOrientation(VERTICAL);
             buttons.addView(status,new LayoutParams(-1,-2));
             buttons.addView(actions,new LayoutParams(-1,-2));
-            panel=new ScrollView(activity);
+            panel=new ScrollView(context);
             panel.addView(buttons);
             addView(panel);
             arrange(getResources().getConfiguration());
@@ -126,21 +127,23 @@ final class PetPlayback {
     private void open(List<Clip> clips,int first){
         JSONObject auth=Local.auth(activity);
         close();
-        TextView status=new TextView(activity);
+        AlertDialog.Builder builder=AppTheme.dialog(activity);
+        Context context=builder.getContext();
+        TextView status=new TextView(context);
         status.setGravity(Gravity.CENTER);
-        LinearLayout actions=new LinearLayout(activity);
+        LinearLayout actions=new LinearLayout(context);
         Button newer=action(actions,"较新片段"),older=action(actions,"较旧片段"),save=action(actions,"保存到相册");
-        PlaybackLayout content=new PlaybackLayout(activity,status,actions);
+        PlaybackLayout content=new PlaybackLayout(context,status,actions);
         VideoView video=new VideoView(activity);
         content.frame.addView(video,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
-        ProgressBar loading=new ProgressBar(activity);
+        ProgressBar loading=new ProgressBar(context);
         content.frame.addView(loading,new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER));
         MediaController controls=new MediaController(activity);
         video.setMediaController(controls);
         boolean multiple=clips.size()>1;
         newer.setVisibility(multiple?View.VISIBLE:View.GONE);
         older.setVisibility(multiple?View.VISIBLE:View.GONE);
-        AlertDialog dialog=new AlertDialog.Builder(activity).setTitle(clips.get(first).label)
+        AlertDialog dialog=builder.setTitle(clips.get(first).label)
             .setView(content).setNegativeButton("关闭",null).create();
         dialog.setOnDismissListener(ignored->{controls.hide();video.stopPlayback();if(player==dialog)player=null;});
         video.setOnPreparedListener(media->{loading.setVisibility(View.GONE);status.setText(multiple?"左右滑动切换片段":"");video.start();});
@@ -182,7 +185,7 @@ final class PetPlayback {
     }
 
     private Button action(LinearLayout parent,String label){
-        Button button=new Button(activity);
+        Button button=new Button(parent.getContext());
         button.setText(label);button.setAllCaps(false);
         parent.addView(button);
         return button;

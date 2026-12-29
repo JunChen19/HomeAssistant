@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ContentResolver;
 import android.content.ContentValues;
+import android.content.Context;
 import android.content.pm.PackageManager;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
@@ -90,7 +91,7 @@ final class PetMedia {
     void saveToGallery(String path,String name){
         if(path==null||name==null||!path.matches(ROOT+VIDEO+"/download")||!name.matches("[a-z0-9-]{1,70}\\.mp4"))return;
         if(saving!=null){
-            if(saveDialog!=null&&!saveDialog.isShowing())saveDialog.show();
+            if(saveDialog!=null&&!saveDialog.isShowing())showSaveProgress();
             return;
         }
         try{
@@ -132,18 +133,24 @@ final class PetMedia {
     }
 
     private void showSaveProgress(){
-        LinearLayout body=new LinearLayout(activity);
+        // The user can change appearance while a download runs in the background.
+        CharSequence status=saveStatus==null?"正在连接家庭服务器…":saveStatus.getText();
+        int percent=saveBar==null||saveBar.isIndeterminate()?-1:saveBar.getProgress();
+        AlertDialog.Builder builder=AppTheme.dialog(activity);
+        Context context=builder.getContext();
+        LinearLayout body=new LinearLayout(context);
         body.setOrientation(LinearLayout.VERTICAL);
         int padding=Math.round(24*activity.getResources().getDisplayMetrics().density);
         body.setPadding(padding,padding/2,padding,0);
-        saveStatus=new TextView(activity);
-        saveStatus.setText("正在连接家庭服务器…");
+        saveStatus=new TextView(context);
+        saveStatus.setText(status);
         body.addView(saveStatus);
-        saveBar=new ProgressBar(activity,null,android.R.attr.progressBarStyleHorizontal);
+        saveBar=new ProgressBar(context,null,android.R.attr.progressBarStyleHorizontal);
         saveBar.setMax(100);
-        saveBar.setIndeterminate(true);
+        saveBar.setIndeterminate(percent<0);
+        if(percent>=0)saveBar.setProgress(percent);
         body.addView(saveBar,new LinearLayout.LayoutParams(-1,-2));
-        saveDialog=new AlertDialog.Builder(activity).setTitle("正在保存到相册").setView(body)
+        saveDialog=builder.setTitle("正在保存到相册").setView(body)
             .setNegativeButton("后台保存",null).create();
         saveDialog.setCanceledOnTouchOutside(false);
         saveDialog.show();

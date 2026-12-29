@@ -1,10 +1,22 @@
 # 栖家 NestHub
 
-栖家把 Home Assistant 已接入的家庭设备、状态和告警汇总到一个界面。网页和 Android 客户端共用同一套家庭账号、设备清单和历史。当前源码为项目 **0.1.36**，HAOS 和 Android 的安装版本均为 **1.4.35**。
+栖家把 Home Assistant 已接入的家庭设备、状态和告警汇总到一个界面。网页和 Android 客户端共用同一套家庭账号、设备清单和历史。当前源码为项目 **0.1.37**，HAOS 和 Android 的安装版本均为 **1.4.36**。
 
 ## 最新页面预览
 
 截图来自栖家网页和 Android 界面，使用独立的演示数据。设备名、账号、房间、地图、告警和历史记录均为示例。
+
+### 全局日间与夜间模式
+
+点页面右上角的太阳或月亮即可切换。手机横屏登录后，开关在左侧导航栏。总览的户型光照、设备详情、记录、设置、语音助手、弹窗和 Android 应用更新页会跟随选择。切换时会保留当前筛选和正在填写的内容。
+
+| 夜间总览 | 设备清单 | 设备记录 |
+| --- | --- | --- |
+| <img src="docs/previews/home-night.png" alt="总览右上角选择夜间模式" width="234"> | <img src="docs/previews/night/devices.png" alt="夜间设备清单，异常状态以暖色提示" width="234"> | <img src="docs/previews/night/battery-alert-history.png" alt="夜间的告警和作业记录" width="234"> |
+
+[登录](docs/previews/login-night.png) · [横屏设备清单](docs/previews/night/landscape/devices.png) · [除湿机](docs/previews/night/xiaomi-dehumidifier.png) · [插座断电确认](docs/previews/night/plug-confirm.png) · [喂食器](docs/previews/night/petkit-feeder.png) · [扫地机](docs/previews/night/roborock-vacuum.png) · [家庭设置](docs/previews/night/settings.png) · [语音切换](docs/previews/voice-theme.png)
+
+初次使用默认日间。网页按浏览器和访问地址保存，同一地址的标签页同步切换。Android 按本机保存。刷新、重启或退出账号后保留选择，各设备可独立设置。浏览器禁用本地存储时只在当前页面生效。模式只影响栖家界面，照片、视频和地图保留原色。手机系统的通知、权限提示和安装器沿用系统外观。
 
 ### 全屋布局
 
@@ -29,7 +41,7 @@
 - [登录](docs/previews/landscape/login.png) · [小屏设备列表](docs/previews/landscape/devices-compact.png) · [重命名](docs/previews/landscape/device-name.png) · [记录](docs/previews/landscape/history.png) · [设置](docs/previews/landscape/settings.png)
 - [米家除湿机](docs/previews/landscape/dehumidifier.png) · [插座](docs/previews/landscape/plug.png) · [离线设备](docs/previews/landscape/offline.png) · [Neakasa 猫砂盆](docs/previews/landscape/neakasa.png) · [石头清扫](docs/previews/landscape/vacuum.png) · [石头洗护](docs/previews/landscape/washer.png)
 - [小佩喂食器](docs/previews/landscape/petkit-feeder.png) · [饮水机](docs/previews/landscape/petkit-fountain.png) · [影像相册](docs/previews/landscape/petkit-album.png) · [事件照片示意](docs/previews/landscape/petkit-photo.png) · [Android 视频回放与保存到相册（测试图）](docs/previews/landscape/android-player.png)
-- [语音查询](docs/previews/landscape/voice.png) · [语音设置](docs/previews/landscape/voice-settings.png) · [Android 上划取消](docs/previews/landscape/voice-cancel.png) · [Android 设置（模拟客户端）](docs/previews/landscape/android-settings.png) · [Android 横屏更新页（模拟 1.4.32）](docs/previews/landscape/android-update.png)
+- [语音查询](docs/previews/landscape/voice.png) · [语音设置](docs/previews/landscape/voice-settings.png) · [Android 上划取消](docs/previews/landscape/voice-cancel.png) · [Android 设置（模拟器）](docs/previews/landscape/android-settings.png) · [Android 横屏更新页（模拟 1.4.37）](docs/previews/landscape/android-update.png)
 
 ### 手机竖屏
 
@@ -102,7 +114,7 @@
 
 ### 总览与设备状态
 
-同步设备后，在「总览」点击区域名称可放大该区域并查看设备。拖动空白处平移，双击放大，滚轮或双指缩放。工具栏支持立体与俯视切换、转向、回到全屋和切换标记。日景和夜景只改变画面。浏览器不支持 WebGL 2 时，仍可在平面图上查看和摆放设备。
+同步设备后，在「总览」点击区域名称可放大该区域并查看设备。拖动空白处平移，双击放大，滚轮或双指缩放。工具栏支持立体与俯视切换、转向、回到全屋和切换标记。日间和夜间模式跟随全局选择，切换时不会控制家里的灯光或其他设备。浏览器不支持 WebGL 2 时，仍可在平面图上查看和摆放设备。
 
 默认标出异常和正在工作的设备。点按设备查看状态，也可以展开「其他设备」。栖家按集成实际回报展示温湿度、插座功率、喂食与饮水、猫砂余量、清扫进度和洗护剩余时间等。扫地机清扫时可以显示上报的房间，模型留在设定位置，实际轨迹请到设备详情查看。离线和单向红外设备单独标注。连接中断时会提示状态暂不可确认。
 
@@ -205,6 +217,7 @@ Android 相册未导入当天原版时，可点「打开小佩 App」进入手�
 
 | 想做的事 | 可以这样说 |
 | --- | --- |
+| 界面外观 | 现在是什么界面模式？切换到白天模式。栖家切换到夜间模式。由当前客户端执行并回读，使用设备名称的指令仍按设备能力和授权处理。 |
 | 运行与异常 | 哪些设备正在工作、哪些设备需要处理、洗衣机怎么样了。只查询已授权且未隐藏的设备。 |
 | 告警邮箱 | 设置告警邮箱、修改收件邮箱、关闭邮件提醒。确认后进入设置页，地址和停收都由你在页面确认，语音不会代填或播报邮箱。 |
 | 最近作业 | 最近有哪些设备完成了工作？播报过去 24 小时内已授权且未隐藏设备的最近三条作业记录。 |
@@ -263,7 +276,7 @@ Android 1.4.20 起，已登录的客户端每次打开或返回 App 都会向家
 
 HAOS 1.4.16 起，启用了持续接收的手机会通过现有连接收到新版信号。App 在前台收到信号后立即显示更新页。在后台时，允许「应用更新」通知的手机会显示新版通知，点按后进入版本校验。版本校验和系统安装均在 Android 客户端完成。
 
-| Android 应用更新设置 | Android 强制更新（演示版本 1.4.21） |
+| Android 应用更新设置 | Android 强制更新（模拟 1.4.37） |
 | --- | --- |
 | <img src="docs/previews/android-update-settings.png" alt="演示账号当前已是最新版本，可手动检查更新" width="234"> | <img src="docs/previews/android-update-required.png" alt="旧版栖家停留在强制更新页，显示当前版本、最新版本和下载按钮" width="234"> |
 
@@ -314,7 +327,8 @@ macOS 上使用 [`android/build-macos.sh`](android/build-macos.sh) 构建同签�
 
 | 版本 | 新增与变更 |
 | --- | --- |
-| **项目 0.1.36 / 安装 1.4.35** | 新设备告警可通过邮件提醒。支持在设置中保存、修改或移除收件邮箱，语音确认后直达编辑页。 |
+| **项目 0.1.37 / 安装 1.4.36** | 日间与夜间模式覆盖网页和 Android 各页面，支持从页头、横屏侧栏或语音助手切换，本机记住选择。 |
+| 项目 0.1.36 / 安装 1.4.35 | 新设备告警可通过邮件提醒。支持在设置中保存、修改或移除收件邮箱，语音确认后直达编辑页。 |
 | 项目 0.1.35 / 安装 1.4.34 | 小佩喂食器实时视频显示失败原因，相机暂不可用或播放失败时可在原处重试。支持语音确认后重连直播。 |
 | 项目 0.1.34 / 安装 1.4.33 | 全屋总览中石头耗材余时、已清扫面积等最多显示一位小数，区分耗材到期与缺少读数。支持在 HAOS 只读挂载中校验暂存和生效的 Android 安装包。 |
 | 项目 0.1.33 / 安装 1.4.32 | 总览新增 2.5D 全屋布局、工作动画、区域放大、俯视与夜景。点按查看设备读数，拖动摆放后同一账号同步位置。语音可查询全屋状态，确认后进入布局或编辑页。 |

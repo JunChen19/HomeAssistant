@@ -6,6 +6,67 @@ import {createContext, runInContext} from 'node:vm';
 
 const source = readFileSync(new URL('../public/voice-conversation.js', import.meta.url), 'utf8');
 
+function themeConversation() {
+  const calls = [], writes = [], spoken = [];
+  let mode = 'day';
+  const context = createContext({
+    window:{}, crypto:webcrypto,
+    NestTheme:{get:()=>mode, set(value){writes.push(value); mode=value;}},
+    nativeVoice:true, native:{voiceSpeak(text){spoken.push(text);}},
+    api(path, body){calls.push(body); return {reply:'请选择设备。', followUp:true, choices:['设备一']};},
+    refreshVisible(){throw Error('本地切换不应刷新设备');},
+  });
+  const run = script => runInContext(script, context);
+  run(source);
+  run(`
+    voiceConversation={id:voiceId(), turns:[], draft:'', followUp:false};
+    voicePage={querySelector(){return {};}};
+    renderVoiceConversation=showVoiceCaptureStatus=syncVoiceComposer=()=>{};
+  `);
+  const send = async (text, alternatives=[]) => {
+    await context.sendVoiceTurn(text, alternatives);
+    return run('voiceConversation.turns.at(-1).reply');
+  };
+  return {calls,writes,spoken,run,context,send};
+}
+
+test('typed and recognized theme requests read back the client mode without contacting the server', async()=>{
+  const {calls,writes,spoken,run,context,send}=themeConversation();
+  assert.match(await send('现在是什么界面模式？'), /白天模式/);
+  run("voiceConversation.capture='recognizing'; finishVoiceRecognition('栖家，切换到夜间模式。', ['开启深色模式'])");
+  assert.match(spoken.at(-1), /夜间模式/);
+  assert.match(await send('栖家现在是什么模式'), /夜间模式/);
+  assert.match(await send('切换到白天模式'), /白天模式/);
+  assert.deepEqual(writes,['night','day']);
+  context.NestTheme.set=()=> 'night';
+  assert.match(await send('切换到夜间模式'), /未能切换.*白天模式/);
+  delete context.NestTheme;
+  assert.match(await send('切换到夜间模式'), /暂不支持/);
+  assert.deepEqual(calls,[]);
+});
+
+test('theme commands reject ambiguous input, isolate pending confirmations and preserve device mode requests', async()=>{
+  const {calls,writes,run,send}=themeConversation();
+  for (const phrase of ['不要切换到夜间模式','明天再切换到夜间模式','切换到夜间模式然后关闭插座','夜间模式']) {
+    assert.match(await send(phrase), /可以问/);
+  }
+  for (const alternative of ['切换到白天模式','别切换到夜间模式','打开空调夜间模式']) {
+    assert.match(await send('切换到夜间模式',[alternative]), /未切换/);
+  }
+  assert.deepEqual(writes,[]);
+  assert.deepEqual(calls,[]);
+  await send('空调切换到夜间模式');
+  assert.equal(calls[0].text,'空调切换到夜间模式');
+  assert.equal(run('voiceConversation.followUp'),true);
+  await send('切换到日间模式');
+  await send('确认');
+  assert.equal(calls[1].followUp,false);
+  assert.notEqual(calls[1].conversationId,calls[0].conversationId);
+  assert.deepEqual(writes,['day']);
+  assert.match(await send('操作手册'), /什么界面模式.*白天模式.*夜间模式/);
+  assert.equal(run('voiceConversation.turns.at(-1).choices[0]'),'设备一');
+});
+
 test('pending requests are sent once, then reuse their conversation ID and follow-up state', async () => {
   const calls = [];
   let respond;

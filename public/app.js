@@ -1,6 +1,6 @@
 'use strict';
 const app=document.querySelector('#app'),nav=document.querySelector('nav'),native=window.NestAndroid;
-const appVersion='0.1.36';
+const appVersion='0.1.37';
 let homeLayout=null;
 const nativeVoice=['voiceInfo','voicePress','voiceRelease','voiceCancel','voiceSpeak'].every(name=>typeof native?.[name]==='function');
 let session=native?native.account():sessionStorage.getItem('nest.name'),data=null,tab='总览',detail=0,filter='',timer,seq=0,working=false;
@@ -44,6 +44,7 @@ async function api(path,body){
  const r=await fetch('api/'+path,{method,headers:{'Content-Type':'application/json',Authorization:'Bearer '+(sessionStorage.getItem('nest.token')||'')},body:body===undefined?undefined:JSON.stringify(body)});
  const result=await r.json();return new Promise((ok,no)=>finish(r.status,result,ok,no));
 }
+for (const control of document.querySelectorAll('.theme-switch')) NestHome.themeSwitch(control);
 function showNavigation(show){
  nav.hidden=!show;
  app.classList.toggle('has-navigation',show);

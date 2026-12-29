@@ -1645,7 +1645,8 @@ test('the shared Android page groups devices, opens brand authorization in setti
  }
  let confirmAnswer=false;
  const context=createContext({window,URL,AbortController,location:{protocol:'https:'},confirm:()=>confirmAnswer,document:{
-   hidden:false,activeElement:null,querySelector:key=>elements.get(key),
+   hidden:false,activeElement:null,documentElement:{dataset:{}},querySelectorAll:()=>[],
+   querySelector:key=>key==='meta[name="theme-color"]'?{}:elements.get(key),
    body:{append(){}},createElement:()=>({}),
    getElementById:id=> app.innerHTML.includes('id="'+id+'"')?{
      focus(){},scrollIntoView(){scrolledToAuthorization=true;},

@@ -1,9 +1,3 @@
-.xiaomi-specialized {
- --xiaomi-green: #24543f;
- --xiaomi-muted: #526859;
- --xiaomi-line: #dce7de;
-}
-
 .xiaomi-specialized button,
 .xiaomi-plug-usage button {
  min-height: 44px;
@@ -21,20 +15,20 @@
 
 .xiaomi-setting-group {
  padding: 10px 0;
- border-top: 1px solid #e1e9e2;
+ border-top: 1px solid var(--line, #e1e9e2);
 }
 
 .xiaomi-setting-group h3 {
  margin-bottom: 4px;
- color: #425f50;
+ color: var(--text, #425f50);
  font-size: 14px;
  overflow-wrap: anywhere;
 }
 
 .xiaomi-plug-hero,
 .xiaomi-plug-current {
- background: #e8eee8;
- border: 1px solid #dce7de;
+ background: var(--surface, #e8eee8);
+ border: 1px solid var(--line, #dce7de);
  border-radius: 20px;
 }
 
@@ -49,7 +43,7 @@
 
 .xiaomi-plug-hero.powered,
 .xiaomi-plug-current {
- background: #dfede2;
+ background: var(--wash, #dfede2);
 }
 
 .xiaomi-plug-hero button {
@@ -65,7 +59,7 @@
 .xiaomi-plug-meters button {
  background: transparent;
  border-color: transparent;
- color: #24543f;
+ color: var(--accent, #24543f);
  padding-inline: 5px;
 }
 
@@ -76,17 +70,17 @@
  overflow: hidden;
  margin: 0;
  padding: 1px;
- background: #dce7de;
+ background: var(--line, #dce7de);
  border-radius: 12px;
 }
 
 .xiaomi-plug-overview > div {
- background: #fff;
+ background: var(--surface, #fff);
  padding: 10px clamp(6px,2.4vw,14px);
 }
 
 .xiaomi-plug-overview dt {
- color: #526859;
+ color: var(--muted, #526859);
  font-size: 13px;
 }
 
@@ -142,7 +136,7 @@
  gap: 8px;
  min-height: 54px;
  padding: 3px 4px;
- border-bottom: 1px solid #dce7de;
+ border-bottom: 1px solid var(--line, #dce7de);
 }
 
 .xiaomi-plug-usage-list dt {
@@ -152,8 +146,9 @@
 .xiaomi-power-dialog {
  width: min(390px,calc(100% - 32px));
  padding: 18px;
- border: 1px solid #dce7de;
+ border: 1px solid var(--line, #dce7de);
  border-radius: 17px;
+ background: var(--surface, #fff);
  color: inherit;
 }
 

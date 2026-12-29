@@ -1,19 +1,17 @@
 .xiaomi-media-hero {
   padding: 16px;
   border-radius: 21px;
-  background: #e8f0e5;
-  background: light-dark(#e8f0e5, #2b3c30);
+  background: var(--wash, #e8f0e5);
 }
 .xiaomi-media-hero.xiaomi-media-speaker-player {
-  background: #f9ecdc;
-  background: light-dark(#f9ecdc, #402e23);
+  background: var(--warn-bg, #f9ecdc);
 }
 .xiaomi-media-state {
-  color: light-dark(#244e3c, #afd9c0);
+  color: var(--accent, #244e3c);
   font-weight: 650;
 }
 .xiaomi-media-speaker-player .xiaomi-media-state {
-  color: light-dark(#8a431f, #f8b989);
+  color: var(--warn, #8a431f);
 }
 .xiaomi-media-title {
   display: block;
@@ -81,8 +79,7 @@
   min-height: 44px;
   margin: 0;
   padding: 0;
-  accent-color: #244e3c;
-  accent-color: light-dark(#244e3c, #afd9c0);
+  accent-color: var(--accent, #244e3c);
   background: transparent;
   border: 0;
 }
@@ -102,7 +99,7 @@
   text-align: end;
 }
 .xiaomi-media-warning {
-  color: light-dark(#8a431f, #f8b989);
+  color: var(--warn, #8a431f);
   margin: 8px 0 0;
 }
 .xiaomi-remote {

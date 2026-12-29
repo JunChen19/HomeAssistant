@@ -32,14 +32,14 @@
 .home-device-summary {
  min-height:112px;
  padding:13px 16px;
- border:1px solid #dce7df;
+ border:1px solid var(--line,#dce7df);
  border-radius:16px;
- background:#e6f1e8;
+ background:var(--wash,#e6f1e8);
 }
 
 .xiaomi-device .home-device-summary {
- background:#f8eee4;
- border-color:#eaded2;
+ background:var(--warn-bg,#f8eee4);
+ border-color:var(--line,#eaded2);
 }
 
 .home-device-summary small,
@@ -58,7 +58,7 @@
  height:78px;
  border-radius:10px;
  object-fit:contain;
- background:white;
+ background:var(--surface,white);
 }
 
 .home-device-metrics {
@@ -67,14 +67,14 @@
  gap:12px 16px;
  margin:0;
  padding:13px 15px;
- border:1px solid #dbe5de;
+ border:1px solid var(--line,#dbe5de);
  border-radius:13px;
- background:white;
+ background:var(--surface,white);
 }
 
 .home-device-metrics dt {
  font-size:13px;
- color:#536858;
+ color:var(--muted,#536858);
 }
 
 .home-device-metrics dd {
@@ -102,7 +102,7 @@
 .home-device-panel .home-device-metrics,
 .home-device-detail .card .home-device-metrics {
  border:0;
- border-top:1px solid #e7ece8;
+ border-top:1px solid var(--line,#e7ece8);
  border-radius:0;
  padding:10px 0;
 }
@@ -120,8 +120,8 @@
  gap:5px;
  border-radius:11px;
  padding:9px 12px;
- background:#faedde;
- color:#874313;
+ background:var(--warn-bg,#faedde);
+ color:var(--warn,#874313);
 }
 
 .home-device-actions {
