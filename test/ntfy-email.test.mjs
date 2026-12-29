@@ -106,3 +106,34 @@ test('ntfy failures expose only controlled codes, including verification races a
     }
   }
 });
+
+test('checking an address never publishes, and only the account read retries with a fresh timeout',async t=>{
+  const send=ntfySender({ntfy_token:token});
+  const calls=[];
+  t.mock.method(globalThis,'fetch',async(url,request)=>{
+    calls.push(request);
+    if(calls.length===1)throw Object.assign(Error(to),{cause:{code:'ETIMEDOUT'}});
+    if(request.method==='GET')return Response.json(account);
+    throw Error('unconfirmed');
+  });
+  await send.check(to);
+  assert.deepEqual(calls.map(c=>c.method),['GET','GET']);
+  await assert.rejects(send(alert),error=>error.code==='TEMPORARY'&&!error.preflight);
+  assert.deepEqual(calls.map(c=>c.method),['GET','GET','GET','POST']);
+  assert.equal(new Set(calls.map(c=>c.signal)).size,4);
+});
+
+test('DNS, timeout and certificate failures occur before the message is submitted',async t=>{
+  const send=ntfySender({ntfy_token:token});
+  let errorCode;
+  const calls=[];
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    calls.push(options.method);
+    throw Object.assign(Error(to+token),{cause:{code:errorCode}});
+  });
+  for(const [code,reason,count] of [['EAI_AGAIN','dns',2],['ETIMEDOUT','timeout',2],['CERT_HAS_EXPIRED','tls',1]]){
+    errorCode=code;calls.length=0;
+    await assert.rejects(send(alert),{code:'TEMPORARY',reason,preflight:true,message:'ntfy TEMPORARY'});
+    assert.deepEqual(calls,Array(count).fill('GET'));
+  }
+});

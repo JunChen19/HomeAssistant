@@ -108,7 +108,8 @@ if(addon){
   if(!process.env.SUPERVISOR_TOKEN)throw Error('缺少 Home Assistant 服务授权。');
   const uid=one('SELECT id FROM users WHERE name=?',username).id;
   run('INSERT OR IGNORE INTO bridge(uid,url,secret) VALUES(?,?,?)',uid,'http://supervisor/core','supervisor');
-  listenForMailTest(process.stdin,()=>alertEmail.sendTest(uid),message=>console.log('NestHub mail test:',message));
+  listenForMailTest(process.stdin,()=>alertEmail.sendTest(uid),
+    message=>console.log('NestHub mail test:',message),()=>alertEmail.check(uid));
 }
 function bridgeToken(row){return row.secret==='supervisor'&&addon?process.env.SUPERVISOR_TOKEN:decrypt(row.secret);}
 function haFetch(url,token,path,payload,timeout=8000){

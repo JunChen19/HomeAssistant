@@ -160,3 +160,25 @@ test('ntfy tests use the saved address once, never disclose device data and pres
   tick(60000);await mail.flush();
   assert.equal(deliveries.length,7);
 });
+
+test('HAOS check validates the saved owner mailbox without sending or claiming a test',async t=>{
+  const sent=[],checks=[],logs=[],input=new PassThrough();
+  const send=Object.assign(async message=>sent.push(message),{provider:'ntfy',check:async to=>checks.push(to)});
+  const {mail,tick}=fixture(t,send);
+  const to='demo@example.test';
+  await assert.rejects(mail.check(1),{status:409});
+  const saved=mail.save(1,to);
+  listenForMailTest(input,()=>mail.sendTest(1),message=>logs.push(message),()=>mail.check(1));
+  input.end('"check_alert_email"\n"check_alert_email"\n');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(checks,[to]);
+  assert.match(logs.join(' '),/检查通过/);
+  assert.match(logs.join(' '),/等待/);
+  assert.deepEqual(sent,[]);
+  assert.deepEqual(saved,mail.settings(1));
+  await mail.sendTest(1);
+  assert.equal(sent.length,1);
+  tick(30001);
+  send.check=async()=>{throw Object.assign(Error(to),{reason:'dns'})};
+  await assert.rejects(mail.check(1),{status:502,message:/域名解析失败。未提交邮件/});
+});

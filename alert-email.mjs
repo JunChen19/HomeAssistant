@@ -2,11 +2,24 @@ import {createInterface} from 'node:readline';
 
 // Home Assistant JSON-encodes the string input and appends a newline.
 // The action has no recipient, message or user parameters.
-export function listenForMailTest(input,sendTest,report){
+export function listenForMailTest(input,sendTest,report,check){
   return createInterface({input}).on('line',line=>{
-    if(line.trim()!=='"test_alert_email"')return;
-    sendTest().then(result=>report(result.message),err=>report(err.status?err.message:'无法完成试发。'));
+    const action=line.trim()==='"test_alert_email"'?sendTest:line.trim()==='"check_alert_email"'?check:null;
+    if(!action)return;
+    action().then(result=>report(result.message),err=>report(err.status?err.message:'无法完成邮件检查。'));
   });
+}
+
+function mailError(error,preflight){
+  if(error?.code==='AUTH')return 'ntfy 授权无效，请检查家庭服务器上的访问令牌。';
+  if(error?.code==='UNVERIFIED')return '请先在 ntfy 账号中验证这个收件邮箱。';
+  if(error?.code==='QUOTA')return 'ntfy 发送额度已用完，请稍后再试。';
+  if(!preflight)return '未能确认邮件服务受理，请检查收件箱和发件配置。';
+  const reason=new Map([
+    ['timeout','连接超时'],['dns','域名解析失败'],['tls','证书校验失败'],
+    ['connection','连接失败'],['upstream','服务暂不可用']
+  ]).get(error?.reason)||'服务响应异常';
+  return 'ntfy 账号检查未通过，'+reason+'。未提交邮件。';
 }
 
 // A single bare mailbox. Never pass a display name, address list or control
@@ -101,6 +114,19 @@ export function createAlertEmail(db,{encrypt,decrypt,send,isActive=()=>true,now=
     return settings(uid);
   }
 
+  let nextCheck=0;
+  async function check(uid){
+    const to=settings(uid).email;
+    if(!to)throw Object.assign(Error('请先保存收件邮箱。'),{status:409});
+    if(!ntfy)throw Object.assign(Error('请先配置 ntfy。'),{status:409});
+    if(now()<nextCheck)throw Object.assign(Error('请等待 30 秒后再检查。'),{status:429});
+    nextCheck=now()+30000;
+    try{await send.check(to)}catch(error){
+      throw Object.assign(Error(mailError(error,true)),{status:502});
+    }
+    return {message:'ntfy 账号和收件邮箱检查通过，未提交邮件。'};
+  }
+
   // Both entry points use the saved address. Tests never create events,
   // consume the real alarm's retry budget or change its delivery status.
   async function sendTest(uid){
@@ -115,12 +141,7 @@ export function createAlertEmail(db,{encrypt,decrypt,send,isActive=()=>true,now=
       await send(ntfy?{to,subject,time}:{to,subject,
         text:'这是一封栖家测试邮件，不代表设备异常，无需处理。\n测试时间（北京时间） '+clock.format(time)});
     }catch(error){
-      const message=ntfy&&({
-        AUTH:'ntfy 授权无效，请检查家庭服务器上的访问令牌。',
-        UNVERIFIED:'请先在 ntfy 账号中验证这个收件邮箱。',
-        QUOTA:'ntfy 发送额度已用完，请稍后再试。'
-      })[error?.code];
-      throw Object.assign(Error(message||'未能确认邮件服务受理，请检查收件箱和发件配置。'),{status:502});
+      throw Object.assign(Error(mailError(ntfy?error:null,ntfy&&error?.preflight)),{status:502});
     }
     return {message:(ntfy?'ntfy':'邮件服务')+' 已受理，请检查收件箱和垃圾邮件。'};
   }
@@ -159,5 +180,5 @@ export function createAlertEmail(db,{encrypt,decrypt,send,isActive=()=>true,now=
       }
     }finally{busy=false;}
   }
-  return {settings,save,observe,flush,sendTest};
+  return {settings,save,observe,flush,sendTest,check};
 }
