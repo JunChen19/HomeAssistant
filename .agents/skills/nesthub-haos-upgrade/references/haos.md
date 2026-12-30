@@ -32,6 +32,8 @@
 
 ## 同步家庭服务器清单
 
+以下写入和安装只能在[家庭发布队列](queue.md)的 `publish` 阶段执行。用队列传入的实际基线核对共享清单、已安装版本及生效 APK，跳过被替代版本。每次替换前确认清单仍与读回内容相同。
+
 1. 镜像验收成功后，通过 Finder「前往 → 连接服务器」打开 `smb://<HAOS 主机>/local_apps`，按私有交接说明登录并核对实际挂载路径。常见挂载位置为 `/Volumes/local_apps`，重名时以 Finder 或当前挂载结果为准。目标文件是原有 `nesthub_monitor/config.yaml`。
 2. 从发布标签导出清单，在同一共享目录暂存新文件，核对内容后替换。下面命令以独立 shell 执行。`share` 使用已核实的挂载位置。
 
@@ -39,12 +41,15 @@
    (
      set -eu
      share='/Volumes/local_apps/nesthub_monitor'
-     test -f "$share/config.yaml"
+     test -n "$NEST_RELEASE_TARGET"
+     test "$version" = "$NEST_RELEASE_VERSION"
+     original=$(shasum -a 256 "$share/config.yaml")
      staged=$(mktemp "$share/.nesthub-config.XXXXXXXX")
      trap 'rm -f -- "$staged"' EXIT
      git show "${tag}:config.yaml" > "$staged"
      chmod "$(stat -f '%Lp' "$share/config.yaml")" "$staged"
      node scripts/check-haos-release.mjs --version "$version" --published-config "$staged"
+     test "$original" = "$(shasum -a 256 "$share/config.yaml")"
      mv -f "$staged" "$share/config.yaml"
      node scripts/check-haos-release.mjs --version "$version" --published-config "$share/config.yaml"
    )

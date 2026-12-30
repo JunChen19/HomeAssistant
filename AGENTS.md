@@ -12,6 +12,9 @@
 
 ## 版本与发布
 
+- 所有开发会话、工作树及补发任务统一使用同一台发布机、同一用户的 [家庭发布队列](.agents/skills/nesthub-haos-upgrade/references/queue.md)。开始开发、选版本号和重试前运行 `node scripts/release-queue.mjs status`。可并行开发、构建、验证及上传独立临时包。只能在 `node scripts/release-queue.mjs run --version <安装版本> --build-dir <该版独立快照目录> -- <私有发布命令>` 调用的 `publish` 阶段写共享清单、触发安装或启用 APK，禁止各会话另开发布队列或定时重试旧版本。
+- 通过测试、原签名检查、标签及镜像验证的新版就绪后立即入队。只有安装版本与 Android versionCode 均递增、Git 历史包含前版、可从实际版本直接升级时，才自动取消被覆盖的待发布版本，保留其提交、标签、镜像和签名包。收到 `superseded`（退出码 20）即停止该版的预传、排队和重试，不再切换 HAOS 或 APK 清单。不得因开发中、验证失败或分叉的版本取消可用版本。
+- 已开始写共享清单或安装的版本由原任务完成两端验收，禁止中断、强制解锁或重复安装。随后按家庭端实际已安装版本和生效 APK 接续最新待发布版，跳过中间版，无需逐版等待回执。比如 1.4.40 安装中，1.4.41 排队，1.4.42 就绪，验收 1.4.40 后直接发 1.4.42。中断时核实在途任务及共享状态，以同版本 `resume` 恢复。发布流程改动同时运行 `node --test test/haos-release.test.mjs test/android-update.test.mjs test/release-candidate.test.mjs test/release-queue.test.mjs`。
 - HAOS 和 Android APK 的发布由 Codex 在同一轮完成。沿用已授权的访问自行推送标签、同步家庭服务器、自动更新栖家应用并验收，无需用户确认。遇到访问阻塞时先排查并重试，只有需要用户恢复访问时才请用户处理。
 - 在 Home Assistant 中更新已安装的栖家应用时，沿用每日自动备份，不另做升级前备份。通过栖家对应的更新实体调用 `update.install` 时设置 `backup: false`。此授权仅适用于栖家应用的正常升级，不包括升级 HAOS 操作系统、其他应用或执行还原。
 - HAOS 和 Android APK 使用同一个安装版本号。发布时核对 `config.yaml` 的 `version` 与 `android/AndroidManifest.xml` 的 `versionName` 一致。发布全新版本时，共同版本号应高于两端已发布的安装版本，Android 的 `versionCode` 也应递增。给另一端补齐现有版本时，沿用已发布的标签和安装包。项目展示版本单独维护。

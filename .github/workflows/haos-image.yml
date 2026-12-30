@@ -13,8 +13,14 @@ on:
       - 'haos-entrypoint.mjs'
       - 'server.mjs'
       - 'scripts/check-android-update.mjs'
+      - 'scripts/check-haos-release.mjs'
+      - 'scripts/release-candidate.mjs'
+      - 'scripts/release-queue.mjs'
       - 'scripts/smoke-haos-android-update.mjs'
       - 'test/android-update.test.mjs'
+      - 'test/haos-release.test.mjs'
+      - 'test/release-candidate.test.mjs'
+      - 'test/release-queue.test.mjs'
 
 permissions:
   contents: read

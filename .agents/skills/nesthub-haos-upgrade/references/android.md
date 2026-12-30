@@ -29,6 +29,8 @@ Mac 脚本按固定哈希下载或复用 sherpa-ncnn 运行库和中文离线模
 
 ## 发布 APK 到家里并验收
 
+按[家庭发布队列](queue.md)为每版保存独立构建快照。队列外只可预传按版本和摘要隔离的临时包。写入 `android-staged.json`、正式包更名、切换 `android-update.json` 及验收都由取得发布权的任务完成。以实际生效 APK 为基线，允许跳过中间版本。
+
 HAOS 和 Android 同轮更新时，APK 内嵌 `public/` 并连接实际运行的服务端。用测试实例核对旧 APK 对新版服务及新 APK 对现网服务的受影响功能。若新 APK 需要新版服务，先准备并验签 APK，等栖家应用自动升级且服务验收通过，再切换 Android 更新清单。
 
 1. 在发布前核对 GitHub 远端源码提交以及运行中栖家实际读取的 `NEST_ANDROID_RELEASE_DIR`。标准 HAOS 清单使用 `/local_apps/nesthub_monitor/release`。在 Mac Finder 连接 `smb://<HAOS 地址>/local_apps`，用已授权账号挂载，在实际挂载的 `nesthub_monitor/release` 操作。另一套实例按部署配置和实际挂载位置核实。
@@ -36,8 +38,8 @@ HAOS 和 Android 同轮更新时，APK 内嵌 `public/` 并连接实际运行的
 3. 使用已授权的栖家会话令牌，通过 `NEST_ANDROID_UPDATE_TOKEN` 验收手机实际使用的更新清单、下载接口和旧版客户端的更新通知。仅允许读回共享目录时，使用 `--published-dir` 进行目录级验证，交付时注明手机接口尚未验收。该脚本会校验版本、`versionCode`、字节数和 APK SHA-256。改动发布流程时，运行 `node --test test/haos-release.test.mjs test/android-update.test.mjs`。
 
 ```bash
-node scripts/check-android-update.mjs --version '<版本>' --server '<栖家地址>'
-node scripts/check-android-update.mjs --version '<版本>' --published-dir '<运行中的发布目录>'
+node scripts/check-android-update.mjs --version "$NEST_RELEASE_VERSION" --build-dir "$NEST_RELEASE_BUILD_DIR" --server '<栖家地址>'
+node scripts/check-android-update.mjs --version "$NEST_RELEASE_VERSION" --build-dir "$NEST_RELEASE_BUILD_DIR" --published-dir '<运行中的发布目录>'
 ```
 
 手机使用「设置 → 应用更新」领取覆盖安装。交付报告写明源码提交、Android 版本和 `versionCode`、签名验证及家庭发布的验收结果。若用户只要源码或本地 APK，按其指定范围交付。`release/` 产物由项目忽略，家庭更新使用现有栖家 API。

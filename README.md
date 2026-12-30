@@ -330,7 +330,7 @@ HAOS 1.4.16 起，启用了持续接收的手机会通过现有连接收到新�
 | --- | --- |
 | <img src="docs/previews/android-update-settings.png" alt="演示账号当前已是最新版本，可手动检查更新" width="234"> | <img src="docs/previews/android-update-required.png" alt="旧版栖家停留在强制更新页，显示当前版本、最新版本和下载按钮" width="234"> |
 
-发布 Android 更新时，将签名 APK 放到运行中栖家配置的 `NEST_ANDROID_RELEASE_DIR`，校验后再替换该目录中的 `android-update.json`。需要新版 HAOS 的 APK，先等家庭服务新版运行并通过验收，再切换清单。HAOS 镜像发布前会在容器内测试 APK 暂存、清单切换及旧版客户端收到更新。使用 `--server` 和已授权的 `NEST_ANDROID_UPDATE_TOKEN` 可验收家庭服务器的更新检查、完整下载及旧版客户端通知接口。`--published-dir` 核对共享清单及 APK。家庭手机上的系统通知由真机验收。
+发布 Android 更新时，由[家庭发布队列](.agents/skills/nesthub-haos-upgrade/references/queue.md)选中的任务将签名 APK 放到运行中栖家配置的 `NEST_ANDROID_RELEASE_DIR`，校验后再替换该目录中的 `android-update.json`。需要新版 HAOS 的 APK，先等家庭服务新版运行并通过验收，再切换清单。HAOS 镜像发布前会在容器内测试 APK 暂存、清单切换及旧版客户端收到更新。使用 `--server` 和已授权的 `NEST_ANDROID_UPDATE_TOKEN` 可验收家庭服务器的更新检查、完整下载及旧版客户端通知接口。`--published-dir` 核对共享清单及 APK。家庭手机上的系统通知由真机验收。
 
 ```powershell
 node scripts/check-android-update.mjs --version '<目标版本>' --server '<栖家地址>'
@@ -372,6 +372,12 @@ Android 在 Windows 上使用 JDK 17、Android SDK Platform 35 和 Build Tools 3
 构建脚本会准备离线语音模型和识别库，随后将它们打包进 APK。脚本将签名 APK 和更新清单写入 `release/`。首次运行会在当前 Windows 用户配置下生成签名材料，后续覆盖更新需沿用该签名。Android 和 HAOS 安装版本一致时，可加 `-Haos` 一并生成 HAOS 安装包。
 
 macOS 上使用 [`android/build-macos.sh`](android/build-macos.sh) 构建同签名 APK。SDK、原签名校验、家庭发布及验收见 [Android 构建和发布](.agents/skills/nesthub-haos-upgrade/references/android.md)。开发、GitHub 推送和 HAOS 部署见 [栖家开发与发布技能](.agents/skills/nesthub-haos-upgrade/SKILL.md)。
+
+### 多任务发布
+
+多个开发会话可以并行构建。家庭端通过 [release-queue.mjs](scripts/release-queue.mjs) 串行升级，同一时刻只保留一个待发布版本。已通过测试、原签名核验且包含旧版改动的新版，经过标签、镜像和 APK 校验后自动替代排队中的旧版。已经启动的安装和两端验收继续完成。比如 1.4.40 安装中、1.4.41 排队时，1.4.42 就绪后可从 1.4.40 直接升级到 1.4.42。历史标签和签名包保留。
+
+所有工作树使用同一台发布机上的同一用户。用 `node scripts/release-queue.mjs status` 查看状态。队列只管理家庭端发布，GitHub 标签和 GHCR 镜像仍按版本独立保存。队列操作仅限开发环境，语音助手不提供发布或取消入口。详见[入队、接续与中断恢复](.agents/skills/nesthub-haos-upgrade/references/queue.md)。
 
 ## 版本记录
 

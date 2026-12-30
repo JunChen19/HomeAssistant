@@ -86,15 +86,20 @@ export async function inspectMountedUpdate(directory) {
   return {phase: staged ? 'staged' : 'active', version, versionCode, size, sha256};
 }
 
+export async function checkAndroidBuild({version, buildDir}) {
+  const expected = await manifest(buildDir, '本地构建');
+  if (expected?.version !== version) throw Error(`本地构建为 ${expected?.version ?? '未知版本'}，预期 ${version}。`);
+  validate(expected);
+  await checkApk(createReadStream(join(buildDir, `NestHub-${version}.apk`)), expected, '本地构建');
+  return expected;
+}
+
 export async function checkAndroidUpdate({version, buildDir = defaultBuildDir, publishedDir, server, token}) {
   if (!versionPattern.test(version) || Boolean(publishedDir) === Boolean(server)) {
     throw Error('请指定目标 --version，并选择 --published-dir 或 --server。');
   }
-  const expected = await manifest(buildDir, '本地构建');
-  if (expected?.version !== version) throw Error(`本地构建为 ${expected?.version ?? '未知版本'}，预期 ${version}。`);
-  validate(expected);
+  const expected = await checkAndroidBuild({version, buildDir});
   const apk = `NestHub-${version}.apk`;
-  await checkApk(createReadStream(join(buildDir, apk)), expected, '本地构建');
 
   if (publishedDir) {
     const [buildPath, publishedPath] = await Promise.all([realpath(buildDir), realpath(publishedDir)]);
