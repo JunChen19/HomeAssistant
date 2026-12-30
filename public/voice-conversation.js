@@ -154,6 +154,30 @@ function showVoiceCaptureStatus(message) {
 }
 
 const themeVoiceHelp = '可以问“现在是什么界面模式”，也可以说“切换到白天模式”或“切换到夜间模式”。只影响本机的栖家界面。';
+const catVoiceHelp = '可以问“猫咪动画暂停了吗”，也可以说“暂停猫咪动画”或“继续猫咪动画”。只影响本机总览。';
+
+function catVoiceIntent(text) {
+  const phrase = text.normalize('NFKC').replace(/[\s，,。！？!?、]/gu, '').replace(/^(?:请问|请|帮我|麻烦|把|总览的?)+/u, '');
+  const match = /^(暂停|继续|恢复|播放)?(?:缅因猫|猫咪|小猫)动画(暂停了吗|在播放吗|什么状态|暂停|继续|恢复)?$/u.exec(phrase);
+  if (!match) return;
+  if (match[1] && match[2]) return 'help';
+  const action = match[1] || match[2];
+  if (action === '暂停') return 'pause';
+  if (['继续', '恢复', '播放'].includes(action)) return 'resume';
+  return 'query';
+}
+
+function catVoiceReply(intent, alternatives) {
+  if (intent === 'help') return catVoiceHelp;
+  if (intent !== 'query' && alternatives.some(value => catVoiceIntent(value) !== intent))
+    return '识别结果不一致，未改变猫咪动画。请重新说明。';
+  const state = typeof homeLayout !== 'undefined' && homeLayout?.catMotion?.(intent);
+  if (state === 'editing') return '正在编辑布局，请先保存或取消编辑。';
+  if (state === 'reduced') return '本机开启了减少动态效果，猫咪保持静止。';
+  if (state === 'running') return '本机总览的猫咪动画正在播放。';
+  if (state === 'paused') return '本机总览的猫咪动画已暂停。';
+  return '当前总览无法显示猫咪动画。请检查设备同步、立体显示支持和户型空间。';
+}
 
 function voiceThemeIntent(text) {
   // Match a whole app command. A named device can have its own night mode.
@@ -208,18 +232,19 @@ async function sendVoiceTurn(text, alternatives=[], fromCapture=false) {
   renderVoiceConversation();
   try {
     const themeIntent = voiceThemeIntent(text);
-    if (themeIntent) {
+    const catIntent = catVoiceIntent(text);
+    if (themeIntent || catIntent) {
       // The server keys pending confirmations by conversation ID even when followUp is false.
       conversation.id = voiceId();
       conversation.followUp = false;
-      turn.reply = voiceThemeReply(themeIntent, candidates);
+      turn.reply = catIntent ? catVoiceReply(catIntent, candidates) : voiceThemeReply(themeIntent, candidates);
       if (voicePage) speakVoiceReply(turn.reply);
       return;
     }
     const result = await api('voice/command', payload);
     turn.reply = result.reply || '家庭服务器未返回回复。请先查看设备状态。';
     if (globalThis.NestTheme && /^(?:语音助手)?(?:操作手册|使用说明|使用帮助|帮助)[。！？!?]?$/u.test(text)) {
-      turn.reply += '\n\n' + themeVoiceHelp;
+      turn.reply += '\n\n' + themeVoiceHelp + '\n' + catVoiceHelp;
     }
     turn.correctedText = result.correctedText;
     turn.notes = Array.isArray(result.notes) ? result.notes.filter(s=>typeof s==='string') : [];

@@ -21,6 +21,7 @@ const emailSetting=/^(?:我想|我要|如何|怎么)?(?:打开|进入|跳转到|
 // Keep these intents distinct from both the vacuum's map and spoken status queries.
 const showLayout=/^(?:我想|我要)?(?:(?:打开|进入|跳转到|查看|看看|看一下|看)?(?:(?:全屋|全家|家庭|家里|我家)的?(?:设备)?(?:布局图?|户型图|地图|总览)|户型图)|(?:查看|看看|看一下)全屋的?设备)(?:页面)?$/;
 const editLayout=/^(?:我想|我要)?(?:打开|进入)?(?:编辑|调整|修改)(?:(?:全屋|家庭|家里)的?)?(?:设备)?(?:布局|摆放位置|摆放)(?:页面)?$/;
+const showCats=/^(?:我想|我要)?(?:查看|看看|看一下|看|打开)(?:总览里?的?)?(?:两只)?(?:缅因猫(?:动画)?|猫咪动画|小猫动画|动画猫)$/;
 const highlightClock=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 const pages=[
   ['pet_live','实时视频',/实时视频|实时影像|直播|^看看猫咪$/,hasCamera],
@@ -107,7 +108,7 @@ export function guideVoice({text,devices,previous}){
     if(found.length===1)return deviceGuide(found[0]);
     if(found.length>1)return pick(found,'guidePick');
   }
-  const reply=(general?intro:'没有匹配到已授权设备。')+'\n\n问状态，可以说“查看全屋设备状态”“家里哪些设备正在工作”“哪些设备需要处理”“家里有哪些离线设备”或“低电量告警”。\n看户型，可以说“打开全屋布局”“查看全屋设备”或“编辑布局”。单指左右拖动旋转房屋，双指捏合缩放、拖动平移。编辑时拖动设备并保存。\n查作业记录，可以问“最近有哪些设备完成了工作？”\n'+emailHelp+'\n查用法，可以问“我可以如何操作'+devices[0].name+'？”\n需要看画面、地图或记录时，我会先问你是否跳转。\n\n选择设备或说出序号查看用法。查看手册不会执行操作。';
+  const reply=(general?intro:'没有匹配到已授权设备。')+'\n\n问状态，可以说“查看全屋设备状态”“家里哪些设备正在工作”“哪些设备需要处理”“家里有哪些离线设备”或“低电量告警”。\n看户型，可以说“打开全屋布局”“查看全屋设备”或“编辑布局”。单指左右拖动旋转房屋，双指捏合缩放、拖动平移。编辑时拖动设备并保存。说“看看缅因猫”，确认后可在总览查看动画。\n查作业记录，可以问“最近有哪些设备完成了工作？”\n'+emailHelp+'\n查用法，可以问“我可以如何操作'+devices[0].name+'？”\n需要看画面、地图或记录时，我会先问你是否跳转。\n\n选择设备或说出序号查看用法。查看手册不会执行操作。';
   return {...pick(devices,'guidePick'),reply,speech:reply};
 }
 
@@ -138,6 +139,11 @@ export function pageVoice({text,devices,previous,canOpenPetkitApp=false,autoHigh
     return previous.layoutEdit?
       {reply:'请在总览的「编辑布局」中调整设备位置并保存。',navigate:{kind:'home_layout_edit'}}:
       {reply:'请在总览查看全屋布局。单指左右拖动旋转房屋，双指缩放或平移。',navigate:{kind:'home_layout'}};
+  }
+  if(showCats.test(s)){
+    if(!devices.length)return {reply:'请先在栖家设置中选择语音设备。'};
+    return {reply:'两只缅因猫是动画，无法反映真实宠物的位置。是否跳转到总览查看？',
+      choices:['确认跳转','取消'],followUp:true,state:{layoutEdit:false}};
   }
   const layoutEdit=editLayout.test(s);
   if(layoutEdit||showLayout.test(s)){

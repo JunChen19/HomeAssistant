@@ -210,3 +210,32 @@ test('email page navigation only focuses the form for the active foreground conv
   await run("voicePage={close(){},remove(){}};openVoiceDestination({kind:'alert_email',test:true},voiceConversation,voicePage)");
   assert.deepEqual(calls,['draw','focus','draw','focusTest']);
 });
+
+test('cat motion stays local, reports actual state and drops stale confirmations', async()=>{
+  const {calls,run,context,send}=themeConversation();
+  let state='running';
+  context.homeLayout={catMotion(action){
+    if(action==='pause')state='paused';
+    if(action==='resume')state='running';
+    return state;
+  }};
+  await send('看看缅因猫');
+  assert.match(await send('暂停猫咪动画',['暂停缅因猫动画']),/已暂停/);
+  assert.match(await send('猫咪动画暂停了吗？'),/已暂停/);
+  assert.match(await send('继续猫咪动画',['不要继续猫咪动画']),/未改变/);
+  assert.equal(state,'paused');
+  assert.match(await send('请继续猫咪动画'),/正在播放/);
+  assert.equal(run('voiceConversation.followUp'),false);
+  assert.equal(calls.length,1);
+  await send('确认');
+  assert.notEqual(calls[0].conversationId,calls[1].conversationId);
+  context.homeLayout.catMotion=()=> 'editing';
+  assert.match(await send('继续猫咪动画'),/编辑布局/);
+  context.homeLayout.catMotion=()=> 'reduced';
+  assert.match(await send('继续猫咪动画'),/静止/);
+  delete context.homeLayout;
+  assert.match(await send('暂停猫咪动画'),/无法显示/);
+  await send('看看猫咪');
+  assert.equal(calls.at(-1).text,'看看猫咪');
+  assert.match(await send('操作手册'),/暂停猫咪动画.*继续猫咪动画/);
+});

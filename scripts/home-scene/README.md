@@ -9,11 +9,13 @@
 ```sh
 npm ci --prefix scripts/home-scene
 npm run build --prefix scripts/home-scene
-node --test scripts/home-scene/plan.test.mjs
+node --test scripts/home-scene/*.test.mjs
 ```
 
 - `plan.mjs` 提供公开示例、户型检查和可用的绘制指令。家庭户型由服务端单独提供，不能写入此目录、静态资源、APK、测试或公开截图。
 - `house.mjs` 绘制地板、墙和家具，合并静态网格。只有白名单中的指令可以调用绘制函数，参数为有限数值。
+- `cats.mjs` 绘制两只缅因猫，按移动距离更新步态。旧户型中的 `nap` 和 `kitten` 指令仍可读取，场景统一绘制两只活动模型，避免重复。
+- `roaming.mjs` 按地面轮廓、禁放区、墙、家具和设备占地计算通路。调整家具或设备尺寸时同步核对通行范围。路线只在本机生成，不会保存到布局或上报给 Home Assistant。
 - `devices.mjs` 按品类建模。模型底面以局部坐标原点为中心，正面朝 +Z，单位为米。设备工作动画仅在在线且正在工作时播放。红外电视模型不推断开机状态，扫地机显示用户指定的摆位。
 - `scene.mjs` 管理相机、投影、点选、光照和渲染资源。页面移除场景时调用实例的 `dispose()`。浏览器不支持 WebGL 2 或无法渲染时由首页处理降级。
 

@@ -1,5 +1,6 @@
 'use strict';
 globalThis.NestHome = (() => {
+  let catsPaused = false;
   const icons = globalThis.homeIcons;
   const icon = (name, size = 0) =>
     '<svg ' +
@@ -369,6 +370,23 @@ globalThis.NestHome = (() => {
       });
       $$('[data-fn=undo]').forEach((b) => (b.disabled = undo.length === 0));
     }
+    let catButton = false;
+    function catMotion(action) {
+      if (editing) return 'editing';
+      const state = view.catMotion?.() || 'unavailable';
+      if ((action === 'pause' || action === 'resume') && (state === 'paused' || state === 'running')) {
+        catsPaused = action === 'pause';
+        view.setMode({ catsPaused });
+        const button = $('[data-fn=cats]');
+        if (button) {
+          button.title = catsPaused ? '继续猫咪动画' : '暂停猫咪动画';
+          button.setAttribute('aria-label', button.title);
+          button.innerHTML = icon(catsPaused ? 'Play' : 'Pause');
+        }
+        return view.catMotion();
+      }
+      return state;
+    }
     function renderChrome() {
       if (!editing) renderAside();
       root.classList.toggle('edit', editing);
@@ -395,6 +413,7 @@ globalThis.NestHome = (() => {
           0,
           tab.offsetLeft - tab.parentNode.offsetLeft - tab.parentNode.clientWidth / 2 + tab.offsetWidth / 2,
         );
+      catButton = ['paused', 'running'].includes(catMotion());
       $('.toolbar').innerHTML =
         '<div class="stripe">' +
         seg(
@@ -408,6 +427,9 @@ globalThis.NestHome = (() => {
               mode === 'all' ? '隐藏全部标记' : mode === 'none' ? '显示动态标记' : '显示全部设备',
               'square ' + (mode === 'all' ? 'active' : ''),
             )) +
+        (catButton
+          ? btn('cats', catsPaused ? 'Play' : 'Pause', catsPaused ? '继续猫咪动画' : '暂停猫咪动画', 'square')
+          : '') +
         '</div><div class="stripe">' +
         seg(btn('minus', 'Minus', '缩小') + '<span class="scale">100%</span>' + btn('plus', 'Plus', '放大')) +
         btn('reset', 'LocateFixed', '回到全屋', 'square') +
@@ -444,7 +466,8 @@ globalThis.NestHome = (() => {
         d.label = d.el.querySelector('.chip span');
       }
     }
-    function drawPins(centers, p, scale) {
+    function drawPins(centers, p, scale, motion) {
+      if (!editing && catButton !== (motion === 'running' || motion === 'paused')) renderChrome();
       const width = stage.clientWidth,
         height = stage.clientHeight;
       const compact = width < 620,
@@ -745,6 +768,7 @@ globalThis.NestHome = (() => {
         return;
       }
       if (key === 'edit') return edit(id);
+      if (key === 'cats') return catMotion(catsPaused ? 'resume' : 'pause');
       if (key === 'list') {
         if (editing)
           modal(
@@ -878,7 +902,7 @@ globalThis.NestHome = (() => {
     const unbindTheme = themeSwitch($('.theme'), mode => {
       const night = mode === 'night';
       root.classList.toggle('night', night);
-      view.setMode({ night });
+      view.setMode({ night, catsPaused });
     });
     renderChrome();
     // Browse with one finger. Editing changes only our independent placement copy.
@@ -1026,6 +1050,7 @@ globalThis.NestHome = (() => {
       }
     });
     return {
+      catMotion,
       get editing() {
         return editing;
       },

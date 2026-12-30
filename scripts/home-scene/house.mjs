@@ -35,8 +35,7 @@ export function buildHouse({ outline, commands }) {
     tx.anisotropy = 4;
     return tx;
   }
-  const room = new T.Group(),
-    actors = new T.Group();
+  const room = new T.Group();
   function group(x = 0, z = 0, a = 0, y = 0, g = room) {
     const b = new T.Group();
     b.position.set(x, y, z);
@@ -366,7 +365,7 @@ export function buildHouse({ outline, commands }) {
     cyl(p, tan, 0, 0.7, 0, 0.526, 0.072, 0.525, 40).scale.x = 1.21;
     for (let i = 0; i < 4; i++) {
       const a = i * H + PI * 0.04;
-      seat(x + Math.sin(a) * 0.839, z + Math.cos(a) * 0.761, PI + a, i % 2 ? 0x628576 : 0x9ba885);
+      seat(x + Math.sin(a) * 0.759, z + Math.cos(a) * 0.761, PI + a, i % 2 ? 0x628576 : 0x9ba885);
       cyl(p, white, Math.sin(a) * 0.414, 0.746, Math.cos(a) * 0.343, 0.12, 0.028, 0.098);
     }
     orb(p, 0xeee7d3, 0, 0.824, 0, 0.108, 0.122, 0.108);
@@ -375,36 +374,6 @@ export function buildHouse({ outline, commands }) {
       let f = group(0, 0, i * 1.82, 0.921, p);
       cyl(f, pine, 0.062, 0.141, 0, 0.007, 0.28, 0.006, 6).rotation.z = -0.44;
       orb(f, i % 2 ? 0xffbe30 : clay, 0.13, 0.276 + (i % 3) * 0.033, 0, 0.05, 0.07, 0.053);
-    }
-  }
-  function nap(x, z, y, yaw) {
-    const p = group(x, z, yaw, y);
-    contact(p, 0, 0, 0.844, 0.637, 0.001, 0.35);
-    const ginger = 0xde8742;
-    orb(p, ginger, 0, 0.139, 0.012, 0.293, 0.156, 0.224);
-    orb(p, white, -0.044, 0.098, 0.132, 0.188, 0.095, 0.135);
-    orb(p, ginger, -0.164, 0.214, 0.114, 0.154, 0.139, 0.132);
-    orb(p, white, -0.156, 0.195, 0.181, 0.116, 0.087, 0.086);
-    orb(p, dark, -0.156, 0.222, 0.266, 0.017, 0.013, 0.012);
-    for (let i of [-1, 1]) {
-      const ear = cyl(p, ginger, -0.164 + i * 0.105, 0.344, 0.109, 0.009, 0.155, 0.069, 4);
-      ear.rotation.z = i * -0.294;
-      orb(p, dark, -0.158 + i * 0.06, 0.245, 0.232, 0.027, 0.008, 0.015).rotation.z = i * 0.285;
-    }
-    for (let i = 0; i < 4; i++)
-      orb(p, 0xb56232, -0.054 + i * 0.079, 0.264 - 0.013 * i * i * 0.48, -0.046, 0.02, 0.031, 0.067);
-    for (let i = 0; i < 11; i++) {
-      let a = i * 0.221;
-      orb(
-        p,
-        i > 8 ? white : ginger,
-        0.103 + 0.164 * Math.cos(a),
-        0.111,
-        0.072 + 0.145 * Math.sin(a),
-        0.052,
-        0.049,
-        0.049
-      );
     }
   }
   function bed(x, z, yaw) {
@@ -540,34 +509,6 @@ export function buildHouse({ outline, commands }) {
       orb(mat, 0xba9873, -0.17 + 0.201 * Math.cos(a), 0.068, 0.15 - 0.175 * Math.sin(a), 0.04, 0.012, 0.06);
     }
   }
-  function kitten(x, z, yaw) {
-    const k = group(x, z, yaw, 0.062, actors);
-    contact(k, 0, 0, 0.757, 0.713);
-    const fur = 0xfafff7,
-      grey = 0x6d7376;
-    orb(k, fur, 0, 0.197, 0, 0.149, 0.198, 0.177);
-    orb(k, grey, 0.031, 0.194, -0.06, 0.144, 0.171, 0.144);
-    const head = group(0, 0, 0, 0, k);
-    orb(head, fur, 0, 0.418, 0.023, 0.174, 0.148, 0.144);
-    orb(head, grey, 0.076, 0.447, 0.051, 0.081, 0.099, 0.098);
-    for (let i of [-1, 1]) {
-      orb(head, ink, i * 0.069, 0.436, 0.154, 0.018, 0.024, 0.016);
-      orb(k, fur, i * 0.072, 0.059, 0.119, 0.056, 0.06, 0.085);
-      cyl(head, i === 1 ? grey : fur, i * 0.109, 0.557, 0.018, 0.008, 0.181, 0.076, 4).rotation.z = i * -0.245;
-    }
-    orb(head, 0xc08670, 0, 0.393, 0.169, 0.02, 0.014, 0.013);
-    const tail = group(0, 0, 0, 0, k);
-    for (let i = 0; i < 12; i++) {
-      const a = i * 0.232;
-      orb(tail, i > 9 ? fur : grey, 0.121 + 0.134 * Math.sin(a), 0.054, -0.179 * Math.cos(a), 0.039, 0.044, 0.044);
-    }
-    k.userData.tick = (t) => {
-      tail.rotation.y = Math.sin(t * 1.72) * 0.32;
-      head.rotation.y = 0.3 * Math.sin(t * 0.89) + 0.19 * Math.sin(t * 1.3);
-      head.rotation.z = 0.057 * Math.sin(t * 0.63);
-      head.position.y = 0.007 * Math.sin(t * 2.7);
-    };
-  }
   function batch(g) {
     g.updateMatrixWorld(true);
     const batches = new Map(),
@@ -611,7 +552,6 @@ export function buildHouse({ outline, commands }) {
     ['sofa', [sofa, 32]],
     ['coffee', [coffee, 48]],
     ['dining', [dining, 62]],
-    ['nap', [nap, 26]],
     ['bed', [bed, 18]],
     ['ottoman', [ottoman, 2]],
     ['deskChair', [deskChair, 22]],
@@ -620,22 +560,21 @@ export function buildHouse({ outline, commands }) {
     ['sideTable', [sideTable, 8]],
     ['tree', [tree, 27]],
     ['petRug', [petRug, 8]],
-    ['kitten', [kitten, 28]],
     ['mat', [(x, z, w, d, c) => box(room, c, x, 0.022, z, w, 0.044, d, 0.02), 1]],
     ['ball', [(x, z, r, c) => orb(room, c, x, r, z, r), 1]],
   ]);
   floor();
   let budget = 4000;
   for (const [name, ...args] of commands) {
+    // Older plans contain stationary cats. The roaming pair replaces both.
+    if (name === 'nap' || name === 'kitten') continue;
     const [build, cost] = catalog.get(name);
     budget -= cost;
     if (budget < 0) throw new RangeError('场景过于复杂');
     build(...args);
   }
   const home = batch(room);
-  home.add(actors);
-  home.userData.tick = (t) => actors.children.forEach((k) => k.userData.tick(t));
   room.clear();
   cache.clear();
-  return { home, contact, animated: actors.children.length > 0 };
+  return { home, contact };
 }

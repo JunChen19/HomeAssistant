@@ -8,7 +8,7 @@ test('identity and guide work without devices or a cloud key',()=>{
     assert.match(guideVoice({text,devices:[]}).reply,/栖家语音助手.*选择设备/);
   }
   const guide=guideVoice({text:'操作手册',devices});
-  for(const sample of ['打开全屋布局','查看全屋设备','编辑布局'])assert.ok(guide.reply.includes(sample));
+  for(const sample of ['打开全屋布局','查看全屋设备','编辑布局','看看缅因猫'])assert.ok(guide.reply.includes(sample));
   assert.match(guide.reply,/单指左右拖动旋转房屋.*双指.*缩放.*平移/);
   assert.equal(guide.choices.length,1);
   const detail=guideVoice({text:guide.choices[0],devices,previous:guide.state});
@@ -61,6 +61,7 @@ test('whole-home views require confirmation and never replace the cleaning map o
   const vacuum={...feeder,roborock:{kind:'vacuum',map:{}}};
   for(const [text,kind] of [
     ['打开全屋布局','home_layout'],['查看全屋设备','home_layout'],['请帮我看看我家的户型图','home_layout'],
+    ['看看缅因猫','home_layout'],['查看总览里的两只缅因猫','home_layout'],['看看猫咪动画','home_layout'],
     ['打开全屋地图','home_layout'],['编辑布局','home_layout_edit'],['调整设备摆放位置','home_layout_edit'],
     ['修改全屋设备布局','home_layout_edit'],
   ]){
@@ -77,7 +78,7 @@ test('whole-home views require confirmation and never replace the cleaning map o
     assert.equal(confirm('不打开',[vacuum])?.navigate,undefined);
     assert.equal(pageVoice({text,devices:[]}).state,undefined);
   }
-  for(const text of ['不要打开全屋布局','先不编辑布局','明天再打开全屋布局','编辑布局然后加餐']){
+  for(const text of ['不要打开全屋布局','先不编辑布局','不要看缅因猫','明天再看看缅因猫','看看猫咪动画然后喂食','明天再打开全屋布局','编辑布局然后加餐']){
     assert.equal(pageVoice({text,devices})?.state,undefined);
   }
   for(const text of ['查看全屋设备状态','全屋设备当前状态','打开全屋布局灯','关闭布局灯']){

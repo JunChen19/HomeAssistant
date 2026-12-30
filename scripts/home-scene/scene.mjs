@@ -1,6 +1,8 @@
 import * as T from 'three';
 import { buildHouse } from './house.mjs';
 import { makeDevice } from './devices.mjs';
+import { cat } from './cats.mjs';
+import { makeRoaming } from './roaming.mjs';
 import { demoPlan, checkPlan } from './plan.mjs';
 const v = (...p) => new T.Vector3(...p);
 const clamp = T.MathUtils.clamp;
@@ -62,8 +64,40 @@ function mount(host, onFrame, plan, devices, renderer) {
     scene.add(l);
     return l;
   });
-  const { home, contact, animated } = buildHouse(plan);
+  const { home, contact } = buildHouse(plan);
   scene.add(home);
+  // Keep the cats out of the device raycaster and the cached static shadow map.
+  const roaming = makeRoaming(plan, devices);
+  const cats = [cat(scene, 0, contact), cat(scene, 1, contact)];
+  const rugs = plan.commands.filter(([kind]) => ['rug', 'mat', 'petRug'].includes(kind));
+  function floorHeight({ x, z }) {
+    let height = 0;
+    for (const [kind, u, v, w, d] of rugs) {
+      const round = kind === 'petRug';
+      const edge = round ? Math.hypot(x - u, z - v) - 0.71 : Math.max(Math.abs(x - u) - w / 2, Math.abs(z - v) - d / 2);
+      height = Math.max(height, (round ? 0.065 : 0.046) * (1 - T.MathUtils.smoothstep(edge, -0.1, 0.12)));
+    }
+    return height;
+  }
+  let floorDirty = false,
+    catTime = 0,
+    catsPaused = false,
+    posed = false;
+  function updateCats(dt) {
+    if (edit || (!floorDirty && !dt && posed)) return;
+    if (floorDirty) {
+      roaming.relocate(devices);
+      floorDirty = false;
+    }
+    catTime += dt;
+    posed = true;
+    if (dt) roaming.tick(dt, p.night);
+    for (const [index, model] of cats.entries()) {
+      const pose = roaming.poses[index];
+      model.outer.visible = !!pose;
+      if (pose) model.update(catTime, pose, Math.max(pose.lift || 0, floorHeight(pose)));
+    }
+  }
   // Soft translucent shadow on the work surface follows the plan's stepped edges.
   const cv = document.createElement('canvas'),
     g = cv.getContext('2d');
@@ -172,14 +206,13 @@ function mount(host, onFrame, plan, devices, renderer) {
   post.add(new T.Mesh(new T.PlaneGeometry(2, 2), shader));
   const p = { yaw: restYaw, tilt: restTilt, zoom: 1, dx: 0, dy: 0, night: 0 },
     goal = { ...p };
-  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const motion = matchMedia('(prefers-reduced-motion: reduce)');
   let width,
     height,
     scale = 1,
     last = 0,
     active = 0,
     drag = false,
-    paused = false,
     edit = false,
     focusedId = null,
     selected = null;
@@ -279,13 +312,17 @@ function mount(host, onFrame, plan, devices, renderer) {
       focusedId = null;
     }
     if (opt.selected !== undefined) selected = opt.selected;
-    if (opt.edit !== undefined) edit = opt.edit;
+    if (opt.edit !== undefined) {
+      edit = opt.edit;
+      posed = false;
+      for (const model of cats) model.outer.visible = !edit;
+    }
     if (opt.night !== undefined) goal.night = Number(opt.night);
     if (opt.drag !== undefined) {
       if (drag && !opt.drag) renderer.shadowMap.needsUpdate = true;
       drag = opt.drag;
     }
-    if (opt.paused !== undefined) paused = opt.paused;
+    if (opt.catsPaused !== undefined) catsPaused = opt.catsPaused;
     if (opt.tilt !== undefined) goal.tilt = opt.tilt;
     if (opt.yaw !== undefined) goal.yaw = opt.yaw;
     if (opt.reset) {
@@ -323,6 +360,8 @@ function mount(host, onFrame, plan, devices, renderer) {
   }
   function locate(id, pos) {
     const b = models[id];
+    if (b.position.x !== pos.x || b.position.z !== pos.z || b.position.y !== pos.y || b.rotation.y !== pos.yaw)
+      floorDirty = true;
     b.position.set(pos.x, pos.y, pos.z);
     b.rotation.y = pos.yaw;
     spots[id].visible = pos.y < 0.01;
@@ -346,6 +385,8 @@ function mount(host, onFrame, plan, devices, renderer) {
     frame = requestAnimationFrame(draw);
   }
   function render(now) {
+    const reduce = motion.matches;
+    const elapsed = last ? Math.min(0.125, (now - last) * 0.001) : 0;
     const dt = Math.min(60, now - last);
     const f = reduce ? 1 : 1 - Math.exp(-dt / 104);
     last = now;
@@ -368,8 +409,8 @@ function mount(host, onFrame, plan, devices, renderer) {
       l.intensity = 0.1 + n * (l.color.b > l.color.r ? 3.5 : 6.25);
     });
     const t = now * 0.001;
-    const animate = !edit && !paused && !reduce;
-    if (animate && animated) home.userData.tick(t);
+    const animate = !edit && !reduce;
+    updateCats(animate && !catsPaused ? elapsed : 0);
     const current = models[selected];
     ring.visible = edit && !!current;
     if (ring.visible) {
@@ -391,17 +432,19 @@ function mount(host, onFrame, plan, devices, renderer) {
     renderer.render(scene, camera);
     renderer.setRenderTarget(null);
     renderer.render(post, flat);
-    return { moving, animate: animate && (animated || working), centers };
+    const roamingNow = !catsPaused && roaming.poses.some(Boolean);
+    return { moving, animate: animate && (roamingNow || working), centers };
   }
   function draw(now) {
     frame = 0;
     if (!canDraw()) return;
     const result = render(now);
-    onFrame(result.centers, p, scale);
+    onFrame(result.centers, p, scale, catMotion());
     if (result.moving) redraw();
-    else if (result.animate && !disposed) timer = setTimeout(redraw, mobile ? 83 : 50);
+    else if (result.animate && !disposed) timer = setTimeout(redraw, mobile ? 48 : 32);
   }
   function stop() {
+    last = 0;
     clearTimeout(timer);
     cancelAnimationFrame(frame);
     frame = 0;
@@ -428,12 +471,14 @@ function mount(host, onFrame, plan, devices, renderer) {
     stop();
     sizeObserver.disconnect();
     screenObserver?.disconnect();
+    motion.removeEventListener?.('change', redraw);
     document.removeEventListener('visibilitychange', visibility);
     canvas.removeEventListener('webglcontextrestored', recover);
     const resources = new Set([target, depth, sun.shadow]);
     for (const root of [post, scene]) {
       root.traverse((o) => {
         if (!o.isMesh) return;
+        if (o.isInstancedMesh) resources.add(o);
         resources.add(o.geometry);
         resources.add(o.material);
         if (o.material.map) resources.add(o.material.map);
@@ -452,12 +497,18 @@ function mount(host, onFrame, plan, devices, renderer) {
     render(performance.now());
     sizeObserver.observe(host);
     screenObserver?.observe(host);
+    motion.addEventListener?.('change', redraw);
     document.addEventListener('visibilitychange', visibility);
     canvas.addEventListener('webglcontextrestored', recover);
   } catch (error) {
     stop();
     throw error;
   }
-  return { p, goal, focus, setMode, zoom, pan, ground, pick, models, locate, redraw, dispose };
+  function catMotion() {
+    if (!roaming.poses.some(Boolean)) return 'unavailable';
+    if (motion.matches) return 'reduced';
+    return catsPaused ? 'paused' : 'running';
+  }
+  return { p, goal, focus, setMode, zoom, pan, ground, pick, models, locate, redraw, dispose, catMotion };
 }
 globalThis.NestScene = { makeScene, demoPlan, restYaw, restTilt };

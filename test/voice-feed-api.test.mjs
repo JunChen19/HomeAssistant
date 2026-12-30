@@ -104,7 +104,7 @@ test('voice API executes two observed hoppers serially, suppresses replays and r
   assert.match((await turn('查看全屋设备')).reply,/选择语音设备/);
   const only=synced.devices[0];
   await api('voice/settings',{devices:[only.id]});
-  for(const [text,kind] of [['打开全屋布局','home_layout'],['编辑布局','home_layout_edit']]){
+  for(const [text,kind] of [['打开全屋布局','home_layout'],['看看缅因猫','home_layout'],['编辑布局','home_layout_edit']]){
     const ask=await turn(text);
     assert.equal(ask.navigate,undefined);
     assert.deepEqual(ask.choices,['确认跳转','取消']);
@@ -167,7 +167,7 @@ test('voice API executes two observed hoppers serially, suppresses replays and r
   const vocab=await fetch(base+'voice/vocabulary',{headers:{Authorization:'Bearer '+token}}).then(r=>r.json());
   assert.ok(vocab.words.includes('给小猫加餐'));
   assert.ok(vocab.words.includes('重试直播'));
-  for(const phrase of ['打开全屋布局','查看全屋设备','编辑布局','确认跳转'])assert.ok(vocab.words.includes(phrase));
+  for(const phrase of ['打开全屋布局','查看全屋设备','编辑布局','看看缅因猫','暂停猫咪动画','继续猫咪动画','确认跳转'])assert.ok(vocab.words.includes(phrase));
   const first=await say('演示甲给小猫夹菜','one');
   assert.equal(first.correctedText,'演示甲给小猫加餐');
   assert.match(first.reply,/已记录1 号仓 1 份、2 号仓 1 份/u);
