@@ -1,14 +1,18 @@
 import {randomBytes} from 'node:crypto';
+import {Client} from 'undici';
 
 const clock=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',dateStyle:'medium',timeStyle:'medium',hour12:false});
 const failure=(code,reason)=>Object.assign(Error('ntfy '+code),{code,reason});
+// On high-latency routes Node can abandon every working address after 250 ms.
+// Keep this policy local to ntfy and reuse the verified connection for the POST.
+const dispatcher=new Client('https://ntfy.sh',{autoSelectFamily:true,autoSelectFamilyAttemptTimeout:1500});
 
 async function request(token,payload){
   let response,data;
   const signal=AbortSignal.timeout(payload?15000:10000);
   try{
     response=await fetch(payload?'https://ntfy.sh/':'https://ntfy.sh/v1/account',{
-      method:payload?'POST':'GET',signal,redirect:'error',cache:'no-store',
+      method:payload?'POST':'GET',dispatcher,signal,redirect:'error',cache:'no-store',
       headers:{Authorization:'Bearer '+token,Accept:'application/json',
         ...(payload&&{'Content-Type':'application/json','X-Cache':'no','X-Firebase':'no'})},
       body:payload?JSON.stringify(payload):undefined
@@ -16,8 +20,8 @@ async function request(token,payload){
     data=await response.json();
   }catch(error){
     // Keep a small diagnostic category, never the URL, headers or upstream error.
-    if(!response){
-      const code=error?.cause?.code;
+    if(!response||(response.ok&&!(error instanceof SyntaxError))){
+      const code=error?.cause?.code??error?.code;
       const reason=signal.aborted||['ETIMEDOUT','UND_ERR_CONNECT_TIMEOUT'].includes(code)?'timeout':
         ['EAI_AGAIN','ENOTFOUND'].includes(code)?'dns':
         /^(CERT_|ERR_TLS_|UNABLE_TO_VERIFY_)/.test(code)?'tls':'connection';

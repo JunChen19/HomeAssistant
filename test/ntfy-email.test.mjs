@@ -1,5 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import net from 'node:net';
+import tls from 'node:tls';
 import {ntfySender} from '../ntfy-email.mjs';
 
 const to='alerts+family@example.test',token='tk_example';
@@ -23,6 +25,8 @@ test('hosted ntfy uses a verified literal recipient, anonymous topics and privat
   await send({...alert,subject:'【栖家告警测试】邮件通道验证'});
   assert.equal(calls.length,4);
   for(const [index,call] of calls.entries()){
+    assert.ok(call.dispatcher);
+    assert.equal(call.dispatcher,calls[0].dispatcher);
     assert.equal(call.headers.Authorization,'Bearer '+token);
     assert.equal(call.redirect,'error');
     assert.equal(call.cache,'no-store');
@@ -51,6 +55,44 @@ test('hosted ntfy uses a verified literal recipient, anonymous topics and privat
   assert.doesNotMatch(alarm.title+alarm.message,/测试/);
   assert.match(trial.title,/栖家告警测试/);
   assert.match(trial.message,/测试邮件/);
+});
+
+test('only ntfy gets a longer per-address timeout and TLS still verifies the service name',async t=>{
+  const defaultTimeout=net.getDefaultAutoSelectFamilyAttemptTimeout();
+  const connect=t.mock.method(tls,'connect',()=>{
+    const socket=new net.Socket();
+    process.nextTick(()=>socket.destroy(Object.assign(Error('offline'),{code:'ETIMEDOUT'})));
+    return socket;
+  });
+  const send=ntfySender({ntfy_token:token});
+  await assert.rejects(send.check(to),{code:'TEMPORARY',reason:'timeout'});
+  assert.equal(connect.mock.callCount(),2);
+  for(const {arguments:[options]} of connect.mock.calls){
+    assert.equal(options.host,'ntfy.sh');
+    assert.equal(options.servername,'ntfy.sh');
+    assert.notEqual(options.rejectUnauthorized,false);
+    assert.equal(options.autoSelectFamily,true);
+    assert.equal(options.autoSelectFamilyAttemptTimeout,1500);
+  }
+  assert.equal(net.getDefaultAutoSelectFamilyAttemptTimeout(),defaultTimeout);
+});
+
+test('interrupted response bodies retry only the account read and preserve HTTP errors',async t=>{
+  const send=ntfySender({ntfy_token:token});
+  const calls=[];
+  let status=200;
+  t.mock.method(globalThis,'fetch',async(url,{method})=>{
+    calls.push(method);
+    if(calls.length===2)return Response.json(account);
+    return {ok:status===200,status,json:async()=>{throw Object.assign(Error(to),{cause:{code:'ETIMEDOUT'}});}};
+  });
+  await assert.rejects(send(alert),error=>error.reason==='timeout'&&!error.preflight);
+  assert.deepEqual(calls,['GET','GET','POST']);
+  status=401;
+  await assert.rejects(send(alert),{code:'AUTH',preflight:true});
+  status=429;
+  await assert.rejects(send(alert),{code:'QUOTA',preflight:true});
+  assert.deepEqual(calls,['GET','GET','POST','GET','GET']);
 });
 
 test('anonymous sessions, pending addresses, invalid recipients and depleted quotas cannot publish',async t=>{
