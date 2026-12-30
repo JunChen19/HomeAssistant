@@ -1,6 +1,6 @@
 'use strict';
 const app=document.querySelector('#app'),nav=document.querySelector('nav'),native=window.NestAndroid;
-const appVersion='0.1.41';
+const appVersion='0.1.42';
 document.documentElement.dataset.client=native?'android':'web';
 let homeLayout=null,layoutStyleFailed=false;
 const nativeVoice=['voiceInfo','voicePress','voiceRelease','voiceCancel','voiceSpeak'].every(name=>typeof native?.[name]==='function');

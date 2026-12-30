@@ -105,6 +105,51 @@ test('only imported Petkit highlights are shown or played with legacy album resp
   ]);
 });
 
+test('confirmed highlights focus the album and wait for an explicit Android playback request',async()=>{
+  const requests=[],plays=[];
+  let focused=false;
+  const run=renderer({
+    tab:'总览',detail:0,refresh(){},
+    device(id){if(id===1)return {id,petkit:{kind:'feeder'}};},
+    app:{querySelector(selector){
+      if(selector==='[data-pet-review]')return {focus(){focused=true;}};
+    }},
+    async api(route,payload){
+      requests.push([route,payload.device]);
+      return {days:[day],today:day,selected:{...selected,review:'original'},mediaTicket:'demo.1.expired'};
+    },
+    native:{playPetkitPlaylist(value,index){plays.push({items:JSON.parse(value),index});}},
+  });
+  run(readFileSync(new URL('../public/voice-conversation.js',import.meta.url),'utf8'));
+  run("resetPetkitDetail();cancelVoiceCapture=()=>{};voicePage={close(){},remove(){}};voiceConversation={};");
+  await run("openVoiceDestination({kind:'pet_highlights',device:1},voiceConversation,{})");
+  assert.deepEqual(requests,[]);
+  await run("openVoiceDestination({kind:'pet_highlights',device:1},voiceConversation,voicePage)");
+  assert.deepEqual(requests,[['petkit-album',1]]);
+  assert.equal(focused,true);
+  assert.equal(plays.length,0);
+  assert.match(run('petReviewView(petAlbum.selected)'),/data-pet="preview"[^>]+data-name="original">播放原版/);
+  await run("petHandleClick({dataset:{pet:'preview',name:'original'}})");
+  assert.deepEqual(plays,[{items:[{
+    name:'original',label:'小佩每日精彩',path:`petkit-media/1/${day}/original`,ticket:'',
+  }],index:0}]);
+  assert.equal(run('petPage'),'album');
+});
+
+test('stale original playback taps cannot open event clips or a previous day',async()=>{
+  const plays=[];
+  const run=renderer({
+    device(){return {id:1,petkit:{kind:'feeder'}};},
+    native:{playPetkitPlaylist(value){plays.push(value);}},
+  });
+  const play=()=>run("petHandleClick({dataset:{pet:'preview',name:'original'}})");
+  await play();
+  run("petAlbum.selected={...selected,review:'original'};petDate='2026-12-12'");
+  await play();
+  assert.deepEqual(plays,[]);
+  assert.equal(run('petPage'),'album');
+});
+
 test('daily synchronization status is displayed only when provided by the server',()=>{
   const run=renderer();
   assert.equal(run('petAutoHighlightsView()'),'');

@@ -1,6 +1,6 @@
 # 栖家 NestHub
 
-栖家把 Home Assistant 已接入的家庭设备、状态和告警汇总到一个界面。网页和 Android 客户端共用同一套家庭账号、设备清单和历史。当前源码为项目 **0.1.41**，HAOS 和 Android 的安装版本均为 **1.4.40**。
+栖家把 Home Assistant 已接入的家庭设备、状态和告警汇总到一个界面。网页和 Android 客户端共用同一套家庭账号、设备清单和历史。当前源码为项目 **0.1.42**，HAOS 和 Android 的安装版本均为 **1.4.41**。
 
 ## 最新页面预览
 
@@ -42,7 +42,7 @@
 
 - [登录](docs/previews/landscape/login.png) · [小屏设备列表](docs/previews/landscape/devices-compact.png) · [重命名](docs/previews/landscape/device-name.png) · [记录](docs/previews/landscape/history.png) · [设置](docs/previews/landscape/settings.png)
 - [米家除湿机](docs/previews/landscape/dehumidifier.png) · [插座](docs/previews/landscape/plug.png) · [离线设备](docs/previews/landscape/offline.png) · [Neakasa 猫砂盆](docs/previews/landscape/neakasa.png) · [石头清扫](docs/previews/landscape/vacuum.png) · [石头洗护](docs/previews/landscape/washer.png)
-- [小佩喂食器](docs/previews/landscape/petkit-feeder.png) · [饮水机](docs/previews/landscape/petkit-fountain.png) · [影像相册](docs/previews/landscape/petkit-album.png) · [事件照片示意](docs/previews/landscape/petkit-photo.png) · [Android 视频回放与保存到相册（测试图）](docs/previews/landscape/android-player.png)
+- [小佩喂食器](docs/previews/landscape/petkit-feeder.png) · [饮水机](docs/previews/landscape/petkit-fountain.png) · [影像相册](docs/previews/landscape/petkit-album.png) · [事件照片示意](docs/previews/landscape/petkit-photo.png) · [Android 每日精彩进度条与底部操作（演示视频）](docs/previews/landscape/android-player.png)
 - [语音查询](docs/previews/landscape/voice.png) · [语音设置](docs/previews/landscape/voice-settings.png) · [Android 上划取消](docs/previews/landscape/voice-cancel.png) · [Android 设置（模拟器）](docs/previews/landscape/android-settings.png) · [Android 横屏更新页（模拟 1.4.37）](docs/previews/landscape/android-update.png)
 
 ### 手机竖屏
@@ -213,7 +213,13 @@ ntfy 账号读取和邮件提交分别计时。连接多个候选地址时，栖
 
 在 Petkit Smart Devices 的集成选项启用图片下载，选择「宠物到访」「进食」「出粮」，并将媒体目录设为 `/media` 或 `/media/petkit`。小佩设备上报事件且 Home Assistant 成功下载事件照片后，栖家会在后台归档，照片无需 Care+。等待集成和栖家的后台归档后，可在相册点击「刷新」读取最新结果。新事件录像仍取决于小佩账号的回放权限和集成的视频下载结果。已归档的录像在会员到期后仍可回看。[PETKIT 媒体下载说明](https://github.com/Jezza34000/py-petkit-api#-features)
 
-登录后打开「喂食器 → 影像相册」，按北京时间选择日期，再按事件类型筛选。照片和视频均按时间倒序展示。同一事件有已归档录像时优先显示视频。打开影像后可在同一天的事件间切换。Android 在照片查看页切换照片，在系统播放器切换视频。点击「保存到相册」可查看视频保存进度，Android 8 和 9 首次保存需要写入权限。网页播放页支持下载 MP4。
+登录后打开「喂食器 → 影像相册」，按北京时间选择日期，再按事件类型筛选。照片和视频均按时间倒序展示。同一事件有已归档录像时优先显示视频。打开影像后可在同一天的事件间切换。Android 在照片查看页切换照片，在系统播放器切换事件视频。
+
+在 Android 上点「小佩每日精彩 → 播放原版」，画面下方常驻播放进度、当前时间和总时长。拖动进度条时可查看目标时间，松手后跳到该位置。播放中拖动会继续播放，暂停时拖动会保持暂停。横竖屏下，「保存到相册」和「关闭」都在底部。保存的是完整原版，点击后可查看保存进度。Android 8 和 9 首次保存需要写入权限。网页沿用浏览器播放控件和「下载 MP4」。
+
+| Android 竖屏 | Android 横屏 |
+| --- | --- |
+| <img src="docs/previews/android-player.png" alt="小佩每日精彩的播放时间和可拖动进度条" width="216"> | <img src="docs/previews/landscape/android-player.png" alt="横屏时保存到相册与关闭并排放在进度条下方" width="490"> |
 
 在小佩 App 的「每日精彩」发起制作，制作完成后可在小佩 App 播放或下载官方成片。栖家相册中的「小佩每日精彩」只展示已归档的小佩原版，事件照片和录像继续按事件浏览。相册不再显示历史本地回顾，原文件仍保留在家庭服务器。将手动下载的原版 MP4 放到 `/media/petkit-vlog/<设备数字ID>/YYYY-MM-DD.mp4` 后，栖家也会归档。新导入的原版与源文件逐字节一致，同一设备同一天已归档的原版会保留。此前经旧版转码后入库的原版沿用当时保存的文件。[小佩双子星使用手册](https://instructions.petkit.com/App%20Manual/D4SH/D4-SH_User%20Manual_V1.0_202308_EN_.pdf#page=13)
 
@@ -272,6 +278,8 @@ Android 相册未导入当天原版时，可点「打开小佩 App」进入手�
 遇到确认提示，请在同一对话核对后回答「确认」或「取消」。相机、相册、地图、记录和复杂计划编辑会先询问是否跳转。编辑计划仍需在页面保存。红外等单向操作只能确认指令送达。收到「待确认」时先查看实际状态，避免重复执行。通用定时任务、任意 HA 服务和未暴露的设备功能不在语音控制范围内。
 
 授权小佩双子星后，可说「看实时视频」「重试喂食机实时视频」「查看相机」「看宠物视频」「看昨天的进食视频」或「查看小佩每日精彩」。确认后进入直播、单帧相机或相册的对应位置。语音助手在跳转前复核设备授权和相机状态，实际播放结果及失败原因显示在「实时视频」中。
+
+说「播放今天的小佩每日精彩视频」并确认跳转后，在相册点「播放原版」。播放、拖动进度、保存和关闭需在页面上操作。
 
 说「查询每日精彩同步状态」可回读栖家记录的上次自动检查及归档结果。说「查询小佩成片」或「同步小佩每日精彩」后，确认打开相册，再手动点击「查询小佩成片」或「同步原版」。说「制作每日精彩」会提示前往小佩 App 制作和下载。Android 端可在同一对话说「确认跳转」，打开中国版「小佩宠物」，再手动点击制作。
 
@@ -362,7 +370,8 @@ macOS 上使用 [`android/build-macos.sh`](android/build-macos.sh) 构建同签�
 
 | 版本 | 新增与变更 |
 | --- | --- |
-| **项目 0.1.41 / 安装 1.4.40** | 修复高延迟网络下过早切换地址导致 ntfy 账号检查超时的问题。读取账号响应途中断线时也会重试一次，测试邮件只提交一次。 |
+| **项目 0.1.42 / 安装 1.4.41** | Android 小佩「每日精彩」新增常驻可拖动进度条、当前时间和总时长。横竖屏下「保存到相册」和「关闭」均并排显示在底部。 |
+| 项目 0.1.41 / 安装 1.4.40 | 修复高延迟网络下过早切换地址导致 ntfy 账号检查超时的问题。读取账号响应途中断线时也会重试一次，测试邮件只提交一次。 |
 | 项目 0.1.40 / 安装 1.4.39 | 修复切回总览时短暂出现超大栖家图标的问题。宽屏网页统一使用顶部导航。全屋模型取消左右旋转按钮，改为单指左右拖动旋转，保留双指缩放和平移。 |
 | 项目 0.1.39 / 安装 1.4.38 | ntfy 支持不发邮件的账号检查，区分提交前失败与投递结果未知，分开处理账号读取和邮件提交超时。 |
 | 项目 0.1.38 / 安装 1.4.37 | 设备告警邮件支持 ntfy 代发。设置页可向已保存的邮箱试发，语音确认后定位到试发按钮。 |

@@ -166,6 +166,20 @@ test('Petkit media phrases confirm fixed destinations and require the right devi
     assert.equal(pageVoice({text,devices}).state,undefined);
   }
 });
+test('daily highlights remain available offline but confirmation is bound to the selected feeder',()=>{
+  const offline={...feeder,status:'offline',petkit:{kind:'feeder'}};
+  const ask=pageVoice({text:'播放今天的小佩每日精彩视频',devices:[offline]});
+  assert.equal(ask.navigate,undefined);
+  assert.deepEqual(ask.choices,['确认跳转','取消']);
+  const reply=(text,device=offline)=>pageVoice({text,devices:[device],previous:ask.state});
+  assert.deepEqual(reply('确认跳转').navigate,{kind:'pet_highlights',device:1,day:'today'});
+  assert.equal(reply('取消')?.navigate,undefined);
+  for(const changed of [{...offline,sourceKey:'replacement'},{...offline,petkit:{kind:'fountain'}}]){
+    const result=reply('确认跳转',changed);
+    assert.equal(result.navigate,undefined);
+    assert.match(result.reply,/授权或页面已变化/);
+  }
+});
 test('retrying a feeder live view asks for confirmation and rechecks camera access',()=>{
   const guide=guideVoice({text:'粮机操作手册',devices});
   const retry='重试演示粮机直播';

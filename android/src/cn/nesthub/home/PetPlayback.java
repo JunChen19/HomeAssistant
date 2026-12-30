@@ -2,6 +2,7 @@ package cn.nesthub.home;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Color;
@@ -33,7 +34,7 @@ final class PetPlayback {
     private final Activity activity;
     private final Executor worker;
     private final PetMedia gallery;
-    private AlertDialog player;
+    private Dialog player;
 
     // Keep the video surface attached while the same dialog rotates.
     private static final class PlaybackLayout extends LinearLayout {
@@ -127,6 +128,18 @@ final class PetPlayback {
     private void open(List<Clip> clips,int first){
         JSONObject auth=Local.auth(activity);
         close();
+        Clip initial=clips.get(first);
+        if(clips.size()==1&&initial.name.equals("original")){
+            PetHighlightPlayer highlight=new PetHighlightPlayer(activity,initial.day,()->save(initial));
+            player=highlight;
+            highlight.setOnDismissListener(ignored->{
+                highlight.release();
+                if(player==highlight)player=null;
+            });
+            highlight.show();
+            prepare(initial,auth,highlight.video,()->player==highlight&&highlight.isShowing(),highlight::failed);
+            return;
+        }
         AlertDialog.Builder builder=AppTheme.dialog(activity);
         Context context=builder.getContext();
         TextView status=new TextView(context);
@@ -159,11 +172,12 @@ final class PetPlayback {
             controls.hide();video.stopPlayback();loading.setVisibility(View.VISIBLE);status.setText("正在加载视频…");
             dialog.setTitle(clip.label+(multiple?" · "+(next+1)+" / "+clips.size():""));
             newer.setEnabled(next>0);older.setEnabled(next+1<clips.size());
-            prepare(clip,auth,dialog,video,loading,status,()->request==generation[0]);
+            prepare(clip,auth,video,()->dialog.isShowing()&&request==generation[0],
+                ()->{loading.setVisibility(View.GONE);status.setText(FAILED);});
         };
         newer.setOnClickListener(v->show.accept(index[0]-1));
         older.setOnClickListener(v->show.accept(index[0]+1));
-        save.setOnClickListener(v->{Clip clip=clips.get(index[0]);gallery.saveToGallery(clip.path+"/download",clip.name+"-"+clip.day+".mp4");});
+        save.setOnClickListener(v->save(clips.get(index[0])));
         float threshold=50*activity.getResources().getDisplayMetrics().density;
         float[] origin=new float[2];
         video.setOnClickListener(v->{
@@ -191,8 +205,11 @@ final class PetPlayback {
         return button;
     }
 
-    private void prepare(Clip clip,JSONObject auth,AlertDialog dialog,VideoView video,ProgressBar loading,TextView status,
-                         java.util.function.BooleanSupplier selected){
+    private void save(Clip clip){
+        gallery.saveToGallery(clip.path+"/download",clip.name+"-"+clip.day+".mp4");
+    }
+
+    private void prepare(Clip clip,JSONObject auth,VideoView video,java.util.function.BooleanSupplier selected,Runnable failed){
         worker.execute(()->{
             try{
                 String server=Net.address(auth.getString("server")),token=auth.getString("token");
@@ -206,11 +223,11 @@ final class PetPlayback {
                 }
                 Uri source=Uri.parse(server+"/api/"+clip.path).buildUpon().appendQueryParameter("ticket",ticket).build();
                 activity.runOnUiThread(()->{
-                    if(dialog.isShowing()&&selected.getAsBoolean()&&token.equals(Local.auth(activity).optString("token")))
+                    if(selected.getAsBoolean()&&token.equals(Local.auth(activity).optString("token")))
                         video.setVideoURI(source,Collections.singletonMap("android-allow-cross-domain-redirect","0"));
                 });
             }catch(Exception e){activity.runOnUiThread(()->{
-                if(dialog.isShowing()&&selected.getAsBoolean()){loading.setVisibility(View.GONE);status.setText(FAILED);}
+                if(selected.getAsBoolean())failed.run();
             });}
         });
     }
